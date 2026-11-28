@@ -39,7 +39,8 @@ program per game (separate processes). PLAN.md = the plan and to-do list. NOTES.
 - Let the owner test controls with a real pad; ask before spawning subagents.
 
 ## Game files here (not in git)
-gridrunner-c64.zip, gridrunner-vic20.zip, gridrunner-atari8.zip, "Matrix (1983)(Llamasoft)[a3].zip" (C64 .t64),
+gridrunner-c64.zip, gridrunner-vic20-cart.prg (the HES cartridge; gridrunner-vic20.zip, the tape, no longer used),
+gridrunner-atari8.zip, "Matrix (1983)(Llamasoft)[a3].zip" (C64 .t64),
 matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
 
 ## Layout and build (2026-11-28)
@@ -150,3 +151,13 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   (0.5% slow), sound resampled to match (SDL_SetAudioStreamFrequencyRatio + a +-0.3% nudge toward 50 ms queued, and
   a silence top-up when nearly dry). 60 s test: every frame exactly 2 refreshes. Otherwise (PAL on 60 / 120, 144 Hz)
   the old timer: PAL 50 on 120 Hz is an unavoidable 2-3 cadence.
+- VIC-20 Gridrunner versions (2026-11-28): our tape GRIDRUNN.PRG ($1001, title "(C)1982JCM") = mwenge's original =
+  the owner's download "Gridrunner.prg". The owner's "Gridrunner (1).prg" is the HES CARTRIDGE (4 KB at $A000,
+  "A0CBM"; title "BY JEFF MINTER! (C) 1982 H.E.S. PRESS FIRE TO BEGIN"): the same program assembled at $A000 - 94%
+  identical once relocated, differing in start-up, the title, a dozen small patches and 512 more bytes. Version
+  gridrunner_vic20_cart (gridrunner-vic20-cart.prg; vice-libretro attaches a $A000 .prg as -cartA). The "BY YAK" VIC
+  mode in iOS Gridrunner and Gridrunner Revolution is Jeff's REMAKE inside those games (strings "^71982 YAK  PRESS
+  FIRE TO BEGIN", "[C] 1982 Y_A_K_", "The lovely VIC-20 Mode!"; original characters redrawn as PNG art, sampled
+  .wav effects), not an emulation: no 16-byte run of either VIC program (or the C64 / Atari ones) is in either game.
+  Owner: keep the cartridge, drop the tape version (it starts at once and feels better) - "Gridrunner (VIC-20)" is
+  now gridrunner_vic20_cart.

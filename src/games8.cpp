@@ -14,7 +14,13 @@ const std::vector<Version>& All() {
       // relocator at $080D copies the game to $8000) on our 6502 in c64lite; joystick port 1 ($DC11).
       {"gridrunner_c64_native", "gridrunner", "Gridrunner (Commodore 64, enhanced)", System::C64,
        {"gridrunner-c64.prg"}, {}, false, {}, true, 1},
-      {"gridrunner_vic20", "gridrunner", "Gridrunner (VIC-20)", System::Vic20, {"gridrunner-vic20.zip"},
+      // VIC-20: the HES cartridge (owner's choice over Jeff's tape original, gridrunner-vic20.zip, 2026-11-28 - it starts
+      // at once and feels better). 4 KB at $A000, "A0CBM" autostart: the tape program assembled at $A000 - 94%
+      // identical once relocated; differs in its start-up, title ("BY JEFF MINTER! (C) 1982 H.E.S."), a dozen small
+      // patches and 512 more bytes. A .prg loading at $A000 is attached as an $A000 cartridge by vice-libretro.
+      // (Its own id, so the tape version's save states never load into it.)
+      {"gridrunner_vic20_cart", "gridrunner", "Gridrunner (VIC-20)", System::Vic20,
+       {"gridrunner-vic20-cart.prg"},
        {{"vice_vic20_model", "VIC20 PAL"}, {"vice_vic20_memory_expansions", "none"}}},
       {"gridrunner_a8", "gridrunner", "Gridrunner (Atari 8-bit)", System::Atari8, {"gridrunner-atari8.zip", "gridrunner.xex"},
        {{"atari800_system", "800XL (64K)"}, {"atari800_internalbasic", "disabled"}, {"atari800_ntscpal", "PAL"}}},
@@ -76,7 +82,7 @@ bool FillBox(const Version& v, Box* box) {
       {"gridrunner_c64_native", {384, 272, 32, 36, 320, 184}},  // (c64lite's picture: the screen at 32, 36)
       // 22 characters of 16: the zapper's lane on the left, the grid to the right edge - 16 black on the right to
       // balance it, and 5 above and below (owner); past the picture is black
-      {"gridrunner_vic20", {352, 184, 0, -5, 368, 178}},
+      {"gridrunner_vic20_cart", {352, 184, 0, -5, 368, 178}},
       {"gridrunner_a8", {336, 240, 8, 24, 320, 176}},           // (the 320 x 192 playfield's top 22 rows)
   };
   for (const auto& b : boxes)

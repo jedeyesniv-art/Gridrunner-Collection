@@ -23,6 +23,8 @@ Atari) on each; even-loudness gain for retro8 (volume.cpp has none yet).
 ## Phase 2: native ports ("enhanced", emulation++ - owner 2026-11-28)
 Route: the game's own 6502 code on our core inside a minimal machine (CLAUDE.md "Native ports"), our renderer /
 sound / controls around it, hooks where we change behaviour. Verify against VICE with retro8 --trace.
+(Gridrunner VIC-20 ships as the HES cartridge since 2026-11-28 - owner; a native port would follow mwenge's tape
+disassembly, which is the same program at $1000, then carry the cartridge's differences.)
 Order: Gridrunner C64 -> Matrix C64 -> Voidrunner C16 -> Gridrunner VIC-20 -> Voidrunner C64 (no published
 disassembly: we disassemble it ourselves, the C16 version's structure as the guide).
 

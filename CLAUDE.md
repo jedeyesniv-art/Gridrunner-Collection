@@ -78,6 +78,22 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   "20", $9C0F == $B0 (lives digit "0" = GAME OVER; $B1 on the last life) types Space. Found with retro8 --ramdump
   diffs (menu vs play vs game over; dense samples - sparse ones mistook an animation counter, $A506, for a flag).
   Test the pad's path headless with --fn=F:fire|start (--press bypasses it).
+- Speed (2026-11-28, before any 60 fps work): every disassembled game (GR C64 / VIC-20 / Atari, Matrix C64 / VIC-20,
+  Voidrunner C16) has a FREE-RUNNING main loop paced by countdown counters, not by vblank: game speed = free CPU
+  cycles, so the NTSC models (vice_c64_model "C64 NTSC auto", "VIC20 NTSC", "C16 NTSC" / "PLUS4 NTSC",
+  atari800_ntscpal NTSC) give a real 60 Hz picture (all but two versions play - see pal_only). Speed: C64 ~+3-5%
+  (GR C64 measured 51 passes/frame PAL vs 45 NTSC), VIC-20 -7.7% (clock 1.108 -> 1.023 MHz; xvic gives no peek),
+  C16 ~-5-8% (TED single-clocks more of the frame). GR C64 + VIC-20 are HES (US NTSC) releases. NTSC VICE pictures
+  have another aspect (C64 1.166). ZX: no 60 Hz model in Fuse. Tools: --framelog, logs/perf.
+- Setting `video` (ntsc default / pal, menu PICTURE, applies on Restart the game; native c64lite has NTSC timing too:
+  263 x 65 cycles, KERNAL IRQ 17046). games8 `pal_only`: Matrix C16 (fire never leaves the title on NTSC) and
+  Voidrunner C64 (its raster IRQ chain $5C14 - 51 IRQs 3 lines apart, then the frame's work: sound $6C09, colours,
+  joystick $DC00 -> $5FBA - runs every OTHER frame on NTSC: bars blink at 30 Hz). Voidrunner C16 works on NTSC but its
+  once-a-frame IRQ work (sound, colour cycling) runs 20% faster there.
+- Voidrunner C64 (our disassembly from a RAM dump, tools/dis6502.py): no sprites, no fine scroll - all character
+  cells, as the C16. Free-running main loop $6350 (JSR $677E ships every $40 passes, $68D8 bullets every $18, $47B6
+  enemies $30 / $FF, $506F colours $C0; $4F02 = the life is over); ~42-48 passes a PAL frame: the ships step a cell
+  every ~1.5 frames (uneven 1 / 2 frame gaps), bullets 1-2 cells a frame.
 ## Native ports (emulation++, owner 2026-11-28) - Gridrunner C64 first
 - Route: the game's own 6502 code on OUR core (src/native/m6502: passes Klaus Dormann's functional test, build\
   m6502_test.exe logs\m6502\6502_functional_test.bin) in a minimal machine (src/native/c64lite: 64K, KERNAL calls
@@ -100,3 +116,23 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
 
 - tools/get_third_party.sh pins every fetched source (and the references) and applies our patches.
 - reference/*/orig/ hold original game binaries (gridrunner.xex, Llamasoft1.d64, ...): keep them out of git.
+- Smooth look (2026-11-28): src/native/gr64_view - c64lite runs each frame's CPU time in 256-cycle slices and tells an
+  observer its clock (frames, fractional); gr64_view reads each moving thing's cell from the game's variables (ship
+  $0B/$0C, bullet $10/$11, zappers $15 / $16, laser head $1B/$1A while $18 = $FF, droids $1100/$1200 1..$24, bombs'
+  screen pointers $1000/$1020 1..$18), time-stamps each step, and draws at display time: the screen with those cells
+  given back grid ($00 orange) / space (zapper lanes), each thing's own screen character on top gliding over its last
+  step interval (jumps > 1 cell are placed at once). retro8 draws the moment `alpha` through the last frame run on
+  every present (emu::Picture). Setting look = smooth / original (menu PICTURE, native only). Test: --glide=F:N:prefix
+  (one per run), tools/strip.py to stack crops.
+- Fill the screen (2026-11-28): setting fill = zoom (default) / off (menu PICTURE; NEVER stretch - owner). Zoom takes the
+  core's borderless picture (vice_crop maximum, fuse border none) and cut the game's screen out of it where the
+  picture has more (Atari 336x240 -> 8,24 320x192; native 384x272 -> its 320x200), shape kept. Measured (tools/content_box.py over gameplay): the borderless pictures are nearly all game - the dead
+  space was the border and the 4:3-ish shape.
+- KNOWN BUG (pre-existing, VICE xvic only): loading a VIC-20 state saved at a LATER machine time than the running one
+  (e.g. a state from a long session, loaded early in a new one) hangs retro_run - the VIC never reaches vsync again.
+  Loading an earlier-or-same-time state works; C64 / C16 / Atari / native don't have it. Not fixed yet.
+- Loads during VICE's autostart (from "AUTOSTART: Autodetecting" to "Done." / "Turned off.", lr::Starting()) are
+  refused ("The game is still starting"): xvic hangs, x64sc's game freezes (no IRQs). Tape versions (Voidrunner C64,
+  Matrix C16) autostart for 700+ frames. Scripted tests: --loadstate after that.
+- Shape: PAL pixel shape for every version whatever the video standard (owner 2026-11-28): vice_aspect_ratio = pal
+  (VICE's NTSC pixels would make the C64 picture 1.20 wide instead of 1.50). Atari800 is always 4:3; native is PAL.

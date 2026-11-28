@@ -153,13 +153,21 @@ retro_proc_address_t GetProcAddress_(const char* sym) {
   return reinterpret_cast<retro_proc_address_t>(SDL_GL_GetProcAddress(sym));
 }
 
+bool g_starting = false;   // VICE's autostart under way (Starting)
+
 void LogCb(enum retro_log_level level, const char* fmt, ...) {
   static const bool debug = std::getenv("LR_LOG_DEBUG") != nullptr;   // LR_LOG_DEBUG=1: the core's debug lines too
-  if (level < RETRO_LOG_INFO && !debug) return;
+  char line[1024];
   va_list ap;
   va_start(ap, fmt);
-  std::vfprintf(stderr, fmt, ap);
+  std::vsnprintf(line, sizeof line, fmt, ap);
   va_end(ap);
+  // VICE's autostart: from "Autodetecting image type" to "Done." (or "Turned off." - a loaded state stops it)
+  if (std::strncmp(line, "AUTOSTART: Autodetecting", 24) == 0) g_starting = true;
+  if (std::strncmp(line, "AUTOSTART: Done.", 16) == 0 || std::strncmp(line, "AUTOSTART: Turned off", 21) == 0)
+    g_starting = false;
+  if (level < RETRO_LOG_INFO && !debug) return;
+  std::fputs(line, stderr);
 }
 
 void Message(const char* msg) {
@@ -500,6 +508,8 @@ bool SaveState(std::vector<uint8_t>& out) {
   out.resize(n);
   return g_core.serialize(out.data(), n);
 }
+
+bool Starting() { return g_starting; }
 
 bool LoadState(const std::vector<uint8_t>& in) {
   if (!g_core.unserialize || in.empty()) return false;

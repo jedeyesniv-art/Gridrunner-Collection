@@ -31,18 +31,21 @@ struct State {
 };
 State g;
 bool (*g_keys)(unsigned) = nullptr;
+Timing g_time = kPal;
 // The SID: reSID (a 6581, the original C64's), fed the game's register writes at the moments they happen.
 reSID::SID g_sid;
 struct SidWrite { uint64_t cycle; uint8_t reg, value; };
 std::vector<SidWrite> g_sid_writes;   // this frame's, CPU cycle stamped
 void SidInit() {
   g_sid.set_chip_model(reSID::MOS6581);
-  g_sid.set_sampling_parameters(kClock, reSID::SAMPLE_RESAMPLE, 48000);
+  g_sid.set_sampling_parameters(g_time.clock, reSID::SAMPLE_RESAMPLE, 48000);
   g_sid.reset();
   g_sid_writes.clear();
 }
 lr::Frame g_frame;
 std::vector<int16_t> g_audio;
+double g_clock = 0;                      // frames run (Clock)
+void (*g_observer)(double) = nullptr;
 
 // The KERNAL's key code ($C5) of the first held key we know, else $40 (none).
 uint8_t KeyCode() {
@@ -93,30 +96,33 @@ const m6502::Bus kBus{nullptr, Read, Write};
 
 // The screen as the VIC shows it: standard / multicolour text from screen + colour memory and the character set
 // ($D018 picks both in VIC bank 0), the border round it.
-void Render() {
-  g_frame.width = kPicW;
-  g_frame.height = kPicH;
-  g_frame.pixels.assign(size_t(kPicW) * kPicH, kPalette[g.vic[0x20] & 15]);
+void RenderInto(lr::Frame& out, CellFn swap) {
+  out.width = kPicW;
+  out.height = kPicH;
+  out.pixels.assign(size_t(kPicW) * kPicH, kPalette[g.vic[0x20] & 15]);
   const uint8_t d018 = g.vic[0x18], d016 = g.vic[0x16];
   const uint16_t screen = uint16_t((d018 >> 4) * 0x400), chars = uint16_t(((d018 >> 1) & 7) * 0x800);
   const bool multi = (d016 & 0x10) != 0;
   const uint32_t bg = kPalette[g.vic[0x21] & 15], bg1 = kPalette[g.vic[0x22] & 15], bg2 = kPalette[g.vic[0x23] & 15];
   for (int row = 0; row < 25; ++row)
     for (int col = 0; col < 40; ++col) {
-      const uint8_t ch = g.ram[uint16_t(screen + row * 40 + col)], cl = g.color[row * 40 + col];
+      uint8_t ch = g.ram[uint16_t(screen + row * 40 + col)], cl = g.color[row * 40 + col];
+      if (swap) swap(row * 40 + col, &ch, &cl);
       const uint8_t* glyph = &g.ram[uint16_t(chars + ch * 8)];
       for (int y = 0; y < 8; ++y) {
-        uint32_t* out = &g_frame.pixels[size_t(kScreenY + row * 8 + y) * kPicW + kScreenX + col * 8];
+        uint32_t* px = &out.pixels[size_t(kScreenY + row * 8 + y) * kPicW + kScreenX + col * 8];
         const uint8_t bits = glyph[y];
         if (multi && (cl & 8)) {
           const uint32_t pal[4] = {bg, bg1, bg2, kPalette[cl & 7]};
-          for (int x = 0; x < 8; x += 2) out[x] = out[x + 1] = pal[(bits >> (6 - x)) & 3];
+          for (int x = 0; x < 8; x += 2) px[x] = px[x + 1] = pal[(bits >> (6 - x)) & 3];
         } else {
-          for (int x = 0; x < 8; ++x) out[x] = (bits & (0x80 >> x)) ? kPalette[cl] : bg;
+          for (int x = 0; x < 8; ++x) px[x] = (bits & (0x80 >> x)) ? kPalette[cl] : bg;
         }
       }
     }
 }
+
+void Render() { RenderInto(g_frame, nullptr); }
 
 }  // namespace
 
@@ -172,17 +178,25 @@ void RunFrame() {
   // The KERNAL's timer IRQ (keyboard scan, clock, cursor) runs every 16421 cycles while interrupts are on (the game
   // CLIs at start): we don't run it, but its time is the game's speed - kIrqCycles of each frame's CPU time per IRQ
   // (measured against VICE's x64sc: the droid train's moves line up; tools note in NOTES.md).
-  int budget = kCpuCyclesPerFrame;
-  g.irq_clock += kCyclesPerFrame;
-  while (g.irq_clock >= kIrqPeriod) {
-    g.irq_clock -= kIrqPeriod;
+  const int frame_cycles = g_time.frame_cycles;
+  int budget = g_time.CpuCycles();
+  g.irq_clock += frame_cycles;
+  while (g.irq_clock >= g_time.irq_period) {
+    g.irq_clock -= g_time.irq_period;
     if (!(g.cpu.p & 0x04)) budget -= kIrqCycles;
   }
   const int want = budget - g.cpu_carry;   // (the last frame's last instruction ran over by cpu_carry)
   const uint64_t start = g.cpu.cycles;
-  const int ran = m6502::Run(g.cpu, kBus, want);
+  // in slices, the observer told the clock after each (the frame's CPU work spread over its time)
+  const double base = g_clock;
+  int ran = 0;
+  while (ran < want && !g.cpu.jammed) {
+    ran += m6502::Run(g.cpu, kBus, std::min(kSliceCycles, want - ran));
+    if (g_observer) g_observer(base + std::min(1.0, double(ran) / want));
+  }
+  g_clock = base + 1;
   g.cpu_carry = ran - want;
-  // The sound: the frame's real time is 19656 cycles (the CPU had `ran` of them - the VIC and the KERNAL's IRQ took
+  // The sound: the frame's real time is frame_cycles (the CPU had `ran` of them - the VIC and the KERNAL's IRQ took
   // the rest), so each register write lands at its share of the frame, then reSID runs to the frame's end.
   short buf[2048];
   int pos = 0;
@@ -200,14 +214,42 @@ void RunFrame() {
   };
   for (const SidWrite& w : g_sid_writes) {
     const double share = ran > 0 ? double(w.cycle - start) / ran : 0.0;
-    clock_to(std::clamp(int(share * kCyclesPerFrame), pos, kCyclesPerFrame));
+    clock_to(std::clamp(int(share * frame_cycles), pos, frame_cycles));
     g_sid.write(w.reg, w.value);
   }
   g_sid_writes.clear();
-  clock_to(kCyclesPerFrame);
+  clock_to(frame_cycles);
   Render();
 }
 
+void SetNtsc(bool ntsc) { g_time = ntsc ? kNtsc : kPal; }
+double Clock() { return g_clock; }
+void SetObserver(void (*observer)(double)) { g_observer = observer; }
+void RenderScreen(lr::Frame& out, CellFn swap) { RenderInto(out, swap); }
+
+void DrawGlyph(lr::Frame& out, int x0, int y0, uint8_t ch, uint8_t cl) {
+  const uint8_t d018 = g.vic[0x18], d016 = g.vic[0x16];
+  const uint16_t chars = uint16_t(((d018 >> 1) & 7) * 0x800);
+  const uint8_t* glyph = &g.ram[uint16_t(chars + ch * 8)];
+  const bool multi = (d016 & 0x10) != 0 && (cl & 8);
+  const uint32_t pal[4] = {0, kPalette[g.vic[0x22] & 15], kPalette[g.vic[0x23] & 15], kPalette[cl & 7]};
+  for (int y = 0; y < 8; ++y) {
+    const int py = kScreenY + y0 + y;
+    if (py < 0 || py >= int(out.height)) continue;
+    const uint8_t bits = glyph[y];
+    for (int x = 0; x < 8; ++x) {
+      const int px = kScreenX + x0 + x;
+      if (px < 0 || px >= int(out.width)) continue;
+      if (multi) {
+        const int v = (bits >> (6 - (x & ~1))) & 3;
+        if (v) out.pixels[size_t(py) * out.width + px] = pal[v];
+      } else if (bits & (0x80 >> x)) {
+        out.pixels[size_t(py) * out.width + px] = kPalette[cl & 15];
+      }
+    }
+  }
+}
+const Timing& Time() { return g_time; }
 const lr::Frame& LastFrame() { return g_frame; }
 uint8_t Peek(uint16_t a) { return (a >= 0xD800 && a < 0xDC00) ? g.color[a & 0x3FF] : g.ram[a]; }
 const uint8_t* Ram() { return g.ram; }

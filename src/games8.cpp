@@ -26,12 +26,13 @@ const std::vector<Version>& All() {
       // program to $FD00 down, sized by the end-of-load pointer $9D/$9E - so a Plus/4 (64K) and a real LOAD (as a tape;
       // VICE's libretro build injects a .prg into RAM, leaving $9D/$9E unset, and it hangs after RUN).
       {"matrix_c16", "matrix", "Matrix (C16 / Plus/4)", System::C16, {"matrix-c16.zip"},
-       {{"vice_plus4_model", "PLUS4 PAL"}, {"vice_joyport", "1"}}, true},
+       {{"vice_plus4_model", "PLUS4 PAL"}, {"vice_joyport", "1"}}, true, {}, false, 1, /*pal_only*/ true},
       {"voidrunner_c16", "voidrunner", "Voidrunner (C16)", System::C16, {"voidrunner-c16.zip"},
        {{"vice_plus4_model", "C16 PAL"}, {"vice_joyport", "1"}}},
-      // Voidrunner C64 reads joystick port 2 (the C16 one port 1)
+      // Voidrunner C64 reads joystick port 2 (the C16 one port 1). PAL only: on an NTSC C64 its raster IRQ's once-a-frame
+      // work (colour bars, sound, joystick read) runs every other frame - the bars blink at 30 Hz.
       {"voidrunner_c64", "voidrunner", "Voidrunner (Commodore 64)", System::C64, {"Voidrunner_C64_EN.zip"},
-       {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "2"}}},
+       {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "2"}}, false, {}, false, 1, /*pal_only*/ true},
       // ZX Spectrum (Fuse): a zip of zips (TAP, TZX, TZX [a], Z80) - the TZX, the original tape, loaded fast.
       {"voidrunner_zx", "voidrunner", "Voidrunner (ZX Spectrum)", System::Spectrum, {"Voidrunner_ZX-Spectrum_EN.zip"},
        {{"fuse_machine", "Spectrum 48K"}}, false,

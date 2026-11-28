@@ -31,7 +31,10 @@ disassembly: we disassemble it ourselves, the C16 version's structure as the gui
   launcher, timing lined up with VICE (KERNAL IRQ time charged), reSID sound at VICE's level.
 
 ### Gridrunner C64: next
-1. Enhanced renderer: read the game's state from RAM (ship $0B/$0C, bullet $10/$11, droids $1100 / $1200 / $1300
+1. FIRST PASS DONE (2026-11-28, owner to test the feel): smooth motion - src/native/gr64_view (setting look = smooth /
+   original). Left: widescreen, owner's verdict on the glide lag (a glide lasts one step, so things show up to a step
+   behind the game: ship ~3-4 frames), lasers / bombs / explosions seen in play.
+   Enhanced renderer: read the game's state from RAM (ship $0B/$0C, bullet $10/$11, droids $1100 / $1200 / $1300
    arrays, zappers $15 / $16, lasers, pods = screen chars) and draw objects gliding between cells - an interpolated,
    unlocked frame rate; widescreen (the 40-column grid centred, the sides dressed); CRT on top. Keep the plain
    character picture as an option ("Original look").

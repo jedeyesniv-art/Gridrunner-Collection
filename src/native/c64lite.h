@@ -15,12 +15,20 @@
 
 namespace c64lite {
 
-constexpr double kClock = 985248.0;          // PAL CPU clock (Hz)
-constexpr int kCyclesPerFrame = 19656;       // 312 x 63
-constexpr int kCpuCyclesPerFrame = 18656;    // minus the bad lines (25 x 40)
-constexpr double kFps = kClock / kCyclesPerFrame;   // 50.125
-constexpr int kIrqPeriod = 16421;            // the KERNAL's CIA 1 timer A (PAL: $4025 + 1)
+// The machine's timing: a PAL C64 (985248 Hz, 312 lines x 63 cycles = 19656 a frame, 50.125 fps) or an NTSC one
+// (1022727 Hz, 263 x 65 = 17095, 59.826 fps). The VIC takes 25 x 40 bad-line cycles of each frame either way; the
+// KERNAL's CIA 1 timer A IRQ runs every 16421 (PAL $4025 + 1) / 17046 (NTSC $4295 + 1) cycles.
+struct Timing {
+  double clock;         // CPU clock (Hz)
+  int frame_cycles;     // a frame's cycles
+  int irq_period;       // the KERNAL's timer IRQ
+  double Fps() const { return clock / frame_cycles; }
+  int CpuCycles() const { return frame_cycles - 25 * 40; }   // the CPU's share (no bad lines)
+};
+constexpr Timing kPal{985248.0, 19656, 16421}, kNtsc{1022727.0, 17095, 17046};
 constexpr int kIrqCycles = 281;              // what one KERNAL IRQ costs the game (measured against VICE)
+void SetNtsc(bool ntsc);                     // before Load (default PAL)
+const Timing& Time();
 
 // The picture: the PAL visible area, 384 x 272 (the 320 x 200 screen and its border).
 constexpr int kPicW = 384, kPicH = 272, kScreenX = 32, kScreenY = 36;
@@ -30,8 +38,23 @@ constexpr int kPicW = 384, kPicH = 272, kScreenX = 32, kScreenY = 36;
 bool Load(const std::string& prg, uint16_t start, std::string* err);
 void SetJoystick(int port, uint16_t retropad_bits);   // port 1 or 2: up / down / left / right / fire (B)
 void SetKeyboard(bool (*held)(unsigned retrok));      // the keys the game scans ($C5 = the last key, KERNAL codes)
-void RunFrame();                                      // one PAL frame of CPU time, then the picture
+void RunFrame();                                      // one frame of CPU time, then the picture
 const lr::Frame& LastFrame();
+
+// The machine's clock in frames: N after N frames (RunFrame), fractions while one runs (a frame's CPU work spread
+// over its real time, as the sound is). An observer sees it after every slice of CPU time (kSliceCycles) - an
+// enhanced renderer uses it to time-stamp the game's moves.
+constexpr int kSliceCycles = 256;
+double Clock();
+void SetObserver(void (*observer)(double clock));
+
+// Drawing for enhanced renderers (out: kPicW x kPicH, the screen at kScreenX / kScreenY):
+// the text screen with some cells swapped (cell 0..999 -> true and *ch / *col changed: draw those instead) ...
+using CellFn = bool (*)(int cell, uint8_t* ch, uint8_t* col);
+void RenderScreen(lr::Frame& out, CellFn swap);
+// ... and one character at any pixel of the screen area (x, y from the screen's top left; may be off the cells),
+// its set pixels only.
+void DrawGlyph(lr::Frame& out, int x, int y, uint8_t ch, uint8_t col);
 uint8_t Peek(uint16_t addr);
 const uint8_t* Ram();                                 // the 64K (screen at $0400, colours at $D800)
 std::vector<int16_t>& Audio();                        // interleaved stereo int16 since the last clear (48 kHz)

@@ -64,5 +64,8 @@ const std::string& LastMessage(unsigned* serial = nullptr);
 // Save states (retro_serialize): false when the core can't.
 bool SaveState(std::vector<uint8_t>& out);
 bool LoadState(const std::vector<uint8_t>& in);
+// VICE is still autostarting the game (its log said "AUTOSTART: Autodetecting ..." and not yet "Done." / "Turned
+// off."): a state loaded then hangs xvic and leaves x64sc's game frozen (seen 2026-11-28), so callers wait.
+bool Starting();
 
 }  // namespace lr

@@ -14,7 +14,10 @@
 //   --set=key=value                       a setting for this run (not saved)
 //   --savestate=F:<file> / --loadstate=F:<file>
 //   --ramdump=F:<file>                    (headless) the machine's 64K at frame F (cores with a peek: Fuse)
-//   --wav=<file.wav>                      (headless) dump the audio
+//   --glide=F:N:<prefix>                  (headless) after frame F, N pictures through that frame (<prefix>K.bmp):
+//                                         the enhanced renderer's in-between moments
+//   --framelog=F0:F1:<file.csv>           (headless) per frame: pixels changed, first / last changed row
+//   --wav=<file.wav>                    (headless) dump the audio
 //   --userdata=<dir>                      save folder (default userdata next to the program)
 //   --from-launcher                       started by the launcher ("Return to launcher"; log in userdata\logs)
 //   --winsize=WxH, --menu[=all], --winshot=N:<file.bmp>   (tests)
@@ -42,6 +45,7 @@
 #include "libretro.h"
 #include "lr_host.h"
 #include "native/c64lite.h"
+#include "native/gr64_view.h"
 #include "menu.h"
 #include "pads.h"
 #include "runlog.h"
@@ -61,8 +65,18 @@ fullscreen = 1
 vsync = 1
 # Picture scaling: sharp (whole pixels where they fit, then smooth) or smooth (bilinear).
 picture_filter = sharp
-# Border: full (the machine's whole border), small, none (the game's screen only).
+# Fill the screen: zoom (no border, cropped to the game's screen, its shape kept - as big as fits) or off (the picture
+# as the machine shows it, with `border`). Never stretched (owner).
+fill = zoom
+# Border (fill off): full (the machine's whole border), small, none (the game's screen only).
 border = small
+# Video: ntsc (60 Hz) or pal (50 Hz) machines, on the next start / restart. The games run flat out (their speed is
+# the CPU's), so NTSC gives a real 60 Hz picture: C64 ~4% faster than PAL, VIC-20 8% and C16 ~5% slower. (Spectrum:
+# always 50 Hz; Matrix C16 and Voidrunner C64 are PAL only - they fail on NTSC machines.)
+video = ntsc
+# The native (enhanced) versions' picture: smooth (things glide between cells, drawn at every display refresh) or
+# original (the character screen as the C64 shows it).
+look = smooth
 # Left stick: how far it must be pushed to count as a joystick direction (0..1).
 stick_deadzone = 0.35
 )";
@@ -75,7 +89,7 @@ const games8::Version* g_ver = nullptr;
 namespace emu {
 bool g_native = false;
 std::string g_native_image;   // (Reset loads it again)
-double Fps() { return g_native ? c64lite::kFps : lr::Fps(); }
+double Fps() { return g_native ? c64lite::Time().Fps() : lr::Fps(); }
 double SampleRate() { return g_native ? 48000.0 : lr::SampleRate(); }
 // native: 384 x 272 PAL pixels, each 0.936 wide
 double AspectRatio() { return g_native ? 384.0 * 0.936 / 272.0 : lr::AspectRatio(); }
@@ -84,11 +98,28 @@ void RunFrame() { if (g_native) c64lite::RunFrame(); else lr::RunFrame(); }
 std::vector<int16_t>& Audio() { return g_native ? c64lite::Audio() : lr::Audio(); }
 const lr::Frame& LastFrame() { return g_native ? c64lite::LastFrame() : lr::LastFrame(); }
 bool SaveState(std::vector<uint8_t>& o) { return g_native ? c64lite::SaveState(o) : lr::SaveState(o); }
-bool LoadState(const std::vector<uint8_t>& i) { return g_native ? c64lite::LoadState(i) : lr::LoadState(i); }
+bool LoadState(const std::vector<uint8_t>& i) {
+  if (!g_native) return lr::LoadState(i);
+  gr64view::Reset();
+  return c64lite::LoadState(i);
+}
 void Reset() {
   std::string err;
-  if (g_native) c64lite::Load(g_native_image, 0, &err);
-  else lr::Reset();
+  if (g_native) {
+    gr64view::Reset();
+    c64lite::Load(g_native_image, 0, &err);
+  } else {
+    lr::Reset();
+  }
+}
+// The picture to show `alpha` (0..1) of the way through the last frame run: native with the smooth look, the
+// enhanced renderer's (gr64_view - the native versions are Gridrunner C64 so far); else the frame as it ended.
+bool Smooth() { return g_native && settings::Str("look", "smooth") != "original"; }
+const lr::Frame& Picture(double alpha) {
+  if (!Smooth()) return LastFrame();
+  static lr::Frame view;
+  gr64view::Render(view, c64lite::Clock() - 1.0 + std::clamp(alpha, 0.0, 1.0));
+  return view;
 }
 void Unload() { if (!g_native) lr::Unload(); }
 using PeekFn = unsigned char (*)(unsigned short);
@@ -348,12 +379,39 @@ bool SaveStateFile(const fs::path& path) {
 }
 
 bool LoadStateFile(const fs::path& path) {
+  // (VICE mid-autostart: xvic hangs, x64sc's game freezes. Not caught here: xvic also hangs loading a state saved
+  // later in its run - CLAUDE.md "KNOWN BUG".)
+  if (!emu::g_native && lr::Starting()) {
+    std::fprintf(stderr, "loadstate: the game is still starting\n");
+    return false;
+  }
   std::ifstream f(path, std::ios::binary);
   std::vector<uint8_t> st((std::istreambuf_iterator<char>(f)), {});
   return emu::LoadState(st);
 }
 
 // --- core options --------------------------------------------------------------------------------------------------
+
+// Setting fill: zoom / off. Zoom takes the core's picture without its border.
+std::string FillSetting() { return settings::Str("fill", "zoom"); }
+std::string BorderSetting() { return FillSetting() == "off" ? settings::Str("border", "small") : "none"; }
+
+// The game's screen inside the picture when filling (the core's borderless picture is that already, but for the
+// Atari, whose 336 x 240 has the overscan round the 320 x 192 playfield, and our native C64's 384 x 272 with its
+// border round 320 x 200).
+SDL_Rect FillBox(const lr::Frame& f) {
+  SDL_Rect r{0, 0, int(f.width), int(f.height)};
+  if (FillSetting() == "off") return r;
+  if (g_ver->native && f.width == unsigned(c64lite::kPicW) && f.height == unsigned(c64lite::kPicH))
+    return {c64lite::kScreenX, c64lite::kScreenY, 320, 200};
+  if (g_ver->system == games8::System::Atari8 && f.width == 336 && f.height == 240) return {8, 24, 320, 192};
+  return r;
+}
+
+// Setting video: NTSC machines (60 Hz, the default) or PAL (50 Hz). Not the Spectrum: Fuse has no 60 Hz one.
+bool UseNtsc() {
+  return g_ver->system != games8::System::Spectrum && !g_ver->pal_only && settings::Str("video", "ntsc") != "pal";
+}
 
 void SetCoreOptions() {
   using games8::System;
@@ -362,7 +420,7 @@ void SetCoreOptions() {
     lr::SetOption("fuse_fast_load", "enabled");
     lr::SetOption("fuse_load_sound", "disabled");
     lr::SetOption("fuse_display_joystick_type", "disabled");
-    const std::string border = settings::Str("border", "small");
+    const std::string border = BorderSetting();
     lr::SetOption("fuse_size_border", border == "full" ? "full" : border == "none" ? "none" : "small");
     // the joystick on port 1 (setting zx_joystick, the menu), the keyboard on port 3 (Fuse's default)
     const std::string j = settings::Str("zx_joystick", "kempston");
@@ -376,6 +434,7 @@ void SetCoreOptions() {
     lr::SetOption("vice_drive_true_emulation", "disabled");
     lr::SetOption("vice_read_vicerc", "disabled");
     lr::SetOption("vice_gfx_colors", "24bit");
+    lr::SetOption("vice_aspect_ratio", "pal");   // the PAL pixel shape whichever video standard (owner: same shape for all)
     // our pad: B = fire, the rest of VICE's own pad / key hotkeys off (the menu, statusbar and keyboard are ours)
     for (const char* k : {"vice_mapper_select", "vice_mapper_start", "vice_mapper_a", "vice_mapper_x", "vice_mapper_y",
                           "vice_mapper_l", "vice_mapper_r", "vice_mapper_l2", "vice_mapper_r2", "vice_mapper_l3",
@@ -384,10 +443,19 @@ void SetCoreOptions() {
                           "vice_mapper_crop_toggle", "vice_mapper_datasette_toggle_hotkey"})
       lr::SetOption(k, "---");
     lr::SetOption("vice_retropad_options", "disabled");
-    const std::string border = settings::Str("border", "small");
+    const std::string border = BorderSetting();
     lr::SetOption("vice_crop", border == "full" ? "disabled" : border == "none" ? "maximum" : "small");
   }
-  for (auto& [k, v] : g_ver->options) lr::SetOption(k, v);
+  // the machine's video standard (setting video): the versions name a PAL model, NTSC swaps it
+  const bool ntsc = UseNtsc();
+  for (auto& [k, v] : g_ver->options) {
+    std::string val = v;
+    const std::string key = k;
+    if (ntsc && (key == "vice_c64_model" || key == "vice_vic20_model" || key == "vice_plus4_model" ||
+                 key == "atari800_ntscpal"))
+      if (const auto at = val.find("PAL"); at != std::string::npos) val.replace(at, 3, "NTSC");
+    lr::SetOption(k, val);
+  }
 }
 
 // --- menu ----------------------------------------------------------------------------------------------------------
@@ -412,11 +480,15 @@ void InstallMenu(bool from_launcher) {
   p.Header("PICTURE");
   p.Button("Fullscreen", menu::kToggleFullscreen);
   p.Choice("Scaling", "picture_filter", {"sharp", "smooth"}, {"Sharp pixels", "Smooth (bilinear)"});
+  if (g_ver->native) p.Choice("Look", "look", {"smooth", "original"}, {"Smooth motion", "Original"});
   if (g_ver->system == games8::System::Spectrum)
     p.Choice("Spectrum joystick (on restart)", "zx_joystick", {"kempston", "cursor", "sinclair1", "sinclair2"},
              {"Kempston", "Cursor", "Sinclair 1", "Sinclair 2"});
+  if (g_ver->system != games8::System::Spectrum && !g_ver->pal_only)
+    p.Choice("Video (on restart)", "video", {"ntsc", "pal"}, {"NTSC 60 Hz", "PAL 50 Hz"});
+  p.Choice("Fill the screen", "fill", {"zoom", "off"}, {"Zoom", "Off (border)"});
   if (g_ver->system != games8::System::Atari8)
-    p.Choice("Border (on restart)", "border", {"small", "full", "none"}, {"Small", "Full", "None"});
+    p.Choice("Border (fill off)", "border", {"small", "full", "none"}, {"Small", "Full", "None"});
   crt_menu::Add(p, 2, 1);   // CRT+ by default
   p.Header("");
   p.Button(from_launcher ? "Return to launcher" : "Quit", menu::kQuit, true);
@@ -432,11 +504,17 @@ int main(int argc, char** argv) {
   bool headless = false, from_launcher = false;
   int frames = -1, menu_test = 0, winshot_at = -1, win_w = 0, win_h = 0;
   struct Shot { int frame; std::string path; };
+  int glide_frame = -1, glide_n = 0;
+  std::string glide_prefix;
   std::vector<Shot> shots, savestates, loadstates, ramdumps;
   // --trace=F0:F1:<addr,addr,...>:<file.csv>  (headless) those bytes every frame from F0 to F1 (hex addresses)
   int trace0 = -1, trace1 = -1;
   std::vector<uint16_t> trace_addrs;
   std::string trace_file;
+  // --framelog=F0:F1:<file.csv>  (headless) per frame: changed pixels vs the frame before, first / last changed row,
+  // new pictures from the core - the game's real update rate (and tearing: changes in a band of rows)
+  int flog0 = -1, flog1 = -1;
+  std::string flog_file;
   std::vector<std::pair<std::string, std::string>> opts, sets;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -472,6 +550,13 @@ int main(int argc, char** argv) {
     else if (a.rfind("--winsize=", 0) == 0) std::sscanf(val("--winsize=").c_str(), "%dx%d", &win_w, &win_h);
     else if (a.rfind("--winshot=", 0) == 0) { auto s = frame_file("--winshot="); winshot_at = s.frame; winshot_file = s.path; }
     else if (a.rfind("--shot=", 0) == 0) shots.push_back(frame_file("--shot="));
+    else if (a.rfind("--glide=", 0) == 0) {
+      const std::string v = val("--glide=");
+      const auto c1 = v.find(':'), c2 = v.find(':', c1 + 1);
+      glide_frame = std::atoi(v.substr(0, c1).c_str());
+      glide_n = std::atoi(v.substr(c1 + 1, c2 - c1 - 1).c_str());
+      glide_prefix = fs::absolute(v.substr(c2 + 1)).string();
+    }
     else if (a.rfind("--savestate=", 0) == 0) savestates.push_back(frame_file("--savestate="));
     else if (a.rfind("--ramdump=", 0) == 0) ramdumps.push_back(frame_file("--ramdump="));
     else if (a.rfind("--trace=", 0) == 0) {
@@ -486,6 +571,13 @@ int main(int argc, char** argv) {
         p = comma == std::string::npos ? list.size() : comma + 1;
       }
       trace_file = fs::absolute(v.substr(c3 + 1)).string();
+    }
+    else if (a.rfind("--framelog=", 0) == 0) {   // F0:F1:<file.csv>: per frame, pixels changed + their row span
+      const std::string v = val("--framelog=");
+      const auto c1 = v.find(':'), c2 = v.find(':', c1 + 1);
+      flog0 = std::atoi(v.substr(0, c1).c_str());
+      flog1 = std::atoi(v.substr(c1 + 1, c2 - c1 - 1).c_str());
+      flog_file = fs::absolute(v.substr(c2 + 1)).string();
     }
     else if (a.rfind("--loadstate=", 0) == 0) loadstates.push_back(frame_file("--loadstate="));
     else if (a.rfind("--opt=", 0) == 0) kv("--opt=", opts);
@@ -567,6 +659,8 @@ int main(int argc, char** argv) {
   if (emu::g_native) {
     emu::g_native_image = image;
     c64lite::SetKeyboard(KeyHeld);
+    c64lite::SetNtsc(UseNtsc());
+    gr64view::Install();
   }
   if (emu::g_native ? !c64lite::Load(image, 0, &err)
                     : !lr::Load(core_dll, image, system_dir.string(), save_dir.string(), &err)) {
@@ -599,6 +693,23 @@ int main(int argc, char** argv) {
           if (f == trace1) std::fclose(tf), tf = nullptr;
         }
       }
+      if (!flog_file.empty() && f >= flog0 - 1 && f <= flog1) {
+        static FILE* ff = std::fopen(flog_file.c_str(), "w");
+        static std::vector<uint32_t> prev;
+        const lr::Frame& fr = emu::LastFrame();
+        if (ff && f >= flog0 && prev.size() == fr.pixels.size()) {
+          long changed = 0;
+          int y0 = -1, y1 = -1;
+          for (unsigned y = 0; y < fr.height; ++y) {
+            long row = 0;
+            for (unsigned x = 0; x < fr.width; ++x) row += fr.pixels[y * fr.width + x] != prev[y * fr.width + x];
+            if (row) { if (y0 < 0) y0 = int(y); y1 = int(y); changed += row; }
+          }
+          std::fprintf(ff, "%d,%ld,%d,%d\n", f, changed, y0, y1);
+          if (f == flog1) std::fclose(ff), ff = nullptr;
+        }
+        prev = fr.pixels;
+      }
       for (auto& s : ramdumps)   // the machine's 64K as its CPU sees it (Fuse: llama_fuse_peek)
         if (s.frame == f) {
           if (emu::CanPeek()) {
@@ -609,10 +720,13 @@ int main(int argc, char** argv) {
       for (auto& s : savestates)
         if (s.frame == f && !SaveStateFile(s.path)) std::fprintf(stderr, "savestate %s failed\n", s.path.c_str());
       for (auto& s : shots)
-        if (s.frame == f && !WriteBmp(s.path, emu::LastFrame())) std::fprintf(stderr, "shot %s failed\n", s.path.c_str());
+        if (s.frame == f && !WriteBmp(s.path, emu::Picture(1.0))) std::fprintf(stderr, "shot %s failed\n", s.path.c_str());
+      if (f == glide_frame)
+        for (int k = 0; k < glide_n; ++k)
+          WriteBmp(glide_prefix + std::to_string(k) + ".bmp", emu::Picture(double(k + 1) / glide_n));
     }
-    std::fprintf(stderr, "%d frames in %.2f s, picture %ux%u\n", frames, (SDL_GetTicksNS() - t0) / 1e9,
-                 emu::LastFrame().width, emu::LastFrame().height);
+    std::fprintf(stderr, "%d frames in %.2f s, picture %ux%u, aspect %.3f\n", frames, (SDL_GetTicksNS() - t0) / 1e9,
+                 emu::LastFrame().width, emu::LastFrame().height, emu::AspectRatio());
     if (!wav.empty()) WriteWav(wav, wav_samples, uint32_t(emu::SampleRate()));
     emu::Unload();
     SDL_Quit();
@@ -636,7 +750,7 @@ int main(int argc, char** argv) {
   if (audio) SDL_ResumeAudioStreamDevice(audio);
   SDL_Gamepad* pad = nullptr;
   bool running = true, prev_back = false;
-  const double frame_ns = 1e9 / emu::Fps();
+  double frame_ns = 1e9 / emu::Fps();   // (again each frame: a restart may change the machine's video standard)
   uint64_t next = SDL_GetTicksNS();
   int frame = 0, presents = 0;
   uint32_t prev_held = 0;
@@ -671,6 +785,8 @@ int main(int argc, char** argv) {
           case menu::kQuit: running = false; break;
           case menu::kToggleFullscreen: set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); break;
           case kReset:
+            SetCoreOptions();   // (the video standard: the core's model / our c64lite timing)
+            if (emu::g_native) c64lite::SetNtsc(UseNtsc());
             emu::Reset();
             menu::Toast("Restarting the game", now);
             break;
@@ -678,8 +794,11 @@ int main(int argc, char** argv) {
             menu::Toast(SaveStateFile(StatePath(udir)) ? "State saved (" + SlotInfo(udir) + ")" : "Save failed", now);
             break;
           case menu::kLoadState:
-            menu::Toast(LoadStateFile(StatePath(udir)) ? "State loaded (" + SlotInfo(udir) + ")"
-                                                       : "No state in this slot", now);
+            if (!emu::g_native && lr::Starting())
+              menu::Toast("The game is still starting - try again in a moment", now);
+            else
+              menu::Toast(LoadStateFile(StatePath(udir)) ? "State loaded (" + SlotInfo(udir) + ")"
+                                                         : "No state in this slot", now);
             emu::Audio().clear();
             break;
           default: break;
@@ -689,6 +808,7 @@ int main(int argc, char** argv) {
     }
     int todo = 0;
     if (!menu::IsOpen()) {
+      frame_ns = 1e9 / emu::Fps();
       while (now >= next && todo < 4) { next += uint64_t(frame_ns); ++todo; }
       if (now > next + uint64_t(frame_ns * 8)) next = now;
     }
@@ -707,10 +827,31 @@ int main(int argc, char** argv) {
       }
       au.clear();
       for (auto& s : shots)
-        if (s.frame == frame - 1) WriteBmp(s.path, emu::LastFrame());
+        if (s.frame == frame - 1) WriteBmp(s.path, emu::Picture(1.0));
       if (frames >= 0 && frame >= frames) running = false;
     }
-    const lr::Frame& f = emu::LastFrame();
+    // how far real time is through the last frame run (it was due at next - frame_ns): the smooth look draws that moment
+    const double alpha = menu::IsOpen() ? 1.0 : 1.0 - double(int64_t(next - now)) / frame_ns;
+    const lr::Frame& whole = emu::Picture(alpha);
+    // the border option follows the fill setting as it changes (the cores take it on their next frame)
+    static std::string applied_border;
+    if (!emu::g_native && BorderSetting() != applied_border) {
+      if (!applied_border.empty()) SetCoreOptions();
+      applied_border = BorderSetting();
+    }
+    // filling: the game's screen cut out of the picture (its aspect follows)
+    const SDL_Rect box = whole.width ? FillBox(whole) : SDL_Rect{0, 0, 0, 0};
+    static lr::Frame cut;
+    const bool cropped = box.w > 0 && (box.w != int(whole.width) || box.h != int(whole.height));
+    if (cropped) {
+      cut.width = unsigned(box.w);
+      cut.height = unsigned(box.h);
+      cut.pixels.resize(size_t(box.w) * box.h);
+      for (int y = 0; y < box.h; ++y)
+        std::memcpy(&cut.pixels[size_t(y) * box.w], &whole.pixels[size_t(box.y + y) * whole.width + box.x],
+                    size_t(box.w) * 4);
+    }
+    const lr::Frame& f = cropped ? cut : whole;
     if (f.width) {
       if (!tex || tw != f.width || th != f.height) {
         if (tex) SDL_DestroyTexture(tex);
@@ -728,11 +869,13 @@ int main(int argc, char** argv) {
     SDL_RenderClear(ren);
     if (tex) {
       // the core's display aspect, as big as fits; "sharp" = a whole multiple of the lines when the CRT is off
-      const float aspect = emu::AspectRatio() > 0 ? float(emu::AspectRatio()) : float(tw) / float(th);
+      float aspect = emu::AspectRatio() > 0 ? float(emu::AspectRatio()) : float(whole.width) / float(whole.height);
+      if (cropped) aspect *= (float(box.w) / whole.width) / (float(box.h) / whole.height);
+      const std::string fill = FillSetting();
       float h = float(wh), w = h * aspect;
       if (w > ww) { w = float(ww); h = w / aspect; }
       const bool sharp = settings::Str("picture_filter", "sharp") == "sharp";
-      if (sharp && !use_crt && h >= th) { h = std::floor(h / th) * th; w = h * aspect; }
+      if (sharp && !use_crt && fill == "off" && h >= th) { h = std::floor(h / th) * th; w = h * aspect; }
       SDL_FRect dst{std::floor((ww - w) / 2), std::floor((wh - h) / 2), w, h};
       SDL_SetTextureScaleMode(tex, sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
       if (use_crt) crt::DrawPicture(ren, tex, dst, float(tw), float(th));

@@ -28,6 +28,9 @@ struct Version {
   // joystick on this port (the game reads it).
   bool native = false;
   int joy_port = 1;
+  // PAL only: the video setting's NTSC (60 Hz) doesn't apply (Matrix C16: on an NTSC machine fire never leaves its
+  // title screen; Voidrunner C64: its once-a-frame raster IRQ work runs every other frame).
+  bool pal_only = false;
 };
 
 const std::vector<Version>& All();

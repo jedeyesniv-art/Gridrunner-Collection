@@ -41,7 +41,8 @@ add_library(zlib_inflate STATIC third_party/zlib/adler32.c third_party/zlib/crc3
             third_party/zlib/inflate.c third_party/zlib/inftrees.c third_party/zlib/zutil.c)
 target_include_directories(zlib_inflate PUBLIC third_party/zlib)
 target_compile_options(zlib_inflate PRIVATE -w)
-add_executable(retro8 WIN32 src/retro8_main.cpp src/games8.cpp src/lr_host.cpp src/unzip.cpp src/native/c64lite.cpp)
+add_executable(retro8 WIN32 src/retro8_main.cpp src/games8.cpp src/lr_host.cpp src/unzip.cpp src/native/c64lite.cpp
+  src/native/gr64_view.cpp)
 target_link_libraries(retro8 PRIVATE common zlib_inflate m6502 resid opengl32 winmm)
 
 # gridrunner.exe (GridrunnerCollection.exe in the play folder): the launcher - picks a game and starts its program

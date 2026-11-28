@@ -14,6 +14,8 @@
 //   --set=key=value                       a setting for this run (not saved)
 //   --savestate=F:<file> / --loadstate=F:<file>
 //   --ramdump=F:<file>                    (headless) the machine's 64K at frame F (cores with a peek: Fuse)
+//   --timing=<file.csv>                   frame pacing: headless "frame,emu_us" per frame; in a window per present
+//                                         "present,t_us,frames_run,emu_us,present_us,alpha,audio_queued_ms"
 //   --glide=F:N:<prefix>                  (headless) after frame F, N pictures through that frame (<prefix>K.bmp):
 //                                         the enhanced renderer's in-between moments
 //   --framelog=F0:F1:<file.csv>           (headless) per frame: pixels changed, first / last changed row
@@ -508,6 +510,8 @@ int main(int argc, char** argv) {
   int frames = -1, menu_test = 0, winshot_at = -1, win_w = 0, win_h = 0;
   struct Shot { int frame; std::string path; };
   int glide_frame = -1, glide_n = 0;
+  std::string timing_file;
+  std::vector<std::string> timing_rows;
   std::string glide_prefix;
   std::vector<Shot> shots, savestates, loadstates, ramdumps;
   // --trace=F0:F1:<addr,addr,...>:<file.csv>  (headless) those bytes every frame from F0 to F1 (hex addresses)
@@ -553,6 +557,7 @@ int main(int argc, char** argv) {
     else if (a.rfind("--winsize=", 0) == 0) std::sscanf(val("--winsize=").c_str(), "%dx%d", &win_w, &win_h);
     else if (a.rfind("--winshot=", 0) == 0) { auto s = frame_file("--winshot="); winshot_at = s.frame; winshot_file = s.path; }
     else if (a.rfind("--shot=", 0) == 0) shots.push_back(frame_file("--shot="));
+    else if (a.rfind("--timing=", 0) == 0) timing_file = fs::absolute(val("--timing=")).string();
     else if (a.rfind("--glide=", 0) == 0) {
       const std::string v = val("--glide=");
       const auto c1 = v.find(':'), c2 = v.find(':', c1 + 1);
@@ -683,7 +688,10 @@ int main(int argc, char** argv) {
       emu::SetButtons(ReadPad(nullptr, nullptr) | Scripted(f));
       for (auto& s : loadstates)
         if (s.frame == f && !LoadStateFile(s.path)) std::fprintf(stderr, "loadstate %s failed\n", s.path.c_str());
+      const uint64_t t_emu = SDL_GetTicksNS();
       emu::RunFrame();
+      if (!timing_file.empty())
+        timing_rows.push_back(std::to_string(f) + "," + std::to_string((SDL_GetTicksNS() - t_emu) / 1000));
       auto& au = emu::Audio();
       if (!wav.empty()) wav_samples.insert(wav_samples.end(), au.begin(), au.end());
       au.clear();
@@ -731,6 +739,10 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "%d frames in %.2f s, picture %ux%u, aspect %.3f\n", frames, (SDL_GetTicksNS() - t0) / 1e9,
                  emu::LastFrame().width, emu::LastFrame().height, emu::AspectRatio());
     if (!wav.empty()) WriteWav(wav, wav_samples, uint32_t(emu::SampleRate()));
+    if (!timing_file.empty()) {
+      std::ofstream o(timing_file);
+      for (const std::string& row : timing_rows) o << row << "\n";
+    }
     emu::Unload();
     SDL_Quit();
     return 0;
@@ -757,6 +769,15 @@ int main(int argc, char** argv) {
   uint64_t next = SDL_GetTicksNS();
   int frame = 0, presents = 0;
   uint32_t prev_held = 0;
+  // Display-locked pacing: when the display's refresh is a near-whole multiple N of the game's frame rate (within 1%:
+  // NTSC 60.285 / 59.83 / 59.92 on 60 / 120 / 240 Hz), one emulated frame every N refreshes - counted from the
+  // presents (vsync), missed refreshes included - instead of a timer, which beat against the vsync: with the timer a
+  // frame landed one refresh early or late every ~0.4 s on 120 Hz (retro8 --timing, tools/pacing.py). The game then
+  // runs at refresh / N (60.285 -> 59.98: 0.5% slow) and the sound is resampled to match (SDL's frequency ratio, with
+  // a nudge from the queue's level). Otherwise (PAL on 60 / 120 Hz, 144 Hz ...) the timer as before.
+  int lock_n = 0, lock_phase = 0;
+  double refresh_hz = 0;
+  uint64_t last_present = 0;
   auto set_fullscreen = [&](bool on) {
     SDL_SetWindowFullscreen(win, on);
     settings::Save("fullscreen", on ? "1" : "0");
@@ -807,15 +828,39 @@ int main(int argc, char** argv) {
           default: break;
         }
         next = now;   // paused: no catching up afterwards
+        lock_phase = 0;
       }
     }
     int todo = 0;
+    {
+      const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
+      refresh_hz = mode && mode->refresh_rate_numerator > 0
+                       ? double(mode->refresh_rate_numerator) / std::max(1, mode->refresh_rate_denominator)
+                       : (mode ? double(mode->refresh_rate) : 0.0);
+      const int n = refresh_hz > 0 ? int(std::lround(refresh_hz / emu::Fps())) : 0;
+      const bool vsync_on = settings::Num("vsync", 1) != 0;
+      lock_n = vsync_on && n >= 1 && std::fabs(refresh_hz / n / emu::Fps() - 1.0) < 0.01 ? n : 0;
+    }
     if (!menu::IsOpen()) {
       frame_ns = 1e9 / emu::Fps();
-      while (now >= next && todo < 4) { next += uint64_t(frame_ns); ++todo; }
-      if (now > next + uint64_t(frame_ns * 8)) next = now;
+      if (lock_n > 0) {
+        // the refreshes since the last present (1, or more when one was missed)
+        int vsyncs = 1;
+        if (last_present) {
+          const double period_ns = 1e9 / refresh_hz;
+          vsyncs = std::clamp(int(std::lround(double(now - last_present) / period_ns)), 1, 4 * lock_n);
+        }
+        lock_phase += vsyncs;
+        while (lock_phase >= lock_n && todo < 4) { lock_phase -= lock_n; ++todo; }
+        if (lock_phase >= lock_n) lock_phase = 0;   // (far behind: don't run frames in a burst)
+        next = now + uint64_t(frame_ns);            // (the timer picks up from here if the lock ends)
+      } else {
+        while (now >= next && todo < 4) { next += uint64_t(frame_ns); ++todo; }
+        if (now > next + uint64_t(frame_ns * 8)) next = now;
+      }
     }
     g_window_keys = !menu::IsOpen();
+    const uint64_t t_emu0 = SDL_GetTicksNS();
     for (int k = 0; k < todo; ++k) {
       g_frame_now = frame;
       emu::SetButtons(ReadPad(pad, SDL_GetKeyboardState(nullptr)) | Scripted(frame));
@@ -826,6 +871,22 @@ int main(int argc, char** argv) {
       auto& au = emu::Audio();
       if (audio && !au.empty()) {
         if (SDL_GetAudioStreamQueued(audio) > int(emu::SampleRate()) * 4 / 10) SDL_ClearAudioStream(audio);
+        // locked: the game makes its sound at refresh / N frames a second, not its own rate - play it that much
+        // slower / faster, nudged toward ~50 ms queued so it never runs dry or piles up
+        float ratio = 1.0f;
+        if (lock_n > 0) {
+          const double queued_s = SDL_GetAudioStreamQueued(audio) / (4.0 * emu::SampleRate());
+          const double nudge = std::clamp((queued_s - 0.05) / 0.05, -1.0, 1.0) * 0.003;
+          ratio = float(refresh_hz / lock_n / emu::Fps() * (1.0 + nudge));
+        }
+        SDL_SetAudioStreamFrequencyRatio(audio, ratio);
+        // nearly dry (the start, after a pause): a little silence first, so the queue sits near its target at once
+        // instead of crackling for the seconds the rate nudge would take to fill it
+        if (SDL_GetAudioStreamQueued(audio) < int(4 * emu::SampleRate() * 0.01)) {
+          static const std::vector<int16_t> silence(size_t(2 * 48000 * 0.04), 0);
+          SDL_PutAudioStreamData(audio, silence.data(),
+                                 int(std::min(silence.size(), size_t(2 * emu::SampleRate() * 0.04)) * sizeof(int16_t)));
+        }
         volume::Put(audio, au.data(), au.size());
       }
       au.clear();
@@ -834,7 +895,9 @@ int main(int argc, char** argv) {
       if (frames >= 0 && frame >= frames) running = false;
     }
     // how far real time is through the last frame run (it was due at next - frame_ns): the smooth look draws that moment
-    const double alpha = menu::IsOpen() ? 1.0 : 1.0 - double(int64_t(next - now)) / frame_ns;
+    const double alpha = menu::IsOpen() ? 1.0
+                         : lock_n > 0 ? double(lock_phase + 1) / lock_n   // (refresh 1 of N shows 1/N of the frame ...)
+                                      : 1.0 - double(int64_t(next - now)) / frame_ns;
     const lr::Frame& whole = emu::Picture(alpha);
     // the border option follows the fill setting as it changes (the cores take it on their next frame)
     static std::string applied_border;
@@ -901,7 +964,24 @@ int main(int argc, char** argv) {
       running = false;
     }
     ++presents;
+    const uint64_t t_present0 = SDL_GetTicksNS();
     SDL_RenderPresent(ren);
+    last_present = now;
+    if (!timing_file.empty()) {
+      static uint64_t t_start = t_present0;
+      const uint64_t t_done = SDL_GetTicksNS();
+      char row[192];
+      const double audio_ms = audio ? SDL_GetAudioStreamQueued(audio) / (4.0 * emu::SampleRate()) * 1000 : 0;
+      std::snprintf(row, sizeof row, "%d,%llu,%d,%llu,%llu,%.3f,%.1f", presents,
+                    (unsigned long long)((t_done - t_start) / 1000), todo,
+                    (unsigned long long)((t_present0 - t_emu0) / 1000),
+                    (unsigned long long)((t_done - t_present0) / 1000), alpha, audio_ms);
+      timing_rows.push_back(row);
+    }
+  }
+  if (!timing_file.empty()) {
+    std::ofstream o(timing_file);
+    for (const std::string& row : timing_rows) o << row << "\n";
   }
   if (audio) SDL_DestroyAudioStream(audio);
   if (tex) SDL_DestroyTexture(tex);

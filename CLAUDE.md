@@ -141,3 +141,12 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   Matrix C16) autostart for 700+ frames. Scripted tests: --loadstate after that.
 - Shape: PAL pixel shape for every version whatever the video standard (owner 2026-11-28): vice_aspect_ratio = pal
   (VICE's NTSC pixels would make the C64 picture 1.20 wide instead of 1.50). Atari800 is always 4:3; native is PAL.
+- Frame pacing (2026-11-28): retro8 --timing=<csv> (window: per present - interval, frames run, emulation and
+  SDL_RenderPresent time, alpha, audio queued ms; headless: emulation per frame) + tools/pacing.py. GR VIC-20 on the
+  owner's 120 Hz: emulation is ~0.13 ms a frame (no spikes); the timer pacing beat against vsync - a frame shown 1 or 3
+  refreshes instead of 2 every ~0.44 s (the "frametime spikes"); missed vsyncs were inside SDL_RenderPresent (the
+  compositor, windowed). Now display-locked when refresh / fps is within 1% of a whole N (NTSC 60.285 / 59.83 / 59.92
+  on 60 / 120 / 240 Hz): one frame per N refreshes counted from the presents (missed ones included), game at refresh/N
+  (0.5% slow), sound resampled to match (SDL_SetAudioStreamFrequencyRatio + a +-0.3% nudge toward 50 ms queued, and
+  a silence top-up when nearly dry). 60 s test: every frame exactly 2 refreshes. Otherwise (PAL on 60 / 120, 144 Hz)
+  the old timer: PAL 50 on 120 Hz is an unavoidable 2-3 cadence.

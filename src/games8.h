@@ -43,6 +43,13 @@ const char* SystemName(System s);     // "Commodore 64"
 // picture (a margin, shown black). False: the whole picture.
 struct Box { int pic_w, pic_h, x, y, w, h; };
 bool FillBox(const Version& v, Box* box);
+
+// The stick's pulse length for this version (frames): about one of the game's own movement steps, so a pulse is a
+// step and a nudge moves once (stick.h).
+int StickPulse(const Version& v);
+// The player's position in the game's memory (column, row bytes), where known: a stick pulse then lasts until the game
+// has moved (exactly one step a pulse), up to twice StickPulse.
+bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr);
 std::vector<std::string> ImageExts(System s);   // what to take out of a zip, in order of preference
 
 }  // namespace games8

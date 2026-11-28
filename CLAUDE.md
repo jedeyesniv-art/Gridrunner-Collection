@@ -161,3 +161,13 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   .wav effects), not an emulation: no 16-byte run of either VIC program (or the C64 / Atari ones) is in either game.
   Owner: keep the cartridge, drop the tape version (it starts at once and feels better) - "Gridrunner (VIC-20)" is
   now gridrunner_vic20_cart.
+- Stick curve (2026-11-28, owner: "apply to all games"): src/stick.{h,cpp}, shared. The 8-bit games read a digital
+  joystick, so speed is timing: push -> speed by a round dead zone (stick_inner 0.24 - owner) and (push past it)^curve
+  (stick_curve 3 - owner, adjustable 1..5 - full at 0.92); each axis pulsed on its own (square-mapped: full diagonals hold both) - a pulse
+  spends 1 budget a held frame, budget comes in at |speed| a frame, so full push holds throughout (the game's top
+  speed, unchanged) and a light push holds a matching share. A push from rest pulses at once, a started pulse finishes
+  after the stick is let go. games8::PlayerPos (the player's column / row bytes, where known): a pulse ends when the
+  game has moved on that axis (exactly one step a pulse, capped at 2 x StickPulse); else it runs StickPulse frames
+  (4 - a nudge is then 0-2 steps). GR C64 (VICE + native, $0B/$0C): nudge = 1 cell every time the ship is alive;
+  cells/s by push 0.25 0.4, 0.35 2.3, 0.5 ~6, 0.7 ~15, 1.0 18.6-19.6 (as before). The d-pad stays full speed.
+  Test: retro8 --stick=F:x,y[:len]. Other versions: add their PlayerPos as each is worked on.

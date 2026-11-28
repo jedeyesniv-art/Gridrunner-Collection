@@ -8,6 +8,7 @@
 //   --headless --frames=N                 run N frames without a window (default 1500)
 //   --shot=F:<file.bmp>                   save the core's picture after frame F (repeatable)
 //   --press=F:<btn>[:len]                 hold a RetroPad button from frame F (default 6 frames; b fire, up, down, ...)
+//   --stick=F:x,y[:len]                   hold the left stick at x, y (-1..1) from frame F (default 60 frames)
 //   --fn=F:fire|start[:len]               hold a pad function from frame F (the real pad's path: remapping, PadKeys)
 //   --key=F:<key>[:len]                   hold a key from frame F (f1, space, return, a..z, 0..9; default 6 frames)
 //   --opt=key=value                       a core option for this run
@@ -52,6 +53,7 @@
 #include "pads.h"
 #include "runlog.h"
 #include "settings.h"
+#include "stick.h"
 #include "unzip.h"
 #include "volume.h"
 
@@ -79,8 +81,12 @@ video = ntsc
 # The native (enhanced) versions' picture: smooth (things glide between cells, drawn at every display refresh) or
 # original (the character screen as the C64 shows it).
 look = smooth
-# Left stick: how far it must be pushed to count as a joystick direction (0..1).
-stick_deadzone = 0.35
+# Left stick: the dead zone (no movement inside it, 0..1).
+stick_inner = 0.24
+# Left stick response: speed = (push past the dead zone) ^ curve (1..5) - 1 linear, higher gentler near the centre (a light push
+# moves slowly, a nudge one step); a full push is the game's own top speed. (The games see a digital joystick: slow
+# speeds are the direction held in short pulses.)
+stick_curve = 3
 )";
 
 const games8::Version* g_ver = nullptr;
@@ -211,16 +217,34 @@ bool KeyHeld(unsigned k) {
   return SDL_GetKeyboardState(nullptr)[sc];
 }
 
-// The stick as a digital joystick: a direction counts past the deadzone, 8-way by angle (no diagonal snag).
+// The stick on a digital joystick (stick.h): the response curve, then each axis held in pulses for its share of the
+// time - a light push moves slowly, a nudge one step, a full push holds the direction. Once a frame (ReadPad).
+struct ScriptedStick { int frame, len; float x, y; };
+std::vector<ScriptedStick> g_sticks;   // --stick (tests)
 uint16_t StickDirections(float x, float y) {
-  const float dz = float(std::clamp(settings::Num("stick_deadzone", 0.35), 0.05, 0.95));
-  if (std::hypot(x, y) < dz) return 0;
-  const float a = std::atan2(y, x);   // 0 = right, +pi/2 = down
-  const int oct = int(std::lround(a / (3.14159265f / 4))) & 7;   // 0 R, 1 DR, 2 D, 3 DL, 4 L, 5 UL, 6 U, 7 UR
-  static const uint16_t dirs[8] = {
-      1u << lr::RIGHT, 1u << lr::RIGHT | 1u << lr::DOWN, 1u << lr::DOWN, 1u << lr::DOWN | 1u << lr::LEFT,
-      1u << lr::LEFT, 1u << lr::LEFT | 1u << lr::UP, 1u << lr::UP, 1u << lr::UP | 1u << lr::RIGHT};
-  return dirs[oct];
+  static stick::Pulse px, py;
+  stick::Curve c;
+  c.deadzone = float(std::clamp(settings::Num("stick_inner", 0.24), 0.02, 0.6));
+  c.power = float(std::clamp(settings::Num("stick_curve", 3.0), 1.0, 5.0));
+  float sx = 0, sy = 0;
+  stick::Speeds(x, y, c, &sx, &sy);
+  const int len = games8::StickPulse(*g_ver);
+  int cap = len;
+  // where the player's position is known: a pulse lasts until the game has moved on that axis (one pulse = one step)
+  uint16_t ax = 0, ay = 0;
+  static int start_x = -1, start_y = -1;
+  if (games8::PlayerPos(*g_ver, &ax, &ay) && emu::CanPeek()) {
+    const int nx = emu::Peek(ax), ny = emu::Peek(ay);
+    if (px.Active() && start_x >= 0 && nx != start_x) px.Moved();
+    if (py.Active() && start_y >= 0 && ny != start_y) py.Moved();
+    if (!px.Active()) start_x = nx;
+    if (!py.Active()) start_y = ny;
+    cap = 2 * len;   // (the game's step ends it sooner)
+  }
+  uint16_t b = 0;
+  if (const int d = px.Held(sx, len, cap)) b |= 1u << (d < 0 ? lr::LEFT : lr::RIGHT);
+  if (const int d = py.Held(sy, len, cap)) b |= 1u << (d < 0 ? lr::UP : lr::DOWN);
+  return b;
 }
 
 // games8 PadKeys: a press of fire / Start types the keys of the first state the game's memory is in (once: not
@@ -261,9 +285,15 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
   } else {
     g_start_held = start;
   }
+  float stick_x = 0, stick_y = 0;
   if (pad) {
-    b |= StickDirections(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.f,
-                         SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.f);
+    stick_x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.f;
+    stick_y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.f;
+  }
+  for (const auto& s : g_sticks)
+    if (g_frame_now >= s.frame && g_frame_now < s.frame + s.len) stick_x = s.x, stick_y = s.y;
+  b |= StickDirections(stick_x, stick_y);
+  if (pad) {
     if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP)) b |= 1u << lr::UP;
     if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) b |= 1u << lr::DOWN;
     if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) b |= 1u << lr::LEFT;
@@ -485,7 +515,8 @@ void InstallMenu(bool from_launcher) {
   p.Button("  Load state", menu::kLoadState, true)->slot_info = true;
   p.Header("CONTROLS");
   p.Choice("Controller", "controller", {"auto"}, {"Any (last used)"})->refresh = pads::FillChoice;
-  p.Number("Stick deadzone", "stick_deadzone", 0.1, 0.9, 0.05, "%.2f", 0.35);
+  p.Number("Stick dead zone", "stick_inner", 0.02, 0.5, 0.02, "%.2f", 0.24);
+  p.Number("Stick curve (1 = linear)", "stick_curve", 1.0, 5.0, 0.25, "%.2f", 3.0);
   p.Binds();
   p.Header("PICTURE");
   p.Button("Fullscreen", menu::kToggleFullscreen);
@@ -604,6 +635,14 @@ int main(int argc, char** argv) {
       const std::string n = v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
       g_fns.push_back({std::atoi(v.substr(0, c1).c_str()), n == "start" ? kStartKey : kFire,
                        c2 == std::string::npos ? 6 : std::atoi(v.substr(c2 + 1).c_str())});
+    } else if (a.rfind("--stick=", 0) == 0) {
+      const std::string v = val("--stick=");
+      const auto c1 = v.find(':'), comma = v.find(',', c1), c2 = v.find(':', c1 + 1);
+      g_sticks.push_back({std::atoi(v.substr(0, c1).c_str()),
+                          c2 == std::string::npos ? 60 : std::atoi(v.substr(c2 + 1).c_str()),
+                          float(std::atof(v.substr(c1 + 1, comma - c1 - 1).c_str())),
+                          float(std::atof(v.substr(comma + 1, c2 == std::string::npos ? std::string::npos
+                                                                                      : c2 - comma - 1).c_str()))});
     } else if (a.rfind("--key=", 0) == 0) {
       if (!timed("--key=", true, &t)) { std::fprintf(stderr, "unknown key in %s\n", a.c_str()); return 1; }
       g_keys.push_back(t);

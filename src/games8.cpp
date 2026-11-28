@@ -102,6 +102,21 @@ bool FillBox(const Version& v, Box* box) {
   return false;
 }
 
+int StickPulse(const Version& v) {
+  (void)v;
+  return 4;   // (per-version values as they're measured)
+}
+
+bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr) {
+  const std::string id = v.id;
+  if (id == "gridrunner_c64" || id == "gridrunner_c64_native") {   // previousX/YPosition (the ship's cell)
+    *x_addr = 0x0B;
+    *y_addr = 0x0C;
+    return true;
+  }
+  return false;
+}
+
 const char* SystemName(System s) {
   switch (s) {
     case System::C64: return "Commodore 64";

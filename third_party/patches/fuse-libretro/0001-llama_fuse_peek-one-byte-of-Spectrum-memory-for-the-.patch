@@ -1,0 +1,51 @@
+From 1ef8ecf94c85682d7f6f452ebf3e2347d0bda543 Mon Sep 17 00:00:00 2001
+From: Gridrunner Collection <build@localhost>
+Date: Sat, 28 Nov 2026 17:14:16 +0000
+Subject: [PATCH] llama_fuse_peek: one byte of Spectrum memory for the frontend
+ (game state for the pad)
+
+---
+ build/link.T   | 2 +-
+ src/libretro.c | 8 ++++++++
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/build/link.T b/build/link.T
+index b0c262d..b072da2 100644
+--- a/build/link.T
++++ b/build/link.T
+@@ -1,5 +1,5 @@
+ {
+-   global: retro_*;
++   global: retro_*; llama_*;
+    local: *;
+ };
+ 
+diff --git a/src/libretro.c b/src/libretro.c
+index bc28113..a4dd95a 100644
+--- a/src/libretro.c
++++ b/src/libretro.c
+@@ -27,6 +27,7 @@
+ #include <periph.h>
+ #include <sound.h>
+ #include <snapshot.h>
++#include <memory_pages.h>
+ #include <timer/timer.h>
+ 
+ #include "ui/uimedia.h"
+@@ -2438,6 +2439,13 @@ bool retro_load_game(const struct retro_game_info *info)
+    return false;
+ }
+ 
++/* Gridrunner Collection: one byte of the Spectrum's memory as the Z80 sees it (the frontend reads game state, e.g.
++   whether a game's own menu is up). */
++RETRO_API unsigned char llama_fuse_peek(unsigned short address)
++{
++   return readbyte_internal(address);
++}
++
+ size_t retro_get_memory_size(unsigned id)
+ {
+    return 0;
+-- 
+2.55.0.windows.5
+

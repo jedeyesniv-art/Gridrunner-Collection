@@ -1,0 +1,693 @@
+// retro8_main.cpp - the 8-bit Gridrunner games (C64, VIC-20, C16, Atari 8-bit) on PC: an SDL3 front end for the VICE
+// (x64sc / xvic / xplus4) and Atari800 libretro cores, one version per run (games8.cpp lists them). Built from the
+// Tempest Collection's t81.exe (C:\Tempest2k src/t81_main.cpp).
+//
+//   retro8.exe --game=<id> [image]        play in a window (image: games8 file in game\ next to the program, or the
+//                                         repo root two folders up for build\retro8.exe)
+//   --list                                print the versions
+//   --headless --frames=N                 run N frames without a window (default 1500)
+//   --shot=F:<file.bmp>                   save the core's picture after frame F (repeatable)
+//   --press=F:<btn>[:len]                 hold a RetroPad button from frame F (default 6 frames; b fire, up, down, ...)
+//   --fn=F:fire|start[:len]               hold a pad function from frame F (the real pad's path: remapping, PadKeys)
+//   --key=F:<key>[:len]                   hold a key from frame F (f1, space, return, a..z, 0..9; default 6 frames)
+//   --opt=key=value                       a core option for this run
+//   --set=key=value                       a setting for this run (not saved)
+//   --savestate=F:<file> / --loadstate=F:<file>
+//   --ramdump=F:<file>                    (headless) the machine's 64K at frame F (cores with a peek: Fuse)
+//   --wav=<file.wav>                      (headless) dump the audio
+//   --userdata=<dir>                      save folder (default userdata next to the program)
+//   --from-launcher                       started by the launcher ("Return to launcher"; log in userdata\logs)
+//   --winsize=WxH, --menu[=all], --winshot=N:<file.bmp>   (tests)
+// Settings: userdata\retro8_settings.txt. Pad: left stick / d-pad = joystick, A / RT = fire (remappable), Start =
+// the game's start key, Back = settings menu (the game pauses). Keyboard: the machine's keyboard (Esc = menu, F11).
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "controls.h"
+#include "crt.h"
+#include "crt_menu.h"
+#include "games8.h"
+#include "libretro.h"
+#include "lr_host.h"
+#include "menu.h"
+#include "pads.h"
+#include "runlog.h"
+#include "settings.h"
+#include "unzip.h"
+#include "volume.h"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+const char* kDefaults = R"(# Gridrunner Collection - 8-bit versions (retro8.exe) settings.
+
+# 1 = start fullscreen (F11 toggles and saves it).
+fullscreen = 1
+# 1 = wait for the display when presenting (no tearing).
+vsync = 1
+# Picture scaling: sharp (whole pixels where they fit, then smooth) or smooth (bilinear).
+picture_filter = sharp
+# Border: full (the machine's whole border), small, none (the game's screen only).
+border = small
+# Left stick: how far it must be pushed to count as a joystick direction (0..1).
+stick_deadzone = 0.35
+)";
+
+const games8::Version* g_ver = nullptr;
+
+// --- input ---------------------------------------------------------------------------------------------------------
+
+enum Fn { kNone, kFire, kStartKey, kFnCount };
+
+void InstallControls() {
+  //                                             a      b      x      y      lb     rb     lt     rt     start      ls     rs
+  const int defaults[controls::kButtonCount] = {kFire, kFire, kFire, kNone, kNone, kFire, kNone, kFire, kStartKey, kNone, kNone};
+  controls::Setup({{"fire", "Fire"}, {"start", "Start key (F1 / F2 / Space)"}}, defaults);
+}
+
+// Scripted presses / keys (tests).
+struct Timed { int frame; int what; int len; };
+std::vector<Timed> g_presses, g_keys, g_fns;   // what: lr::Btn / RETROK id / controls function (--fn: the pad's path)
+int g_frame_now = 0;
+
+unsigned RetroKByName(const std::string& n) {
+  if (n.size() == 1 && ((n[0] >= 'a' && n[0] <= 'z') || (n[0] >= '0' && n[0] <= '9'))) return unsigned(n[0]);
+  if (n.size() >= 2 && n[0] == 'f') { const int k = std::atoi(n.c_str() + 1); if (k >= 1 && k <= 12) return RETROK_F1 + k - 1; }
+  if (n == "space") return RETROK_SPACE;
+  if (n == "return") return RETROK_RETURN;
+  if (n == "escape") return RETROK_ESCAPE;
+  if (n == "lshift") return RETROK_LSHIFT;
+  if (n == " ") return RETROK_SPACE;
+  return 0;
+}
+
+// The game's start key: the C64 / C16 Llamasoft games start on F1 or fire; the Atari on START (F2 in Atari800);
+// held while the pad's Start function is.
+bool g_start_held = false;
+unsigned StartKey() {
+  if (!g_ver) return RETROK_F1;
+  if (g_ver->system == games8::System::Spectrum) return RETROK_SPACE;
+  return g_ver->system == games8::System::Atari8 ? RETROK_F2 : RETROK_F1;
+}
+
+// retro key -> SDL scancode for the keyboard pass-through.
+SDL_Scancode ScancodeOf(unsigned k) {
+  if (k >= RETROK_F1 && k <= RETROK_F12) return SDL_Scancode(SDL_SCANCODE_F1 + (k - RETROK_F1));
+  switch (k) {
+    case RETROK_UP: return SDL_SCANCODE_UP;
+    case RETROK_DOWN: return SDL_SCANCODE_DOWN;
+    case RETROK_LEFT: return SDL_SCANCODE_LEFT;
+    case RETROK_RIGHT: return SDL_SCANCODE_RIGHT;
+    case RETROK_LSHIFT: return SDL_SCANCODE_LSHIFT;
+    case RETROK_RSHIFT: return SDL_SCANCODE_RSHIFT;
+    case RETROK_LCTRL: return SDL_SCANCODE_LCTRL;
+    case RETROK_RCTRL: return SDL_SCANCODE_RCTRL;
+    case RETROK_LALT: return SDL_SCANCODE_LALT;
+    case RETROK_BACKSPACE: return SDL_SCANCODE_BACKSPACE;
+    case RETROK_TAB: return SDL_SCANCODE_TAB;
+    case RETROK_HOME: return SDL_SCANCODE_HOME;
+    case RETROK_DELETE: return SDL_SCANCODE_DELETE;
+    case RETROK_ESCAPE: return SDL_SCANCODE_UNKNOWN;   // Esc opens our menu
+    default: break;
+  }
+  if (k < 128) return SDL_GetScancodeFromKey(SDL_Keycode(k), nullptr);
+  return SDL_SCANCODE_UNKNOWN;
+}
+
+bool g_window_keys = false;   // the real keyboard counts (not headless, menu closed)
+bool KeyHeld(unsigned k) {
+  for (auto& t : g_keys)
+    if (t.what == int(k) && g_frame_now >= t.frame && g_frame_now < t.frame + t.len) return true;
+  if (g_start_held && k == StartKey()) return true;
+  if (!g_window_keys) return false;
+  const SDL_Scancode sc = ScancodeOf(k);
+  if (sc == SDL_SCANCODE_UNKNOWN) return false;
+  return SDL_GetKeyboardState(nullptr)[sc];
+}
+
+// The stick as a digital joystick: a direction counts past the deadzone, 8-way by angle (no diagonal snag).
+uint16_t StickDirections(float x, float y) {
+  const float dz = float(std::clamp(settings::Num("stick_deadzone", 0.35), 0.05, 0.95));
+  if (std::hypot(x, y) < dz) return 0;
+  const float a = std::atan2(y, x);   // 0 = right, +pi/2 = down
+  const int oct = int(std::lround(a / (3.14159265f / 4))) & 7;   // 0 R, 1 DR, 2 D, 3 DL, 4 L, 5 UL, 6 U, 7 UR
+  static const uint16_t dirs[8] = {
+      1u << lr::RIGHT, 1u << lr::RIGHT | 1u << lr::DOWN, 1u << lr::DOWN, 1u << lr::DOWN | 1u << lr::LEFT,
+      1u << lr::LEFT, 1u << lr::LEFT | 1u << lr::UP, 1u << lr::UP, 1u << lr::UP | 1u << lr::RIGHT};
+  return dirs[oct];
+}
+
+// games8 PadKeys: a press of fire / Start types the keys of the first state the game's memory is in (once: not
+// while earlier keys are still being typed).
+void PadKeys() {
+  using PeekFn = unsigned char (*)(unsigned short);
+  static auto peek = reinterpret_cast<PeekFn>(lr::CoreProc("llama_fuse_peek"));
+  if (!peek) return;
+  for (const auto& t : g_keys)
+    if (t.frame + t.len > g_frame_now) return;
+  for (const auto& pk : g_ver->pad_keys)
+    if (peek(pk.addr) == pk.value) {
+      std::fprintf(stderr, "pad keys at frame %d: $%04X = %02X -> \"%s\"\n", g_frame_now, pk.addr, pk.value, pk.keys);
+      for (int k = 0; pk.keys[k]; ++k)
+        g_keys.push_back({g_frame_now + 1 + k * 10, int(RetroKByName(std::string(1, pk.keys[k]))), 6});
+      return;
+    }
+}
+
+uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
+  uint16_t b = 0;
+  const uint32_t pad_held = controls::Held(pad);
+  auto fn_held = [&](int f) {
+    if (controls::FnHeld(pad_held, f)) return true;
+    for (auto& t : g_fns)
+      if (t.what == f && g_frame_now >= t.frame && g_frame_now < t.frame + t.len) return true;
+    return false;
+  };
+  // fire: RetroPad B (VICE, Atari800); A on Fuse (its B is "up")
+  if (fn_held(kFire)) b |= 1u << (g_ver->system == games8::System::Spectrum ? lr::A : lr::B);
+  const bool start = fn_held(kStartKey);
+  if (!g_ver->pad_keys.empty()) {
+    // typed on the button's release: Voidrunner ZX ignores keys at GAME OVER while fire is still held
+    static bool was = false;
+    const bool now = start || fn_held(kFire);
+    if (was && !now) PadKeys();
+    was = now;
+  } else {
+    g_start_held = start;
+  }
+  if (pad) {
+    b |= StickDirections(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.f,
+                         SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.f);
+    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP)) b |= 1u << lr::UP;
+    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) b |= 1u << lr::DOWN;
+    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) b |= 1u << lr::LEFT;
+    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) b |= 1u << lr::RIGHT;
+  }
+  (void)keys;   // the keyboard goes to the machine itself (KeyHeld)
+  return b;
+}
+
+uint16_t Scripted(int f) {
+  uint16_t b = 0;
+  for (auto& p : g_presses)
+    if (f >= p.frame && f < p.frame + p.len) b |= uint16_t(1u << p.what);
+  return b;
+}
+
+int BtnByName(const std::string& n) {
+  static const char* names[] = {"b", "y", "select", "start", "up", "down", "left", "right",
+                                "a", "x", "l", "r", "l2", "r2", "l3", "r3"};
+  for (int i = 0; i < 16; ++i)
+    if (n == names[i]) return i;
+  return -1;
+}
+
+// --- files ---------------------------------------------------------------------------------------------------------
+
+bool WriteBmp(const std::string& path, const lr::Frame& f) {
+  if (f.width == 0) return false;
+  std::ofstream o(path, std::ios::binary);
+  if (!o) return false;
+  uint32_t w = f.width, h = f.height, size = 54 + w * h * 4;
+  uint8_t hdr[54] = {'B', 'M'};
+  auto put32 = [&](int at, uint32_t v) { std::memcpy(hdr + at, &v, 4); };
+  put32(2, size); put32(10, 54); put32(14, 40); put32(18, w); put32(22, uint32_t(-int32_t(h)));
+  hdr[26] = 1; hdr[28] = 32;
+  o.write(reinterpret_cast<char*>(hdr), 54);
+  o.write(reinterpret_cast<const char*>(f.pixels.data()), std::streamsize(w) * h * 4);
+  return true;
+}
+
+bool WriteWav(const std::string& path, const std::vector<int16_t>& s, uint32_t rate) {
+  std::ofstream o(path, std::ios::binary);
+  if (!o) return false;
+  uint32_t data = uint32_t(s.size() * 2), v;
+  uint16_t v16;
+  o.write("RIFF", 4); v = 36 + data; o.write((char*)&v, 4); o.write("WAVEfmt ", 8);
+  v = 16; o.write((char*)&v, 4); v16 = 1; o.write((char*)&v16, 2); v16 = 2; o.write((char*)&v16, 2);
+  o.write((char*)&rate, 4); v = rate * 4; o.write((char*)&v, 4); v16 = 4; o.write((char*)&v16, 2);
+  v16 = 16; o.write((char*)&v16, 2); o.write("data", 4); o.write((char*)&data, 4);
+  o.write(reinterpret_cast<const char*>(s.data()), data);
+  return true;
+}
+
+std::string FindImage(const std::string& given) {
+  if (!given.empty()) return given;
+  const fs::path base(SDL_GetBasePath());
+  for (const char* file : g_ver->files)
+    for (const fs::path& d : {base / "game", base, base.parent_path().parent_path()})
+      if (fs::exists(d / file)) return (d / file).string();
+  return {};
+}
+
+// A program file wrapped in a T64 tape image (one entry), so VICE loads it through the KERNAL (games8 Version::tape).
+// Same layout as tools/prg_to_t64.py.
+bool WriteT64(const fs::path& prg, const fs::path& out) {
+  std::ifstream f(prg, std::ios::binary);
+  const std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), {});
+  if (d.size() < 3) return false;
+  const uint32_t start = d[0] | d[1] << 8, len = uint32_t(d.size() - 2);
+  std::vector<uint8_t> t(96, 0);
+  std::memcpy(t.data(), "C64S tape image file", 20);
+  auto put16 = [&](size_t at, uint32_t v) { t[at] = uint8_t(v); t[at + 1] = uint8_t(v >> 8); };
+  put16(32, 0x0101);
+  put16(34, 1);
+  put16(36, 1);
+  std::memcpy(&t[40], "GRIDRUNNER COLLECTION   ", 24);
+  t[64] = 1;      // a normal tape file
+  t[65] = 0x82;   // PRG
+  put16(66, start);
+  put16(68, start + len);
+  put16(72, 96);
+  std::string name = fs::path(prg).stem().string();
+  for (int i = 0; i < 16; ++i)
+    t[80 + i] = uint8_t(i < int(name.size()) ? std::toupper(static_cast<unsigned char>(name[i])) : ' ');
+  t.insert(t.end(), d.begin() + 2, d.end());
+  std::ofstream o(out, std::ios::binary);
+  o.write(reinterpret_cast<const char*>(t.data()), std::streamsize(t.size()));
+  return bool(o);
+}
+
+fs::path StatePath(const fs::path& dir) {
+  return dir / "states" /
+         (std::string(g_ver->id) + "_slot" + std::to_string(int(settings::Num("state_slot", 1))) + ".state");
+}
+
+std::string SlotInfo(const fs::path& dir) {
+  std::error_code ec;
+  auto p = StatePath(dir);
+  std::string slot = "slot " + std::to_string(int(settings::Num("state_slot", 1)));
+  if (!fs::exists(p, ec)) return slot + ": empty";
+  auto t = std::chrono::clock_cast<std::chrono::system_clock>(fs::last_write_time(p, ec));
+  std::time_t tt = std::chrono::system_clock::to_time_t(t);
+  char buf[64];
+  std::strftime(buf, sizeof buf, "%d %b %H:%M", std::localtime(&tt));
+  return slot + ": " + buf;
+}
+
+bool SaveStateFile(const fs::path& path) {
+  std::vector<uint8_t> st;
+  if (!lr::SaveState(st)) return false;
+  std::error_code ec;
+  fs::create_directories(path.parent_path(), ec);
+  std::ofstream o(path, std::ios::binary);
+  o.write(reinterpret_cast<const char*>(st.data()), std::streamsize(st.size()));
+  return bool(o);
+}
+
+bool LoadStateFile(const fs::path& path) {
+  std::ifstream f(path, std::ios::binary);
+  std::vector<uint8_t> st((std::istreambuf_iterator<char>(f)), {});
+  return lr::LoadState(st);
+}
+
+// --- core options --------------------------------------------------------------------------------------------------
+
+void SetCoreOptions() {
+  using games8::System;
+  if (g_ver->system == System::Spectrum) {
+    lr::SetOption("fuse_auto_load", "enabled");
+    lr::SetOption("fuse_fast_load", "enabled");
+    lr::SetOption("fuse_load_sound", "disabled");
+    lr::SetOption("fuse_display_joystick_type", "disabled");
+    const std::string border = settings::Str("border", "small");
+    lr::SetOption("fuse_size_border", border == "full" ? "full" : border == "none" ? "none" : "small");
+    // the joystick on port 1 (setting zx_joystick, the menu), the keyboard on port 3 (Fuse's default)
+    const std::string j = settings::Str("zx_joystick", "kempston");
+    const unsigned joy = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, j == "cursor" ? 0 : j == "sinclair1" ? 2 : j == "sinclair2" ? 3 : 1);
+    lr::SetPortDevices({joy, RETRO_DEVICE_NONE, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_KEYBOARD, 0)});
+  } else if (g_ver->system == System::Atari8) {
+    lr::SetOption("atari800_resolution", "336x240");
+  } else {
+    lr::SetOption("vice_autostart", "enabled");
+    lr::SetOption("vice_autoloadwarp", "enabled");        // fast tape / disk loading (silent while it warps)
+    lr::SetOption("vice_drive_true_emulation", "disabled");
+    lr::SetOption("vice_read_vicerc", "disabled");
+    lr::SetOption("vice_gfx_colors", "24bit");
+    // our pad: B = fire, the rest of VICE's own pad / key hotkeys off (the menu, statusbar and keyboard are ours)
+    for (const char* k : {"vice_mapper_select", "vice_mapper_start", "vice_mapper_a", "vice_mapper_x", "vice_mapper_y",
+                          "vice_mapper_l", "vice_mapper_r", "vice_mapper_l2", "vice_mapper_r2", "vice_mapper_l3",
+                          "vice_mapper_r3", "vice_mapper_vkbd", "vice_mapper_statusbar", "vice_mapper_reset",
+                          "vice_mapper_joyport_switch", "vice_mapper_warp_mode", "vice_mapper_aspect_ratio_toggle",
+                          "vice_mapper_crop_toggle", "vice_mapper_datasette_toggle_hotkey"})
+      lr::SetOption(k, "---");
+    lr::SetOption("vice_retropad_options", "disabled");
+    const std::string border = settings::Str("border", "small");
+    lr::SetOption("vice_crop", border == "full" ? "disabled" : border == "none" ? "maximum" : "small");
+  }
+  for (auto& [k, v] : g_ver->options) lr::SetOption(k, v);
+}
+
+// --- menu ----------------------------------------------------------------------------------------------------------
+
+enum Action { kReset = menu::kGameAction };
+
+void InstallMenu(bool from_launcher) {
+  menu::SetAccent(90 / 255.f, 1.f, 120 / 255.f);
+  menu::Page p;
+  p.Button("Resume", menu::kClose, true);
+  p.Header("GAME");
+  p.Choice("Volume", "volume", {"0", "0.25", "0.5", "0.75", "1", "1.25", "1.5"},
+           {"Off", "25%", "50%", "75%", "100%", "125%", "150%"})->def_value = "1";
+  p.Button("Restart the game", kReset, true);
+  p.Choice("Save slot", "state_slot", {"1", "2", "3", "4", "5"}, {"1", "2", "3", "4", "5"});
+  p.Button("  Save state", menu::kSaveState)->slot_info = true;
+  p.Button("  Load state", menu::kLoadState, true)->slot_info = true;
+  p.Header("CONTROLS");
+  p.Choice("Controller", "controller", {"auto"}, {"Any (last used)"})->refresh = pads::FillChoice;
+  p.Number("Stick deadzone", "stick_deadzone", 0.1, 0.9, 0.05, "%.2f", 0.35);
+  p.Binds();
+  p.Header("PICTURE");
+  p.Button("Fullscreen", menu::kToggleFullscreen);
+  p.Choice("Scaling", "picture_filter", {"sharp", "smooth"}, {"Sharp pixels", "Smooth (bilinear)"});
+  if (g_ver->system == games8::System::Spectrum)
+    p.Choice("Spectrum joystick (on restart)", "zx_joystick", {"kempston", "cursor", "sinclair1", "sinclair2"},
+             {"Kempston", "Cursor", "Sinclair 1", "Sinclair 2"});
+  if (g_ver->system != games8::System::Atari8)
+    p.Choice("Border (on restart)", "border", {"small", "full", "none"}, {"Small", "Full", "None"});
+  crt_menu::Add(p, 2, 1);   // CRT+ by default
+  p.Header("");
+  p.Button(from_launcher ? "Return to launcher" : "Quit", menu::kQuit, true);
+  std::string title = g_ver->name;
+  for (char& c : title) c = char(std::toupper(static_cast<unsigned char>(c)));
+  menu::SetPage(title + " - SETTINGS", std::move(p));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string image, wav, userdata, winshot_file, game_id;
+  bool headless = false, from_launcher = false;
+  int frames = -1, menu_test = 0, winshot_at = -1, win_w = 0, win_h = 0;
+  struct Shot { int frame; std::string path; };
+  std::vector<Shot> shots, savestates, loadstates, ramdumps;
+  std::vector<std::pair<std::string, std::string>> opts, sets;
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    auto val = [&](const char* p) { return a.substr(std::strlen(p)); };
+    auto frame_file = [&](const char* p) {
+      const std::string v = val(p);
+      return Shot{std::atoi(v.substr(0, v.find(':')).c_str()), v.substr(v.find(':') + 1)};
+    };
+    auto timed = [&](const char* p, bool key, Timed* out) {
+      const std::string v = val(p);
+      const auto c1 = v.find(':'), c2 = v.find(':', c1 + 1);
+      const std::string n = v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
+      const int what = key ? int(RetroKByName(n)) : BtnByName(n);
+      *out = {std::atoi(v.substr(0, c1).c_str()), what, c2 == std::string::npos ? 6 : std::atoi(v.substr(c2 + 1).c_str())};
+      return key ? what > 0 : what >= 0;
+    };
+    auto kv = [&](const char* p, std::vector<std::pair<std::string, std::string>>& to) {
+      const std::string v = val(p);
+      const size_t eq = v.find('=');
+      if (eq != std::string::npos) to.push_back({v.substr(0, eq), v.substr(eq + 1)});
+    };
+    Timed t{};
+    if (a == "--headless") headless = true;
+    else if (a == "--list") {
+      for (auto& v : games8::All()) std::printf("%-18s %s  [%s]\n", v.id, v.name, v.files[0]);
+      return 0;
+    } else if (a == "--from-launcher") from_launcher = true;
+    else if (a == "--menu" || a == "--menu=all") menu_test = a == "--menu" ? 1 : 2;
+    else if (a.rfind("--game=", 0) == 0) game_id = val("--game=");
+    else if (a.rfind("--frames=", 0) == 0) frames = std::atoi(val("--frames=").c_str());
+    else if (a.rfind("--wav=", 0) == 0) wav = val("--wav=");
+    else if (a.rfind("--userdata=", 0) == 0) userdata = val("--userdata=");
+    else if (a.rfind("--winsize=", 0) == 0) std::sscanf(val("--winsize=").c_str(), "%dx%d", &win_w, &win_h);
+    else if (a.rfind("--winshot=", 0) == 0) { auto s = frame_file("--winshot="); winshot_at = s.frame; winshot_file = s.path; }
+    else if (a.rfind("--shot=", 0) == 0) shots.push_back(frame_file("--shot="));
+    else if (a.rfind("--savestate=", 0) == 0) savestates.push_back(frame_file("--savestate="));
+    else if (a.rfind("--ramdump=", 0) == 0) ramdumps.push_back(frame_file("--ramdump="));
+    else if (a.rfind("--loadstate=", 0) == 0) loadstates.push_back(frame_file("--loadstate="));
+    else if (a.rfind("--opt=", 0) == 0) kv("--opt=", opts);
+    else if (a.rfind("--set=", 0) == 0) kv("--set=", sets);
+    else if (a.rfind("--press=", 0) == 0) {
+      if (!timed("--press=", false, &t)) { std::fprintf(stderr, "unknown button in %s\n", a.c_str()); return 1; }
+      g_presses.push_back(t);
+    } else if (a.rfind("--fn=", 0) == 0) {   // a pad function held from frame F, through the pad's code: fire / start
+      const std::string v = val("--fn=");
+      const auto c1 = v.find(':'), c2 = v.find(':', c1 + 1);
+      const std::string n = v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
+      g_fns.push_back({std::atoi(v.substr(0, c1).c_str()), n == "start" ? kStartKey : kFire,
+                       c2 == std::string::npos ? 6 : std::atoi(v.substr(c2 + 1).c_str())});
+    } else if (a.rfind("--key=", 0) == 0) {
+      if (!timed("--key=", true, &t)) { std::fprintf(stderr, "unknown key in %s\n", a.c_str()); return 1; }
+      g_keys.push_back(t);
+    } else if (a.rfind("--", 0) == 0) { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; }
+    else image = a;
+  }
+  g_ver = games8::Find(game_id.empty() ? "gridrunner_c64" : game_id);
+  if (!g_ver) { std::fprintf(stderr, "unknown game %s (--list)\n", game_id.c_str()); return 1; }
+  if (!image.empty()) image = fs::absolute(image).string();
+  if (!wav.empty()) wav = fs::absolute(wav).string();
+  if (!winshot_file.empty()) winshot_file = fs::absolute(winshot_file).string();
+  for (auto* v : {&shots, &savestates, &loadstates, &ramdumps})
+    for (auto& s : *v) s.path = fs::absolute(s.path).string();
+
+  if (!SDL_Init(SDL_INIT_VIDEO | (headless ? 0 : SDL_INIT_AUDIO | SDL_INIT_GAMEPAD))) {
+    std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+    return 1;
+  }
+  const fs::path base(SDL_GetBasePath());
+  const fs::path udir = userdata.empty() ? base / "userdata" : fs::absolute(userdata);
+  fs::create_directories(udir);
+  if (from_launcher) runlog::Start(udir, g_ver->id);
+  settings::SetDefaultText(kDefaults);
+  settings::Load((udir / "retro8_settings.txt").string());
+  for (auto& [k, v] : sets) settings::Set(k, v);
+  volume::Init(udir, "retro8");
+  InstallControls();
+  InstallMenu(from_launcher);
+  menu::SetSlotInfo([&] { return SlotInfo(udir); });
+  image = FindImage(image);
+  if (image.empty()) {
+    const std::string msg = std::string("Put ") + g_ver->files[0] + " in the game folder next to the program.";
+    std::fprintf(stderr, "%s\n", msg.c_str());
+    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_ver->name, msg.c_str(), nullptr);
+    return 1;
+  }
+  {
+    std::string uerr;
+    const std::string unpacked = unzip::Image(image, udir / "cache" / g_ver->id, games8::ImageExts(g_ver->system), &uerr);
+    if (unpacked.empty()) {
+      std::fprintf(stderr, "image: %s\n", uerr.c_str());
+      if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_ver->name, uerr.c_str(), nullptr);
+      return 1;
+    }
+    image = unpacked;
+    if (g_ver->tape && fs::path(image).extension() == ".prg") {
+      const fs::path t64 = udir / "cache" / g_ver->id / (fs::path(image).stem().string() + ".t64");
+      if (!WriteT64(image, t64)) {
+        std::fprintf(stderr, "image: can't write %s\n", t64.string().c_str());
+        return 1;
+      }
+      image = t64.string();
+    }
+  }
+  SetCoreOptions();
+  for (auto& [k, v] : opts) lr::SetOption(k, v);
+  lr::SetKeyboard(KeyHeld);
+
+  // The cores' folders: system\ (ROMs the core may look for), saves per core in userdata\cores\.
+  const fs::path system_dir = base / "system", save_dir = udir / "cores";
+  fs::create_directories(system_dir);
+  fs::create_directories(save_dir);
+  std::string err;
+  const std::string core_dll = (base / "cores" / games8::CoreDll(g_ver->system)).string();
+  if (!lr::Load(core_dll, image, system_dir.string(), save_dir.string(), &err)) {
+    std::fprintf(stderr, "load: %s\n", err.c_str());
+    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_ver->name, err.c_str(), nullptr);
+    return 1;
+  }
+  std::fprintf(stderr, "%s: %s - %.3f fps, %.0f Hz audio, aspect %.3f\n", g_ver->id, image.c_str(), lr::Fps(),
+               lr::SampleRate(), lr::AspectRatio());
+
+  std::vector<int16_t> wav_samples;
+  if (headless) {
+    if (frames < 0) frames = 1500;
+    const uint64_t t0 = SDL_GetTicksNS();
+    for (int f = 0; f < frames; ++f) {
+      g_frame_now = f;
+      lr::SetButtons(ReadPad(nullptr, nullptr) | Scripted(f));
+      for (auto& s : loadstates)
+        if (s.frame == f && !LoadStateFile(s.path)) std::fprintf(stderr, "loadstate %s failed\n", s.path.c_str());
+      lr::RunFrame();
+      auto& au = lr::Audio();
+      if (!wav.empty()) wav_samples.insert(wav_samples.end(), au.begin(), au.end());
+      au.clear();
+      for (auto& s : ramdumps)   // the machine's 64K as its CPU sees it (Fuse: llama_fuse_peek)
+        if (s.frame == f) {
+          using PeekFn = unsigned char (*)(unsigned short);
+          if (auto peek = reinterpret_cast<PeekFn>(lr::CoreProc("llama_fuse_peek"))) {
+            std::ofstream o(s.path, std::ios::binary);
+            for (int a = 0; a < 65536; ++a) o.put(char(peek(uint16_t(a))));
+          }
+        }
+      for (auto& s : savestates)
+        if (s.frame == f && !SaveStateFile(s.path)) std::fprintf(stderr, "savestate %s failed\n", s.path.c_str());
+      for (auto& s : shots)
+        if (s.frame == f && !WriteBmp(s.path, lr::LastFrame())) std::fprintf(stderr, "shot %s failed\n", s.path.c_str());
+    }
+    std::fprintf(stderr, "%d frames in %.2f s, picture %ux%u\n", frames, (SDL_GetTicksNS() - t0) / 1e9,
+                 lr::LastFrame().width, lr::LastFrame().height);
+    if (!wav.empty()) WriteWav(wav, wav_samples, uint32_t(lr::SampleRate()));
+    lr::Unload();
+    SDL_Quit();
+    return 0;
+  }
+
+  SDL_Window* win = SDL_CreateWindow(g_ver->name, win_w > 0 ? win_w : 1280, win_h > 0 ? win_h : 960,
+                                     SDL_WINDOW_RESIZABLE | (win_w > 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY));
+  SDL_Renderer* ren = win ? crt::CreateRenderer(win) : nullptr;
+  if (!ren) { std::fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
+  crt::SetModeDefault(1, 2);
+  if (!crt::Init(ren)) std::fprintf(stderr, "crt: unavailable on renderer %s\n", SDL_GetRendererName(ren));
+  SDL_Texture* crt_scene = nullptr;
+  if (settings::Num("fullscreen", 1) != 0 && win_w <= 0) SDL_SetWindowFullscreen(win, true);
+  SDL_SetRenderVSync(ren, settings::Num("vsync", 1) != 0 ? 1 : 0);
+  SDL_HideCursor();
+  SDL_Texture* tex = nullptr;
+  unsigned tw = 0, th = 0;
+  SDL_AudioSpec spec{SDL_AUDIO_S16, 2, int(lr::SampleRate())};
+  SDL_AudioStream* audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+  if (audio) SDL_ResumeAudioStreamDevice(audio);
+  SDL_Gamepad* pad = nullptr;
+  bool running = true, prev_back = false;
+  const double frame_ns = 1e9 / lr::Fps();
+  uint64_t next = SDL_GetTicksNS();
+  int frame = 0, presents = 0;
+  uint32_t prev_held = 0;
+  auto set_fullscreen = [&](bool on) {
+    SDL_SetWindowFullscreen(win, on);
+    settings::Save("fullscreen", on ? "1" : "0");
+  };
+  while (running) {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+      if (e.type == SDL_EVENT_QUIT) running = false;
+      else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !menu::IsOpen()) menu::Open();
+      else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F11)
+        set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
+      else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) SDL_HideCursor();
+      else if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) SDL_ShowCursor();
+      else pads::HandleEvent(e);
+    }
+    pad = pads::Current();
+    const uint64_t now = SDL_GetTicksNS();
+    {
+      const bool back = pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK);
+      const uint32_t held = controls::Held(pad), pressed = held & ~prev_held;
+      prev_held = held;
+      if (!menu::IsOpen() && back && !prev_back) menu::Open();
+      prev_back = back;
+      if (menu::IsOpen()) {
+        menu::Nav nav = menu::ReadNav(pad, SDL_GetKeyboardState(nullptr));
+        for (int b = 0; b < controls::kButtonCount; ++b)
+          if (pressed >> b & 1) { nav.new_button = b; break; }
+        switch (menu::Update(nav, now)) {
+          case menu::kQuit: running = false; break;
+          case menu::kToggleFullscreen: set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); break;
+          case kReset:
+            lr::Reset();
+            menu::Toast("Restarting the game", now);
+            break;
+          case menu::kSaveState:
+            menu::Toast(SaveStateFile(StatePath(udir)) ? "State saved (" + SlotInfo(udir) + ")" : "Save failed", now);
+            break;
+          case menu::kLoadState:
+            menu::Toast(LoadStateFile(StatePath(udir)) ? "State loaded (" + SlotInfo(udir) + ")"
+                                                       : "No state in this slot", now);
+            lr::Audio().clear();
+            break;
+          default: break;
+        }
+        next = now;   // paused: no catching up afterwards
+      }
+    }
+    int todo = 0;
+    if (!menu::IsOpen()) {
+      while (now >= next && todo < 4) { next += uint64_t(frame_ns); ++todo; }
+      if (now > next + uint64_t(frame_ns * 8)) next = now;
+    }
+    g_window_keys = !menu::IsOpen();
+    for (int k = 0; k < todo; ++k) {
+      g_frame_now = frame;
+      lr::SetButtons(ReadPad(pad, SDL_GetKeyboardState(nullptr)) | Scripted(frame));
+      for (auto& s : loadstates)
+        if (s.frame == frame && !LoadStateFile(s.path)) std::fprintf(stderr, "loadstate %s failed\n", s.path.c_str());
+      lr::RunFrame();
+      ++frame;
+      auto& au = lr::Audio();
+      if (audio && !au.empty()) {
+        if (SDL_GetAudioStreamQueued(audio) > int(lr::SampleRate()) * 4 / 10) SDL_ClearAudioStream(audio);
+        volume::Put(audio, au.data(), au.size());
+      }
+      au.clear();
+      for (auto& s : shots)
+        if (s.frame == frame - 1) WriteBmp(s.path, lr::LastFrame());
+      if (frames >= 0 && frame >= frames) running = false;
+    }
+    const lr::Frame& f = lr::LastFrame();
+    if (f.width) {
+      if (!tex || tw != f.width || th != f.height) {
+        if (tex) SDL_DestroyTexture(tex);
+        tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, int(f.width), int(f.height));
+        tw = f.width;
+        th = f.height;
+      }
+      SDL_UpdateTexture(tex, nullptr, f.pixels.data(), int(f.width * 4));
+    }
+    int ww = 0, wh = 0;
+    SDL_GetRenderOutputSize(ren, &ww, &wh);
+    crt::LoadSettings();
+    const bool use_crt = crt::Mode() > 0 && ww > 0 && wh > 0 && tex;
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderClear(ren);
+    if (tex) {
+      // the core's display aspect, as big as fits; "sharp" = a whole multiple of the lines when the CRT is off
+      const float aspect = lr::AspectRatio() > 0 ? float(lr::AspectRatio()) : float(tw) / float(th);
+      float h = float(wh), w = h * aspect;
+      if (w > ww) { w = float(ww); h = w / aspect; }
+      const bool sharp = settings::Str("picture_filter", "sharp") == "sharp";
+      if (sharp && !use_crt && h >= th) { h = std::floor(h / th) * th; w = h * aspect; }
+      SDL_FRect dst{std::floor((ww - w) / 2), std::floor((wh - h) / 2), w, h};
+      SDL_SetTextureScaleMode(tex, sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+      if (use_crt) crt::DrawPicture(ren, tex, dst, float(tw), float(th));
+      else SDL_RenderTexture(ren, tex, nullptr, &dst);
+    }
+    (void)crt_scene;
+    if (menu::Shown()) menu::Draw(ren, ww, wh);
+    menu::DrawToast(ren, ww, wh, SDL_GetTicksNS());
+    if (menu_test && presents == 0) menu::Open(menu_test == 2);
+    if (winshot_at >= 0 && presents == winshot_at) {
+      if (SDL_Surface* sf = SDL_RenderReadPixels(ren, nullptr)) {
+        if (!SDL_SaveBMP(sf, winshot_file.c_str())) std::fprintf(stderr, "winshot: %s\n", SDL_GetError());
+        SDL_DestroySurface(sf);
+      }
+      running = false;
+    }
+    ++presents;
+    SDL_RenderPresent(ren);
+  }
+  if (audio) SDL_DestroyAudioStream(audio);
+  if (tex) SDL_DestroyTexture(tex);
+  lr::Unload();
+  crt::Shutdown();
+  SDL_DestroyRenderer(ren);
+  SDL_DestroyWindow(win);
+  SDL_Quit();
+  return 0;
+}

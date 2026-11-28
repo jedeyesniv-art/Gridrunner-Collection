@@ -1,0 +1,19 @@
+This will be the latest in our series of collections of Llamasoft's classic games, this time for Gridrunner. The full gridrunner series is:
+
+Gridrunner
+Matrix
+Voidrunner
+Super Gridrunner
+Gridrunner++
+Gridrunner Revolution
+Gridrunner iOS 
+Gridrunner 2018
+
+We've done some work on this already, so we'll use our versions of Gridrunner iOS and Super Gridrunner from previous collections. We'll need to strip SGR of the other ST collection games and references so it's freestanding, iOS version is it's own exe already. User Frogacuda has made a full PC port of GR++ that we are allowed to incorportate with credit into our launcher https://github.com/Frogacuda/Gridrunner-Enhanced-Edition. We'll use Steam links for GR Rev and GR2018, as with the Tempest collection.
+
+This just leaves us with the 8 bit games as real new work. We have access to the Llamasoft Source project https://mwenge.github.io/llamaSource/ that includes the source for GR, Matrix and Voidrunner. We should use this and look at our options to either run our emulation++ techniques to enhance the originals, or fully port them to PC to enable more options. Base level requirements here will be unlocked high framerates, modern pad controls with analog stick response, our CRT filter supported, save states. 
+
+We have multiple versions of the early games here in our source. We should attempt to run all of them so users can compare versions.
+
+We should aim for feature parity with our other recent collections, including our Back menu with useful options open for the user to tweak.
+

@@ -1,0 +1,35 @@
+// games8.h - the 8-bit versions the collection plays through libretro cores (retro8.exe), one row each. The launcher
+// shows them as a game's version sub-menu; retro8.exe --game=<id> runs one.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace games8 {
+
+enum class System { C64, Vic20, C16, Atari8, Spectrum };
+
+struct Version {
+  const char* id;        // gridrunner_c64 ...: --game=, the save-state / settings prefix
+  const char* game;      // the series entry: gridrunner, matrix, voidrunner
+  const char* name;      // shown: "Gridrunner (Commodore 64)"
+  System system;
+  // the image, first found wins (a zip is unpacked to userdata\cache\<id>\), in game\ next to the program or the repo root
+  std::vector<const char*> files;
+  std::vector<std::pair<const char*, const char*>> options;   // core options for this version
+  bool tape = false;     // a .prg is loaded as a T64 tape (a real KERNAL LOAD, not injected into RAM)
+  // Keys typed for the pad, read from the game's memory (cores with a peek: Fuse): when byte `addr` == `value`, a
+  // press of fire or Start types `keys` one after another (' ' = Space). Voidrunner ZX: on its menu "20" (2 = Kempston
+  // joystick, 0 = start), at GAME OVER a Space (fire doesn't leave it). Empty: Start holds the machine's start key.
+  struct PadKeys { uint16_t addr; uint8_t value; const char* keys; };
+  std::vector<PadKeys> pad_keys;
+};
+
+const std::vector<Version>& All();
+const Version* Find(const std::string& id);
+const char* CoreDll(System s);        // the libretro core in cores\ next to the program
+const char* SystemName(System s);     // "Commodore 64"
+std::vector<std::string> ImageExts(System s);   // what to take out of a zip, in order of preference
+
+}  // namespace games8

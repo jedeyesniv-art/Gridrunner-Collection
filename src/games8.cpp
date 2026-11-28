@@ -1,0 +1,76 @@
+// games8.cpp - see games8.h.
+#include "games8.h"
+
+namespace games8 {
+
+const std::vector<Version>& All() {
+  // Joystick: the C64 games read port 1 (Matrix: "stick port one"); PAL machines (the UK releases).
+  // Matrix C64: the TOSEC tape "Matrix (1983)(Llamasoft)[a3].t64" (a packed 8 KB copy) hangs after RUN; matrix-c64.prg is
+  // the original that mwenge's disassembly rebuilds (reference/matrix/orig/matrix.prg).
+  static const std::vector<Version> v = {
+      {"gridrunner_c64", "gridrunner", "Gridrunner (Commodore 64)", System::C64, {"gridrunner-c64.zip"},
+       {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "1"}}},
+      {"gridrunner_vic20", "gridrunner", "Gridrunner (VIC-20)", System::Vic20, {"gridrunner-vic20.zip"},
+       {{"vice_vic20_model", "VIC20 PAL"}, {"vice_vic20_memory_expansions", "none"}}},
+      {"gridrunner_a8", "gridrunner", "Gridrunner (Atari 8-bit)", System::Atari8, {"gridrunner-atari8.zip", "gridrunner.xex"},
+       {{"atari800_system", "800XL (64K)"}, {"atari800_internalbasic", "disabled"}, {"atari800_ntscpal", "PAL"}}},
+      {"matrix_c64", "matrix", "Matrix (Commodore 64)", System::C64, {"matrix-c64.prg"},
+       {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "1"}}},
+      {"matrix_vic20", "matrix", "Matrix (VIC-20)", System::Vic20, {"matrix-vic20.zip"},
+       {{"vice_vic20_model", "VIC20 PAL"}, {"vice_vic20_memory_expansions", "auto"}}},
+      // Matrix C16 (Aaron Liddiment's 1986 conversion; our file has a 1988 crack header "CST"): its start copies the
+      // program to $FD00 down, sized by the end-of-load pointer $9D/$9E - so a Plus/4 (64K) and a real LOAD (as a tape;
+      // VICE's libretro build injects a .prg into RAM, leaving $9D/$9E unset, and it hangs after RUN).
+      {"matrix_c16", "matrix", "Matrix (C16 / Plus/4)", System::C16, {"matrix-c16.zip"},
+       {{"vice_plus4_model", "PLUS4 PAL"}, {"vice_joyport", "1"}}, true},
+      {"voidrunner_c16", "voidrunner", "Voidrunner (C16)", System::C16, {"voidrunner-c16.zip"},
+       {{"vice_plus4_model", "C16 PAL"}, {"vice_joyport", "1"}}},
+      // Voidrunner C64 reads joystick port 2 (the C16 one port 1)
+      {"voidrunner_c64", "voidrunner", "Voidrunner (Commodore 64)", System::C64, {"Voidrunner_C64_EN.zip"},
+       {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "2"}}},
+      // ZX Spectrum (Fuse): a zip of zips (TAP, TZX, TZX [a], Z80) - the TZX, the original tape, loaded fast.
+      {"voidrunner_zx", "voidrunner", "Voidrunner (ZX Spectrum)", System::Spectrum, {"Voidrunner_ZX-Spectrum_EN.zip"},
+       {{"fuse_machine", "Spectrum 48K"}}, false,
+       // $8278: 0 on its menu, 1 from the start of a game to GAME OVER; $9C0F: the lives digit's character ($B5 = 5
+       // ... $B1 on the last life, $B0 only at GAME OVER) - found by RAM diffs (retro8 --ramdump). The menu comes back
+       // with KEYBOARD chosen: 2 each time; any key (not fire) leaves GAME OVER.
+       {{0x8278, 0, "20"}, {0x9C0F, 0xB0, " "}}},
+  };
+  return v;
+}
+
+const Version* Find(const std::string& id) {
+  for (const Version& v : All())
+    if (id == v.id) return &v;
+  return nullptr;
+}
+
+const char* CoreDll(System s) {
+  switch (s) {
+    case System::C64: return "vice_x64sc_libretro.dll";
+    case System::Vic20: return "vice_xvic_libretro.dll";
+    case System::C16: return "vice_xplus4_libretro.dll";
+    case System::Atari8: return "atari800_libretro.dll";
+    case System::Spectrum: return "fuse_libretro.dll";
+  }
+  return "";
+}
+
+std::vector<std::string> ImageExts(System s) {
+  if (s == System::Atari8) return {".atr", ".xex", ".atx", ".cas"};
+  if (s == System::Spectrum) return {".tzx", ".tap", ".z80", ".sna"};
+  return {".prg", ".t64", ".d64", ".tap", ""};
+}
+
+const char* SystemName(System s) {
+  switch (s) {
+    case System::C64: return "Commodore 64";
+    case System::Vic20: return "VIC-20";
+    case System::C16: return "Commodore 16";
+    case System::Atari8: return "Atari 8-bit";
+    case System::Spectrum: return "ZX Spectrum";
+  }
+  return "";
+}
+
+}  // namespace games8

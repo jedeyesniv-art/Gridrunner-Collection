@@ -13,6 +13,7 @@ third_party/atari800/
 third_party/SDL/
 third_party/strawberry/
 third_party/fuse-libretro/
+third_party/bluemsx-libretro/
 reference/
 *.tzx
 *.tap
@@ -22,3 +23,5 @@ reference/
 *.d64
 *.state
 *.log
+*.rom
+*.dsk

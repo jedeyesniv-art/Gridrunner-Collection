@@ -172,7 +172,7 @@ unsigned RetroKByName(const std::string& n) {
 bool g_start_held = false;
 unsigned StartKey() {
   if (!g_ver) return RETROK_F1;
-  if (g_ver->system == games8::System::Spectrum) return RETROK_SPACE;
+  if (g_ver->system == games8::System::Spectrum || g_ver->system == games8::System::Msx) return RETROK_SPACE;
   return g_ver->system == games8::System::Atari8 ? RETROK_F2 : RETROK_F1;
 }
 
@@ -234,7 +234,7 @@ void PadKeys() {
     if (peek(pk.addr) == pk.value) {
       std::fprintf(stderr, "pad keys at frame %d: $%04X = %02X -> \"%s\"\n", g_frame_now, pk.addr, pk.value, pk.keys);
       for (int k = 0; pk.keys[k]; ++k)
-        g_keys.push_back({g_frame_now + 1 + k * 10, int(RetroKByName(std::string(1, pk.keys[k]))), 6});
+        g_keys.push_back({g_frame_now + 1 + k * pk.gap, int(RetroKByName(std::string(1, pk.keys[k]))), 6});
       return;
     }
 }
@@ -248,8 +248,9 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
       if (t.what == f && g_frame_now >= t.frame && g_frame_now < t.frame + t.len) return true;
     return false;
   };
-  // fire: RetroPad B (VICE, Atari800); A on Fuse (its B is "up")
-  if (fn_held(kFire)) b |= 1u << (g_ver->system == games8::System::Spectrum ? lr::A : lr::B);
+  // fire: RetroPad B (VICE, Atari800); A on Fuse (its B is "up") and blueMSX (A = joystick button 1)
+  const bool fire_a = g_ver->system == games8::System::Spectrum || g_ver->system == games8::System::Msx;
+  if (fn_held(kFire)) b |= 1u << (fire_a ? lr::A : lr::B);
   const bool start = fn_held(kStartKey);
   if (!g_ver->pad_keys.empty()) {
     // typed on the button's release: Voidrunner ZX ignores keys at GAME OVER while fire is still held
@@ -415,7 +416,9 @@ SDL_Rect FillBox(const lr::Frame& f) {
 
 // Setting video: NTSC machines (60 Hz, the default) or PAL (50 Hz). Not the Spectrum: Fuse has no 60 Hz one.
 bool UseNtsc() {
-  return g_ver->system != games8::System::Spectrum && !g_ver->pal_only && settings::Str("video", "ntsc") != "pal";
+  // (MSX: the machine picks its video frequency - blueMSX's machine configs)
+  return g_ver->system != games8::System::Spectrum && g_ver->system != games8::System::Msx && !g_ver->pal_only &&
+         settings::Str("video", "ntsc") != "pal";
 }
 
 void SetCoreOptions() {
@@ -431,6 +434,8 @@ void SetCoreOptions() {
     const std::string j = settings::Str("zx_joystick", "kempston");
     const unsigned joy = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, j == "cursor" ? 0 : j == "sinclair1" ? 2 : j == "sinclair2" ? 3 : 1);
     lr::SetPortDevices({joy, RETRO_DEVICE_NONE, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_KEYBOARD, 0)});
+  } else if (g_ver->system == System::Msx) {
+    // blueMSX: its machine (bluemsx_msxtype names a folder in system\Machines) from the version's options; nothing else
   } else if (g_ver->system == System::Atari8) {
     lr::SetOption("atari800_resolution", "336x240");
   } else {
@@ -489,10 +494,10 @@ void InstallMenu(bool from_launcher) {
   if (g_ver->system == games8::System::Spectrum)
     p.Choice("Spectrum joystick (on restart)", "zx_joystick", {"kempston", "cursor", "sinclair1", "sinclair2"},
              {"Kempston", "Cursor", "Sinclair 1", "Sinclair 2"});
-  if (g_ver->system != games8::System::Spectrum && !g_ver->pal_only)
+  if (g_ver->system != games8::System::Spectrum && g_ver->system != games8::System::Msx && !g_ver->pal_only)
     p.Choice("Video (on restart)", "video", {"ntsc", "pal"}, {"NTSC 60 Hz", "PAL 50 Hz"});
   p.Choice("Fill the screen", "fill", {"zoom", "off"}, {"Zoom", "Off (border)"});
-  if (g_ver->system != games8::System::Atari8)
+  if (g_ver->system != games8::System::Atari8 && g_ver->system != games8::System::Msx)
     p.Choice("Border (fill off)", "border", {"small", "full", "none"}, {"Small", "Full", "None"});
   crt_menu::Add(p, 2, 1);   // CRT+ by default
   p.Header("");

@@ -54,3 +54,10 @@ disassembly: we disassemble it ourselves, the C16 version's structure as the gui
 - Hunt more images (other releases / platforms). Real cover scans for the launcher.
 - Play-test folder in C:\JohnGames; Steam Deck test; public repo + release when the owner says.
 - Licence for the repo (reSID / VICE / Fuse are GPL: retro8.exe is GPL; decide the rest with the owner).
+
+## Parked
+- Voidrunner (MSX) (2026-11-28, owner parked it: cost, and the MSX version isn't rated): blueMSX core on the free
+  C-BIOS; the owner's disk (Voidrunner_MSX_EN.zip, BLOAD "voidru.bin",R) made a loader cartridge with
+  tools/msx_bin_to_rom.py -> voidrunner-msx.rom. Boots, plays, game over -> menu; fire = button 1 (RetroPad A);
+  menu keys "20" typed when SCRMOD ($FCAF) = 2, 50 frames apart. Open: 50 vs 60 Hz - res/msx/Machines/
+  "MSX - C-BIOS PAL" (TMS9929A) didn't take effect (both runs 59.92 fps); the UK release was PAL.

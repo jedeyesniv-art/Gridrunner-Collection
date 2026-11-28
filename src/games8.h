@@ -8,7 +8,7 @@
 
 namespace games8 {
 
-enum class System { C64, Vic20, C16, Atari8, Spectrum };
+enum class System { C64, Vic20, C16, Atari8, Spectrum, Msx };
 
 struct Version {
   const char* id;        // gridrunner_c64 ...: --game=, the save-state / settings prefix
@@ -22,7 +22,7 @@ struct Version {
   // Keys typed for the pad, read from the game's memory (cores with a peek: Fuse): when byte `addr` == `value`, a
   // press of fire or Start types `keys` one after another (' ' = Space). Voidrunner ZX: on its menu "20" (2 = Kempston
   // joystick, 0 = start), at GAME OVER a Space (fire doesn't leave it). Empty: Start holds the machine's start key.
-  struct PadKeys { uint16_t addr; uint8_t value; const char* keys; };
+  struct PadKeys { uint16_t addr; uint8_t value; const char* keys; int gap = 10; };   // gap: frames between keys
   std::vector<PadKeys> pad_keys;
   // Native: the game's own 6502 code on our core in a minimal C64 (src/native/c64lite), not a libretro core; the
   // joystick on this port (the game reads it).

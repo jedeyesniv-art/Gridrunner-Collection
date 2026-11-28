@@ -10,6 +10,8 @@
 #   third_party/vice-libretro  libretro/vice-libretro @ 9dba3735 (GPL-2) + our patch (VIC-20 sound overflow: a
 #                              loaded state hung xvic), branch llamasoft-vice - C64, VIC-20, C16 / Plus/4
 #   third_party/atari800       libretro/libretro-atari800 @ 87ed799f (GPL-2), unmodified - Atari 8-bit
+#   third_party/bluemsx-libretro  libretro/blueMSX-libretro @ 75de53a3 (BSD-style + GPL parts; C-BIOS ROMs, BSD-style),
+#                              unmodified - MSX
 #   third_party/fuse-libretro  libretro/fuse-libretro @ e997e2bc (GPL-3) + our patch (llama_fuse_peek), branch
 #                              llamasoft-fuse - ZX Spectrum
 #   reference/gridrunner, matrix, voidrunner   mwenge's disassemblies (references only; their orig/ folders hold the
@@ -37,6 +39,7 @@ else git clone -q --depth 1 --branch release-3.4.16 https://github.com/libsdl-or
 fetch_at "$TP/vice-libretro" https://github.com/libretro/vice-libretro 9dba3735d988a857a596cabcc0281ad20bcc90e4 \
   llamasoft-vice "$TP/patches/vice-libretro"
 fetch_at "$TP/atari800" https://github.com/libretro/libretro-atari800 87ed799f7c7f4366f4253169a1cddc7efb9ab80d
+fetch_at "$TP/bluemsx-libretro" https://github.com/libretro/blueMSX-libretro 75de53a3c851e1e951f09add6b59314cdf06b46b
 fetch_at "$TP/fuse-libretro" https://github.com/libretro/fuse-libretro e997e2bc32c888348f862f69f2c53babfedf7791 \
   llamasoft-fuse "$TP/patches/fuse-libretro"
 fetch_at "$ROOT/reference/gridrunner" https://github.com/mwenge/gridrunner 4f6cb5db0dae1aebd6b161f0d1db8b96e27f1581

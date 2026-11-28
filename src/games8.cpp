@@ -39,6 +39,16 @@ const std::vector<Version>& All() {
       // work (colour bars, sound, joystick read) runs every other frame - the bars blink at 30 Hz.
       {"voidrunner_c64", "voidrunner", "Voidrunner (Commodore 64)", System::C64, {"Voidrunner_C64_EN.zip"},
        {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "2"}}, false, {}, false, 1, /*pal_only*/ true},
+      // MSX (blueMSX on the free C-BIOS): the owner's disk (Voidrunner_MSX_EN.zip: a NO$MSX 720K .dsk, AUTOEXEC.BAS
+      // = BLOAD "voidru.bin",R - the Mastertronic tape game on disk) needs MSX BASIC + a disk ROM, which C-BIOS hasn't,
+      // so VOIDRU.BIN is made a 32 KB cartridge that copies it to $8440-$D560 and jumps there
+      // (tools/msx_bin_to_rom.py -> voidrunner-msx.rom).
+      // Its menu as the ZX one's (1 keyboard, 2 joystick, 0 start), but it comes back to it by itself after GAME OVER.
+      // The menu is SCREEN 2, play SCREEN 1: the BIOS's SCRMOD ($FCAF) = 2 there (RAM diffs, retro8 --ramdump;
+      // blueMSX exposes its 64K) - fire / Start types "20", 50 frames apart (the menu drops a key within ~30 frames
+      // of the last). Fire = joystick button 1 (RetroPad A), as Space.
+      {"voidrunner_msx", "voidrunner", "Voidrunner (MSX)", System::Msx, {"voidrunner-msx.rom"},
+       {{"bluemsx_msxtype", "MSX - C-BIOS"}}, false, {{0xFCAF, 2, "20", 50}}},
       // ZX Spectrum (Fuse): a zip of zips (TAP, TZX, TZX [a], Z80) - the TZX, the original tape, loaded fast.
       {"voidrunner_zx", "voidrunner", "Voidrunner (ZX Spectrum)", System::Spectrum, {"Voidrunner_ZX-Spectrum_EN.zip"},
        {{"fuse_machine", "Spectrum 48K"}}, false,
@@ -63,6 +73,7 @@ const char* CoreDll(System s) {
     case System::C16: return "vice_xplus4_libretro.dll";
     case System::Atari8: return "atari800_libretro.dll";
     case System::Spectrum: return "fuse_libretro.dll";
+    case System::Msx: return "bluemsx_libretro.dll";
   }
   return "";
 }
@@ -70,6 +81,7 @@ const char* CoreDll(System s) {
 std::vector<std::string> ImageExts(System s) {
   if (s == System::Atari8) return {".atr", ".xex", ".atx", ".cas"};
   if (s == System::Spectrum) return {".tzx", ".tap", ".z80", ".sna"};
+  if (s == System::Msx) return {".rom", ".dsk", ".cas", ".mx1", ".mx2"};
   return {".prg", ".t64", ".d64", ".tap", ""};
 }
 
@@ -97,6 +109,7 @@ const char* SystemName(System s) {
     case System::C16: return "Commodore 16";
     case System::Atari8: return "Atari 8-bit";
     case System::Spectrum: return "ZX Spectrum";
+    case System::Msx: return "MSX";
   }
   return "";
 }

@@ -1,36 +1,51 @@
 # Gridrunner Collection - plan
 
-## Phase 1: the production line (emulated originals)
-1. Repo skeleton: CMake + build.bat as in C:\Tempest2k; copy the shared pieces (menu, pixfont, crt, controls, pads,
-   settings, volume, runlog, lr_host, launcher). Fetch script for SDL.
-2. DONE 2026-11-28: Cores: vice-libretro (x64sc, xvic, xplus4) and libretro-atari800, built with MinGW (Strawberry), patches in
-   third_party/patches. Check what each needs: VIC-20 / C16 / Atari ROMs (Atari800 has its Altirra OS built in;
-   VICE carries its own ROMs).
-3. DONE 2026-11-28 (boot, play, save/load states, CRT+, Back menu): retro8.exe: one libretro host for the 8-bit games - save states, run-ahead, CRT, pad mapping (stick -> joystick),
-   the shared Back menu. Boot all 7 images; screenshot each in play.
-4. DONE 2026-11-28 (8-bit games, Steam entries, MORE list; art, sounds, icon, add-to-Steam still to do).
-   Launcher: carousel + version sub-menu; external entries (SGR, GR++, iOS, Steam 906110, Gridrunner Revolution).
+## Where we are (end of 2026-11-28)
+- 11 versions play from the launcher (build\gridrunner.exe): 10 emulated (Gridrunner C64 / VIC-20 / Atari 8-bit,
+  Matrix C64 / VIC-20 / C16-Plus/4, Voidrunner C16 / C64 / ZX Spectrum) + the first native one, Gridrunner
+  (Commodore 64, enhanced): the original 6502 code on our core (m6502 + c64lite), real-C64 speed (lined up with
+  VICE), reSID sound. Owner confirmed the Voidrunner ZX controls.
+- Commits: 31c793c first version; then the native Gridrunner C64 checkpoint. Local only (no remote).
+- NEXT (owner's order of play): the native Gridrunner C64's enhancements - see Phase 2 "Gridrunner C64: next".
 
-Phase 1 left: launcher art (real covers), sounds, icon, add-to-Steam; run-ahead; owner pad test (stick -> 8-way joystick, deadzone); audio check; Atari 8-bit START key
-(F2) / Commodore F1 on the Start button: not yet checked; launcher.
+## Phase 1: the production line (emulated originals) - done but for the polish list
+1. DONE: repo skeleton (CMake + build.bat as C:\Tempest2k, shared pieces copied from there).
+2. DONE: cores - vice-libretro (x64sc, xvic, xplus4), libretro-atari800, fuse-libretro (+ our llama_fuse_peek patch);
+   tools/build_cores.sh (MinGW, LDFLAGS=-static), tools/get_third_party.sh (pinned commits + patches).
+3. DONE: retro8.exe - libretro host for the 8-bit versions: save states, CRT+ / CRT++, Back menu, pad (stick ->
+   8-way joystick), per-version options / ports / pad keys (games8.cpp).
+4. DONE: launcher - carousel in release order, version sub-menus, Steam entries (Gridrunner Revolution 27810,
+   Minotaur Arcade Volume 1 906110), MORE LLAMASOFT.
+Polish left: launcher art (real covers), launcher sounds, program icon, add-to-Steam (needs Steam art); run-ahead;
+owner pad test of the emulated versions (deadzone, 8-way feel); check the Start button's key (F1 Commodore, F2
+Atari) on each; even-loudness gain for retro8 (volume.cpp has none yet).
 
-## Phase 2: native ports ("enhanced")
-1. reference/: mwenge's gridrunner, matrix, voidrunner. Build them with 64tass; compare with our images (is Matrix
-   `[a3]` the same as the source build?).
-2. Port each game's logic to C++ (original addresses in comments), stepped at its original rate, rendered natively:
-   interpolated unlocked frame rate, proportional stick, widescreen, CRT. Lockstep-compare against the emulated
-   version (RAM diffs) as in the T2K / T3K work.
-3. Order: Gridrunner C64 -> Matrix C64 -> Voidrunner C16 -> Gridrunner VIC-20.
+## Phase 2: native ports ("enhanced", emulation++ - owner 2026-11-28)
+Route: the game's own 6502 code on our core inside a minimal machine (CLAUDE.md "Native ports"), our renderer /
+sound / controls around it, hooks where we change behaviour. Verify against VICE with retro8 --trace.
+Order: Gridrunner C64 -> Matrix C64 -> Voidrunner C16 -> Gridrunner VIC-20 -> Voidrunner C64 (no published
+disassembly: we disassemble it ourselves, the C16 version's structure as the guide).
+
+### Gridrunner C64: done
+- m6502 core (passes Klaus Dormann's functional test), c64lite machine, retro8 backend (emu::), the version in the
+  launcher, timing lined up with VICE (KERNAL IRQ time charged), reSID sound at VICE's level.
+
+### Gridrunner C64: next
+1. Enhanced renderer: read the game's state from RAM (ship $0B/$0C, bullet $10/$11, droids $1100 / $1200 / $1300
+   arrays, zappers $15 / $16, lasers, pods = screen chars) and draw objects gliding between cells - an interpolated,
+   unlocked frame rate; widescreen (the 40-column grid centred, the sides dressed); CRT on top. Keep the plain
+   character picture as an option ("Original look").
+2. Proportional stick: hook UpdateShipPosition ($8471: DEC $0D / BEQ - the ship steps every ~129 main-loop passes)
+   so deflection sets the step rate; keep the original timing at full push and on the d-pad.
+3. Owner test vs the emulated C64 version (sound, speed, feel). Then Matrix C64 (same machine; source in
+   reference/matrix).
 
 ## Phase 3: reused games
 - Super Gridrunner: stripped llamatron.exe (SGR only, remaster + run-ahead kept), sources vendored here.
 - Gridrunner++: vendor Frogacuda's source, build with our SDL; credit + link in README and launcher.
 - Gridrunner iOS: the touchHLE exe + IPA; its source in the repo (MPL-2.0).
-- Steam: Gridrunner Revolution (app id to confirm), Minotaur Arcade Volume 1 (906110).
 
 ## Later
 - Hunt more images (other releases / platforms). Real cover scans for the launcher.
 - Play-test folder in C:\JohnGames; Steam Deck test; public repo + release when the owner says.
-
-## Open questions
-- Gridrunner Revolution's Steam app id (look it up when building the launcher entry).
+- Licence for the repo (reSID / VICE / Fuse are GPL: retro8.exe is GPL; decide the rest with the owner).

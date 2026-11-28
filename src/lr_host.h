@@ -30,6 +30,8 @@ void SetOption(const std::string& key, const std::string& value);
 void Reset();
 // A core's own export by name (our core patches, e.g. Vita3K's llama_vita_read); nullptr when it has none.
 void* CoreProc(const char* name);
+// The core's system RAM (retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM); VICE: the C64's 64K), or nullptr.
+uint8_t* SystemRam(size_t* size = nullptr);
 
 // core_dll: the core; game: the content path (TxK: its folder; MAME: the romset .zip); system_dir / save_dir: the
 // core's folders. Needs SDL video initialised.

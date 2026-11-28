@@ -41,6 +41,7 @@
 #include "games8.h"
 #include "libretro.h"
 #include "lr_host.h"
+#include "native/c64lite.h"
 #include "menu.h"
 #include "pads.h"
 #include "runlog.h"
@@ -67,6 +68,45 @@ stick_deadzone = 0.35
 )";
 
 const games8::Version* g_ver = nullptr;
+
+// The machine behind the window: a libretro core (lr_host) or, for a native version (games8 Version::native), our own
+// 6502 running the game's code in a minimal C64 (src/native/c64lite). Everything else - menu, CRT, save states, pad -
+// is the same for both.
+namespace emu {
+bool g_native = false;
+std::string g_native_image;   // (Reset loads it again)
+double Fps() { return g_native ? c64lite::kFps : lr::Fps(); }
+double SampleRate() { return g_native ? 48000.0 : lr::SampleRate(); }
+// native: 384 x 272 PAL pixels, each 0.936 wide
+double AspectRatio() { return g_native ? 384.0 * 0.936 / 272.0 : lr::AspectRatio(); }
+void SetButtons(uint16_t b) { if (g_native) c64lite::SetJoystick(g_ver->joy_port, b); else lr::SetButtons(b); }
+void RunFrame() { if (g_native) c64lite::RunFrame(); else lr::RunFrame(); }
+std::vector<int16_t>& Audio() { return g_native ? c64lite::Audio() : lr::Audio(); }
+const lr::Frame& LastFrame() { return g_native ? c64lite::LastFrame() : lr::LastFrame(); }
+bool SaveState(std::vector<uint8_t>& o) { return g_native ? c64lite::SaveState(o) : lr::SaveState(o); }
+bool LoadState(const std::vector<uint8_t>& i) { return g_native ? c64lite::LoadState(i) : lr::LoadState(i); }
+void Reset() {
+  std::string err;
+  if (g_native) c64lite::Load(g_native_image, 0, &err);
+  else lr::Reset();
+}
+void Unload() { if (!g_native) lr::Unload(); }
+using PeekFn = unsigned char (*)(unsigned short);
+PeekFn FusePeek() { return reinterpret_cast<PeekFn>(lr::CoreProc("llama_fuse_peek")); }
+// the game's memory: native, Fuse's peek (our patch), else the core's system RAM (VICE: the 64K)
+bool CanPeek() {
+  size_t n = 0;
+  return g_native || FusePeek() != nullptr || (lr::SystemRam(&n) && n >= 65536);
+}
+uint8_t Peek(uint16_t a) {
+  if (g_native) return c64lite::Peek(a);
+  static PeekFn f = FusePeek();
+  if (f) return f(a);
+  size_t n = 0;
+  uint8_t* ram = lr::SystemRam(&n);
+  return ram && a < n ? ram[a] : 0;
+}
+}  // namespace emu
 
 // --- input ---------------------------------------------------------------------------------------------------------
 
@@ -153,9 +193,8 @@ uint16_t StickDirections(float x, float y) {
 // games8 PadKeys: a press of fire / Start types the keys of the first state the game's memory is in (once: not
 // while earlier keys are still being typed).
 void PadKeys() {
-  using PeekFn = unsigned char (*)(unsigned short);
-  static auto peek = reinterpret_cast<PeekFn>(lr::CoreProc("llama_fuse_peek"));
-  if (!peek) return;
+  if (!emu::CanPeek()) return;
+  auto peek = emu::Peek;
   for (const auto& t : g_keys)
     if (t.frame + t.len > g_frame_now) return;
   for (const auto& pk : g_ver->pad_keys)
@@ -300,7 +339,7 @@ std::string SlotInfo(const fs::path& dir) {
 
 bool SaveStateFile(const fs::path& path) {
   std::vector<uint8_t> st;
-  if (!lr::SaveState(st)) return false;
+  if (!emu::SaveState(st)) return false;
   std::error_code ec;
   fs::create_directories(path.parent_path(), ec);
   std::ofstream o(path, std::ios::binary);
@@ -311,7 +350,7 @@ bool SaveStateFile(const fs::path& path) {
 bool LoadStateFile(const fs::path& path) {
   std::ifstream f(path, std::ios::binary);
   std::vector<uint8_t> st((std::istreambuf_iterator<char>(f)), {});
-  return lr::LoadState(st);
+  return emu::LoadState(st);
 }
 
 // --- core options --------------------------------------------------------------------------------------------------
@@ -394,6 +433,10 @@ int main(int argc, char** argv) {
   int frames = -1, menu_test = 0, winshot_at = -1, win_w = 0, win_h = 0;
   struct Shot { int frame; std::string path; };
   std::vector<Shot> shots, savestates, loadstates, ramdumps;
+  // --trace=F0:F1:<addr,addr,...>:<file.csv>  (headless) those bytes every frame from F0 to F1 (hex addresses)
+  int trace0 = -1, trace1 = -1;
+  std::vector<uint16_t> trace_addrs;
+  std::string trace_file;
   std::vector<std::pair<std::string, std::string>> opts, sets;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -431,6 +474,19 @@ int main(int argc, char** argv) {
     else if (a.rfind("--shot=", 0) == 0) shots.push_back(frame_file("--shot="));
     else if (a.rfind("--savestate=", 0) == 0) savestates.push_back(frame_file("--savestate="));
     else if (a.rfind("--ramdump=", 0) == 0) ramdumps.push_back(frame_file("--ramdump="));
+    else if (a.rfind("--trace=", 0) == 0) {
+      const std::string v = val("--trace=");
+      const size_t c1 = v.find(':'), c2 = v.find(':', c1 + 1), c3 = v.find(':', c2 + 1);
+      trace0 = std::atoi(v.substr(0, c1).c_str());
+      trace1 = std::atoi(v.substr(c1 + 1, c2 - c1 - 1).c_str());
+      std::string list = v.substr(c2 + 1, c3 - c2 - 1);
+      for (size_t p = 0; p < list.size();) {
+        const size_t comma = list.find(',', p);
+        trace_addrs.push_back(uint16_t(std::strtoul(list.substr(p, comma - p).c_str(), nullptr, 16)));
+        p = comma == std::string::npos ? list.size() : comma + 1;
+      }
+      trace_file = fs::absolute(v.substr(c3 + 1)).string();
+    }
     else if (a.rfind("--loadstate=", 0) == 0) loadstates.push_back(frame_file("--loadstate="));
     else if (a.rfind("--opt=", 0) == 0) kv("--opt=", opts);
     else if (a.rfind("--set=", 0) == 0) kv("--set=", sets);
@@ -507,13 +563,19 @@ int main(int argc, char** argv) {
   fs::create_directories(save_dir);
   std::string err;
   const std::string core_dll = (base / "cores" / games8::CoreDll(g_ver->system)).string();
-  if (!lr::Load(core_dll, image, system_dir.string(), save_dir.string(), &err)) {
+  emu::g_native = g_ver->native;
+  if (emu::g_native) {
+    emu::g_native_image = image;
+    c64lite::SetKeyboard(KeyHeld);
+  }
+  if (emu::g_native ? !c64lite::Load(image, 0, &err)
+                    : !lr::Load(core_dll, image, system_dir.string(), save_dir.string(), &err)) {
     std::fprintf(stderr, "load: %s\n", err.c_str());
     if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_ver->name, err.c_str(), nullptr);
     return 1;
   }
-  std::fprintf(stderr, "%s: %s - %.3f fps, %.0f Hz audio, aspect %.3f\n", g_ver->id, image.c_str(), lr::Fps(),
-               lr::SampleRate(), lr::AspectRatio());
+  std::fprintf(stderr, "%s: %s - %.3f fps, %.0f Hz audio, aspect %.3f\n", g_ver->id, image.c_str(), emu::Fps(),
+               emu::SampleRate(), emu::AspectRatio());
 
   std::vector<int16_t> wav_samples;
   if (headless) {
@@ -521,30 +583,38 @@ int main(int argc, char** argv) {
     const uint64_t t0 = SDL_GetTicksNS();
     for (int f = 0; f < frames; ++f) {
       g_frame_now = f;
-      lr::SetButtons(ReadPad(nullptr, nullptr) | Scripted(f));
+      emu::SetButtons(ReadPad(nullptr, nullptr) | Scripted(f));
       for (auto& s : loadstates)
         if (s.frame == f && !LoadStateFile(s.path)) std::fprintf(stderr, "loadstate %s failed\n", s.path.c_str());
-      lr::RunFrame();
-      auto& au = lr::Audio();
+      emu::RunFrame();
+      auto& au = emu::Audio();
       if (!wav.empty()) wav_samples.insert(wav_samples.end(), au.begin(), au.end());
       au.clear();
+      if (!trace_file.empty() && f >= trace0 && f <= trace1 && emu::CanPeek()) {
+        static FILE* tf = std::fopen(trace_file.c_str(), "w");
+        if (tf) {
+          std::fprintf(tf, "%d", f);
+          for (uint16_t ad : trace_addrs) std::fprintf(tf, ",%u", emu::Peek(ad));
+          std::fprintf(tf, "\n");
+          if (f == trace1) std::fclose(tf), tf = nullptr;
+        }
+      }
       for (auto& s : ramdumps)   // the machine's 64K as its CPU sees it (Fuse: llama_fuse_peek)
         if (s.frame == f) {
-          using PeekFn = unsigned char (*)(unsigned short);
-          if (auto peek = reinterpret_cast<PeekFn>(lr::CoreProc("llama_fuse_peek"))) {
+          if (emu::CanPeek()) {
             std::ofstream o(s.path, std::ios::binary);
-            for (int a = 0; a < 65536; ++a) o.put(char(peek(uint16_t(a))));
+            for (int a = 0; a < 65536; ++a) o.put(char(emu::Peek(uint16_t(a))));
           }
         }
       for (auto& s : savestates)
         if (s.frame == f && !SaveStateFile(s.path)) std::fprintf(stderr, "savestate %s failed\n", s.path.c_str());
       for (auto& s : shots)
-        if (s.frame == f && !WriteBmp(s.path, lr::LastFrame())) std::fprintf(stderr, "shot %s failed\n", s.path.c_str());
+        if (s.frame == f && !WriteBmp(s.path, emu::LastFrame())) std::fprintf(stderr, "shot %s failed\n", s.path.c_str());
     }
     std::fprintf(stderr, "%d frames in %.2f s, picture %ux%u\n", frames, (SDL_GetTicksNS() - t0) / 1e9,
-                 lr::LastFrame().width, lr::LastFrame().height);
-    if (!wav.empty()) WriteWav(wav, wav_samples, uint32_t(lr::SampleRate()));
-    lr::Unload();
+                 emu::LastFrame().width, emu::LastFrame().height);
+    if (!wav.empty()) WriteWav(wav, wav_samples, uint32_t(emu::SampleRate()));
+    emu::Unload();
     SDL_Quit();
     return 0;
   }
@@ -561,12 +631,12 @@ int main(int argc, char** argv) {
   SDL_HideCursor();
   SDL_Texture* tex = nullptr;
   unsigned tw = 0, th = 0;
-  SDL_AudioSpec spec{SDL_AUDIO_S16, 2, int(lr::SampleRate())};
+  SDL_AudioSpec spec{SDL_AUDIO_S16, 2, int(emu::SampleRate())};
   SDL_AudioStream* audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
   if (audio) SDL_ResumeAudioStreamDevice(audio);
   SDL_Gamepad* pad = nullptr;
   bool running = true, prev_back = false;
-  const double frame_ns = 1e9 / lr::Fps();
+  const double frame_ns = 1e9 / emu::Fps();
   uint64_t next = SDL_GetTicksNS();
   int frame = 0, presents = 0;
   uint32_t prev_held = 0;
@@ -601,7 +671,7 @@ int main(int argc, char** argv) {
           case menu::kQuit: running = false; break;
           case menu::kToggleFullscreen: set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); break;
           case kReset:
-            lr::Reset();
+            emu::Reset();
             menu::Toast("Restarting the game", now);
             break;
           case menu::kSaveState:
@@ -610,7 +680,7 @@ int main(int argc, char** argv) {
           case menu::kLoadState:
             menu::Toast(LoadStateFile(StatePath(udir)) ? "State loaded (" + SlotInfo(udir) + ")"
                                                        : "No state in this slot", now);
-            lr::Audio().clear();
+            emu::Audio().clear();
             break;
           default: break;
         }
@@ -625,22 +695,22 @@ int main(int argc, char** argv) {
     g_window_keys = !menu::IsOpen();
     for (int k = 0; k < todo; ++k) {
       g_frame_now = frame;
-      lr::SetButtons(ReadPad(pad, SDL_GetKeyboardState(nullptr)) | Scripted(frame));
+      emu::SetButtons(ReadPad(pad, SDL_GetKeyboardState(nullptr)) | Scripted(frame));
       for (auto& s : loadstates)
         if (s.frame == frame && !LoadStateFile(s.path)) std::fprintf(stderr, "loadstate %s failed\n", s.path.c_str());
-      lr::RunFrame();
+      emu::RunFrame();
       ++frame;
-      auto& au = lr::Audio();
+      auto& au = emu::Audio();
       if (audio && !au.empty()) {
-        if (SDL_GetAudioStreamQueued(audio) > int(lr::SampleRate()) * 4 / 10) SDL_ClearAudioStream(audio);
+        if (SDL_GetAudioStreamQueued(audio) > int(emu::SampleRate()) * 4 / 10) SDL_ClearAudioStream(audio);
         volume::Put(audio, au.data(), au.size());
       }
       au.clear();
       for (auto& s : shots)
-        if (s.frame == frame - 1) WriteBmp(s.path, lr::LastFrame());
+        if (s.frame == frame - 1) WriteBmp(s.path, emu::LastFrame());
       if (frames >= 0 && frame >= frames) running = false;
     }
-    const lr::Frame& f = lr::LastFrame();
+    const lr::Frame& f = emu::LastFrame();
     if (f.width) {
       if (!tex || tw != f.width || th != f.height) {
         if (tex) SDL_DestroyTexture(tex);
@@ -658,7 +728,7 @@ int main(int argc, char** argv) {
     SDL_RenderClear(ren);
     if (tex) {
       // the core's display aspect, as big as fits; "sharp" = a whole multiple of the lines when the CRT is off
-      const float aspect = lr::AspectRatio() > 0 ? float(lr::AspectRatio()) : float(tw) / float(th);
+      const float aspect = emu::AspectRatio() > 0 ? float(emu::AspectRatio()) : float(tw) / float(th);
       float h = float(wh), w = h * aspect;
       if (w > ww) { w = float(ww); h = w / aspect; }
       const bool sharp = settings::Str("picture_filter", "sharp") == "sharp";
@@ -684,7 +754,7 @@ int main(int argc, char** argv) {
   }
   if (audio) SDL_DestroyAudioStream(audio);
   if (tex) SDL_DestroyTexture(tex);
-  lr::Unload();
+  emu::Unload();
   crt::Shutdown();
   SDL_DestroyRenderer(ren);
   SDL_DestroyWindow(win);

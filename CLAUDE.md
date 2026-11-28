@@ -78,5 +78,25 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   "20", $9C0F == $B0 (lives digit "0" = GAME OVER; $B1 on the last life) types Space. Found with retro8 --ramdump
   diffs (menu vs play vs game over; dense samples - sparse ones mistook an animation counter, $A506, for a flag).
   Test the pad's path headless with --fn=F:fire|start (--press bypasses it).
+## Native ports (emulation++, owner 2026-11-28) - Gridrunner C64 first
+- Route: the game's own 6502 code on OUR core (src/native/m6502: passes Klaus Dormann's functional test, build\
+  m6502_test.exe logs\m6502\6502_functional_test.bin) in a minimal machine (src/native/c64lite: 64K, KERNAL calls
+  as RTS stubs, joystick $DC00 / $DC01 (+ mirrors), $C5 key byte from our keyboard, SID writes recorded, picture drawn
+  from screen / colour RAM + the game's charset). A second backend inside retro8.exe (emu:: in retro8_main.cpp), so
+  menu / CRT / states / pad / launcher all apply; games8 Version::native. Version gridrunner_c64_native runs
+  gridrunner-c64.prg = mwenge's orig/gridrunner.prg (8449 bytes, relocator at $080D -> $8000; "(c) 1982 HES").
+- Timing = CPU time (Gridrunner runs flat out): 19656 cycles a PAL frame - 25 x 40 bad-line cycles - the KERNAL
+  timer IRQ's time (every 16421 cycles while I is clear; 281 cycles each - we don't run it, we charge it). Measured
+  with --trace against VICE x64sc running the same prg (fire at frame 1000 in both): the droid train's 443 moves line
+  up to a constant 1-2 frames (the fire press's latency), no drift over 1500 frames. Without the IRQ charge native
+  ran 1.8% fast.
+- Sound: reSID (third_party/resid, GPL-2, from VICE 3.10, unmodified; the classic filter.cc - filter8580new is the
+  alternative and both can't link) as a 6581, SAMPLE_RESAMPLE to 48 kHz. SID writes are stamped with the CPU cycle
+  and placed at their share of the frame's real 19656 cycles (the CPU only had ~18320 of them), so the rhythm is
+  real time. Output x0.74 = VICE's level (measured: the emulated version was 1.35x quieter). Save states re-write the
+  registers (envelopes restart). Checked: frame-by-frame loudness follows VICE's recording of the same inputs.
+- retro8 --trace=F0:F1:<hex addrs>:<csv> (headless): bytes every frame (native, Fuse peek, or the core's system RAM -
+  VICE exposes the 64K).
+
 - tools/get_third_party.sh pins every fetched source (and the references) and applies our patches.
 - reference/*/orig/ hold original game binaries (gridrunner.xex, Llamasoft1.d64, ...): keep them out of git.

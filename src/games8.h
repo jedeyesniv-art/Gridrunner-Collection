@@ -24,6 +24,10 @@ struct Version {
   // joystick, 0 = start), at GAME OVER a Space (fire doesn't leave it). Empty: Start holds the machine's start key.
   struct PadKeys { uint16_t addr; uint8_t value; const char* keys; };
   std::vector<PadKeys> pad_keys;
+  // Native: the game's own 6502 code on our core in a minimal C64 (src/native/c64lite), not a libretro core; the
+  // joystick on this port (the game reads it).
+  bool native = false;
+  int joy_port = 1;
 };
 
 const std::vector<Version>& All();

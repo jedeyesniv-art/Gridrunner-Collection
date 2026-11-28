@@ -385,6 +385,15 @@ void* CoreProc(const char* name) {
   return g_core.dll ? reinterpret_cast<void*>(::GetProcAddress(g_core.dll, name)) : nullptr;
 }
 
+uint8_t* SystemRam(size_t* size) {
+  using DataFn = void* (*)(unsigned);
+  using SizeFn = size_t (*)(unsigned);
+  auto data = reinterpret_cast<DataFn>(CoreProc("retro_get_memory_data"));
+  auto sz = reinterpret_cast<SizeFn>(CoreProc("retro_get_memory_size"));
+  if (size) *size = sz ? sz(RETRO_MEMORY_SYSTEM_RAM) : 0;
+  return data ? static_cast<uint8_t*>(data(RETRO_MEMORY_SYSTEM_RAM)) : nullptr;
+}
+
 void Reset() {
   using Fn = void (*)();
   if (auto f = reinterpret_cast<Fn>(::GetProcAddress(g_core.dll, "retro_reset"))) f();

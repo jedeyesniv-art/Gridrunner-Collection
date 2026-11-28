@@ -10,6 +10,10 @@ const std::vector<Version>& All() {
   static const std::vector<Version> v = {
       {"gridrunner_c64", "gridrunner", "Gridrunner (Commodore 64)", System::C64, {"gridrunner-c64.zip"},
        {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "1"}}},
+      // Native (emulation++): the original program (mwenge's reference/gridrunner/orig/gridrunner.prg, 8449 bytes: a
+      // relocator at $080D copies the game to $8000) on our 6502 in c64lite; joystick port 1 ($DC11).
+      {"gridrunner_c64_native", "gridrunner", "Gridrunner (Commodore 64, enhanced)", System::C64,
+       {"gridrunner-c64.prg"}, {}, false, {}, true, 1},
       {"gridrunner_vic20", "gridrunner", "Gridrunner (VIC-20)", System::Vic20, {"gridrunner-vic20.zip"},
        {{"vice_vic20_model", "VIC20 PAL"}, {"vice_vic20_memory_expansions", "none"}}},
       {"gridrunner_a8", "gridrunner", "Gridrunner (Atari 8-bit)", System::Atari8, {"gridrunner-atari8.zip", "gridrunner.xex"},

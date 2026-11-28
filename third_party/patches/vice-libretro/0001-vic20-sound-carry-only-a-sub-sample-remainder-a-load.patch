@@ -1,0 +1,46 @@
+From 2afa6a219097717c2f670f3fc218cf6aa494eb7f Mon Sep 17 00:00:00 2001
+From: build <build@localhost>
+Date: Sat, 28 Nov 2026 21:45:11 +0000
+Subject: [PATCH] vic20 sound: carry only a sub-sample remainder - a loaded
+ state hung xvic
+
+A state loaded from later in the run leaves the sound clock millions of
+cycles behind the CPU. xvic's sample calculation filled the buffer, then
+carried the whole remainder in leftover_cycles; the next samples_to_do went
+negative and vic_sound_clock() spun on it as a huge unsigned count, so
+retro_run never returned. The remainder past a full buffer is now left to
+sound.c, which reports the overflow and resyncs.
+---
+ vice/src/vic20/vic20sound.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/vice/src/vic20/vic20sound.c b/vice/src/vic20/vic20sound.c
+index 5af23ad..db304c9 100644
+--- a/vice/src/vic20/vic20sound.c
++++ b/vice/src/vic20/vic20sound.c
+@@ -315,7 +315,7 @@ static int vic_sound_machine_calculate_samples(sound_t **psid, float *pbuf, int
+         snd.accum_cycles = 0;
+         *delta_t -= samples_to_do;
+     }
+-    if (*delta_t > 0) {
++    if (*delta_t > 0 && s < nr) {   /* (see the int16_t version below) */
+         snd.leftover_cycles += *delta_t;
+         vic_sound_clock(*delta_t);
+         *delta_t = 0;
+@@ -356,7 +356,12 @@ static int vic_sound_machine_calculate_samples(sound_t **psid, int16_t *pbuf, in
+         snd.accum_cycles = 0;
+         *delta_t -= samples_to_do;
+     }
+-    if (*delta_t > 0) {
++    /* Only a remainder short of one sample is carried over. When the buffer filled up
++     * first (s == nr), what's left is the caller's (sound.c reports the overflow) -
++     * carrying that made leftover_cycles bigger than cycles_per_sample, and the next
++     * samples_to_do negative: vic_sound_clock() then took it as a huge unsigned count
++     * and never returned (a state loaded from later in the run). */
++    if (*delta_t > 0 && s < nr) {
+         snd.leftover_cycles += *delta_t;
+         vic_sound_clock(*delta_t);
+         *delta_t = 0;
+-- 
+2.55.0.windows.5
+

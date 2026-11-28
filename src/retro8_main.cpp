@@ -402,6 +402,9 @@ std::string BorderSetting() { return FillSetting() == "off" ? settings::Str("bor
 SDL_Rect FillBox(const lr::Frame& f) {
   SDL_Rect r{0, 0, int(f.width), int(f.height)};
   if (FillSetting() == "off") return r;
+  games8::Box b;
+  if (games8::FillBox(*g_ver, &b) && int(f.width) == b.pic_w && int(f.height) == b.pic_h) return {b.x, b.y, b.w, b.h};
+  // (no box, or the picture isn't the borderless one yet - the core takes the border option a frame later)
   if (g_ver->native && f.width == unsigned(c64lite::kPicW) && f.height == unsigned(c64lite::kPicH))
     return {c64lite::kScreenX, c64lite::kScreenY, 320, 200};
   if (g_ver->system == games8::System::Atari8 && f.width == 336 && f.height == 240) return {8, 24, 320, 192};
@@ -846,10 +849,15 @@ int main(int argc, char** argv) {
     if (cropped) {
       cut.width = unsigned(box.w);
       cut.height = unsigned(box.h);
-      cut.pixels.resize(size_t(box.w) * box.h);
-      for (int y = 0; y < box.h; ++y)
-        std::memcpy(&cut.pixels[size_t(y) * box.w], &whole.pixels[size_t(box.y + y) * whole.width + box.x],
-                    size_t(box.w) * 4);
+      // (a box may reach past the picture: margins the game's screen doesn't have, black)
+      cut.pixels.assign(size_t(box.w) * box.h, 0);
+      const int x0 = std::max(box.x, 0), x1 = std::min(box.x + box.w, int(whole.width));
+      for (int y = 0; y < box.h; ++y) {
+        const int sy = box.y + y;
+        if (sy < 0 || sy >= int(whole.height) || x1 <= x0) continue;
+        std::memcpy(&cut.pixels[size_t(y) * box.w + (x0 - box.x)], &whole.pixels[size_t(sy) * whole.width + x0],
+                    size_t(x1 - x0) * 4);
+      }
     }
     const lr::Frame& f = cropped ? cut : whole;
     if (f.width) {

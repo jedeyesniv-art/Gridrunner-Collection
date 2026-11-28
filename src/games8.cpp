@@ -67,6 +67,23 @@ std::vector<std::string> ImageExts(System s) {
   return {".prg", ".t64", ".d64", ".tap", ""};
 }
 
+bool FillBox(const Version& v, Box* box) {
+  // Measured (tools/content_box.py) over a boot-to-attract run and a played one, 600..6000 frames each, PAL and NTSC
+  // borderless pictures alike; the rest of the versions draw in all of theirs.
+  static const struct { const char* id; Box box; } boxes[] = {
+      {"gridrunner_c64", {320, 200, 0, 0, 320, 184}},          // 23 rows: the bottom zapper's is the last
+      {"matrix_c64", {320, 200, 0, 0, 320, 184}},
+      {"gridrunner_c64_native", {384, 272, 32, 36, 320, 184}},  // (c64lite's picture: the screen at 32, 36)
+      // 22 characters of 16: the zapper's lane on the left, the grid to the right edge - 16 black on the right to
+      // balance it, and 5 above and below (owner); past the picture is black
+      {"gridrunner_vic20", {352, 184, 0, -5, 368, 178}},
+      {"gridrunner_a8", {336, 240, 8, 24, 320, 176}},           // (the 320 x 192 playfield's top 22 rows)
+  };
+  for (const auto& b : boxes)
+    if (std::string(v.id) == b.id) { *box = b.box; return true; }
+  return false;
+}
+
 const char* SystemName(System s) {
   switch (s) {
     case System::C64: return "Commodore 64";

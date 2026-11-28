@@ -37,6 +37,12 @@ const std::vector<Version>& All();
 const Version* Find(const std::string& id);
 const char* CoreDll(System s);        // the libretro core in cores\ next to the program
 const char* SystemName(System s);     // "Commodore 64"
+
+// Zoom (fill the screen): the part of the version's borderless picture (pic_w x pic_h) its game ever draws in - the
+// rows below the bottom zapper and the like are never used, so zoom leaves them out. The box may reach past the
+// picture (a margin, shown black). False: the whole picture.
+struct Box { int pic_w, pic_h, x, y, w, h; };
+bool FillBox(const Version& v, Box* box);
 std::vector<std::string> ImageExts(System s);   // what to take out of a zip, in order of preference
 
 }  // namespace games8

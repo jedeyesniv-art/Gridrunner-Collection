@@ -126,11 +126,16 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   (one per run), tools/strip.py to stack crops.
 - Fill the screen (2026-11-28): setting fill = zoom (default) / off (menu PICTURE; NEVER stretch - owner). Zoom takes the
   core's borderless picture (vice_crop maximum, fuse border none) and cut the game's screen out of it where the
-  picture has more (Atari 336x240 -> 8,24 320x192; native 384x272 -> its 320x200), shape kept. Measured (tools/content_box.py over gameplay): the borderless pictures are nearly all game - the dead
+  picture has more, shape kept - per version the game's own area (games8::FillBox, measured with tools/content_box.py
+  over boot-to-attract and played runs, PAL and NTSC: GR / Matrix C64 320x184 (the rows below the bottom zapper are
+  never used), native the same at 32,36, GR VIC-20 352x168 + 16 black on the right
+  (balancing the zapper lane) + 5 top and bottom = 368x178 at 0,-5 (owner), GR Atari 320x176 at 8,24; the rest use all). Measured (tools/content_box.py over gameplay): the borderless pictures are nearly all game - the dead
   space was the border and the 4:3-ish shape.
-- KNOWN BUG (pre-existing, VICE xvic only): loading a VIC-20 state saved at a LATER machine time than the running one
-  (e.g. a state from a long session, loaded early in a new one) hangs retro_run - the VIC never reaches vsync again.
-  Loading an earlier-or-same-time state works; C64 / C16 / Atari / native don't have it. Not fixed yet.
+- FIXED (third_party/patches/vice-libretro): loading a VIC-20 state saved later in the run than the running machine
+  hung xvic. The snapshot's register restore ran the sound with the clock millions of cycles behind; vic20sound.c
+  filled the buffer, then carried the whole remainder in leftover_cycles, the next samples_to_do went negative and
+  vic_sound_clock() spun on it as a huge unsigned count (found with a DEBUG=1 core + gdb attach). Only a sub-sample
+  remainder is carried now. (A 10-frame fire press can miss Matrix VIC-20's title poll - use 30.)
 - Loads during VICE's autostart (from "AUTOSTART: Autodetecting" to "Done." / "Turned off.", lr::Starting()) are
   refused ("The game is still starting"): xvic hangs, x64sc's game freezes (no IRQs). Tape versions (Voidrunner C64,
   Matrix C16) autostart for 700+ frames. Scripted tests: --loadstate after that.

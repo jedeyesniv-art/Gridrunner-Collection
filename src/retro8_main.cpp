@@ -23,7 +23,8 @@
 //   --glide=F:N:<prefix>                  (headless) after frame F, N pictures through that frame (<prefix>K.bmp):
 //                                         the enhanced renderer's in-between moments
 //   --framelog=F0:F1:<file.csv>           (headless) per frame: pixels changed, first / last changed row
-//   --wav=<file.wav>                    (headless) dump the audio
+//   --passlog=<hex pc>:<file.csv>         (native VIC-20) each pass of the loop at pc: "frame,cpu_cycles"
+//   --wav=<file.wav>                  (headless) dump the audio
 //   --userdata=<dir>                      save folder (default userdata next to the program)
 //   --from-launcher                       started by the launcher ("Return to launcher"; log in userdata\logs)
 //   --winsize=WxH, --menu[=all], --winshot=N:<file.bmp>   (tests)
@@ -53,6 +54,7 @@
 #include "native/c64lite.h"
 #include "native/gr64_view.h"
 #include "native/gr20_view.h"
+#include "native/mx20_view.h"
 #include "native/vic20lite.h"
 #include "menu.h"
 #include "pads.h"
@@ -171,7 +173,16 @@ const Native kVic20{
     vic20lite::kPicH, {vic20lite::kScreenX, vic20lite::kScreenY, vic20lite::kScreenW, vic20lite::kScreenH},
     gr20view::Install, gr20view::Reset, gr20view::Render, vic20lite::Snapshot, vic20lite::Restore, vic20lite::SetQuiet,
     gr20view::Snapshot, gr20view::Restore, gr20view::Reconcile, gr20view::SetShipFrom};
+// (the same machine, Matrix's renderer)
+const Native kVic20Matrix{
+    vic20lite::SetNtsc, vic20lite::Load, [] { return vic20lite::Time().Fps(); }, vic20lite::AspectRatio(),
+    vic20lite::SetJoystick, vic20lite::SetKeyboard, vic20lite::RunFrame, vic20lite::Audio, vic20lite::LastFrame,
+    vic20lite::SaveState, vic20lite::LoadState, vic20lite::Peek, vic20lite::Clock, vic20lite::kPicW,
+    vic20lite::kPicH, {vic20lite::kScreenX, vic20lite::kScreenY, vic20lite::kScreenW, vic20lite::kScreenH},
+    mx20view::Install, mx20view::Reset, mx20view::Render, vic20lite::Snapshot, vic20lite::Restore, vic20lite::SetQuiet,
+    mx20view::Snapshot, mx20view::Restore, mx20view::Reconcile, mx20view::SetShipFrom};
 const Native* g_m = nullptr;   // the native machine, else null (a libretro core)
+bool IsVic20() { return g_m == &kVic20 || g_m == &kVic20Matrix; }
 bool g_native = false;
 std::string g_native_image;   // (Reset loads it again)
 double Fps() { return g_native ? g_m->fps() : lr::Fps(); }
@@ -197,7 +208,7 @@ int g_ship_n = 0, g_ahead_n = 0;
 int AheadFrames() { return g_native ? int(std::clamp(settings::Num("run_ahead", 3), 0.0, 5.0)) : 0; }
 void RunFrame() {
   ApplyCartFixes();
-  if (g_native && g_m == &kVic20) {   // (the settings may change in the menu)
+  if (g_native && IsVic20()) {   // (the settings may change in the menu)
     uint16_t pc = 0;
     int cycles = 0;
     const bool even = settings::Str("pace", "even") != "original" && games8::NativePassClock(*g_ver, &pc, &cycles);
@@ -269,6 +280,7 @@ const lr::Frame& Picture(double alpha) {
     const bool steps = settings::Str("ship_motion", "steps") != "smooth";
     gr64view::SetShipSteps(steps);
     gr20view::SetShipSteps(steps);
+    mx20view::SetShipSteps(steps);
   }
   if (g_native && g_ahead_due) MakeAhead();
   if (!g_native || !g_have_ahead) {
@@ -796,6 +808,9 @@ int main(int argc, char** argv) {
   std::vector<std::string> timing_rows;
   std::string glide_prefix;
   std::vector<Shot> shots, savestates, loadstates, ramdumps;
+  // --passlog=<hex pc>:<file.csv>  (native VIC-20) every pass of the loop at pc: frame, CPU cycles
+  static FILE* passlog = nullptr;
+  uint16_t passlog_pc = 0;
   // --trace=F0:F1:<addr,addr,...>:<file.csv>  (headless) those bytes every frame from F0 to F1 (hex addresses)
   int trace0 = -1, trace1 = -1;
   std::vector<uint16_t> trace_addrs;
@@ -855,6 +870,11 @@ int main(int argc, char** argv) {
     }
     else if (a.rfind("--savestate=", 0) == 0) savestates.push_back(frame_file("--savestate="));
     else if (a.rfind("--ramdump=", 0) == 0) ramdumps.push_back(frame_file("--ramdump="));
+    else if (a.rfind("--passlog=", 0) == 0) {
+      const std::string v = val("--passlog=");
+      passlog_pc = uint16_t(std::strtoul(v.substr(0, v.find(':')).c_str(), nullptr, 16));
+      passlog = std::fopen(fs::absolute(v.substr(v.find(':') + 1)).string().c_str(), "w");
+    }
     else if (a.rfind("--trace=", 0) == 0) {
       const std::string v = val("--trace=");
       const size_t c1 = v.find(':'), c2 = v.find(':', c1 + 1), c3 = v.find(':', c2 + 1);
@@ -967,7 +987,9 @@ int main(int argc, char** argv) {
   emu::g_native = g_ver->native;
   if (emu::g_native) {
     emu::g_native_image = image;
-    emu::g_m = g_ver->system == games8::System::Vic20 ? &emu::kVic20 : &emu::kC64;
+    emu::g_m = g_ver->system != games8::System::Vic20     ? &emu::kC64
+               : std::string(g_ver->game) == "matrix" ? &emu::kVic20Matrix
+                                                      : &emu::kVic20;
     vic20lite::SetRomDir((base / "roms" / "vic20").string());
     emu::g_m->set_keyboard(KeyHeld);
     emu::g_m->set_ntsc(UseNtsc());
@@ -980,6 +1002,8 @@ int main(int argc, char** argv) {
     return 1;
   }
   ApplyCartFixes();
+  if (passlog && emu::IsVic20())
+    vic20lite::SetPassLog(passlog_pc, [](uint32_t cyc, uint32_t fr) { std::fprintf(passlog, "%u,%u\n", fr, cyc); });
   std::fprintf(stderr, "%s: %s - %.3f fps, %.0f Hz audio, aspect %.3f\n", g_ver->id, image.c_str(), emu::Fps(),
                emu::SampleRate(), emu::AspectRatio());
 

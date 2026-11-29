@@ -31,6 +31,10 @@ const std::vector<Version>& All() {
        {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "1"}}},
       {"matrix_vic20", "matrix", "Matrix (VIC-20)", System::Vic20, {"matrix-vic20.zip"},
        {{"vice_vic20_model", "VIC20 PAL"}, {"vice_vic20_memory_expansions", "auto"}}},
+      // Native (emulation++): the same program (matrix.prg, $1201: an 8K expansion at $2000, SYS 8192) on our 6502 in
+      // vic20lite - booted by the real ROMs, put in RAM at READY and RUN typed.
+      {"matrix_vic20_native", "matrix", "Matrix (VIC-20, enhanced)", System::Vic20, {"matrix-vic20.zip"}, {}, false,
+       {}, true, 1},
       // Matrix C16 (Aaron Liddiment's 1986 conversion; our file has a 1988 crack header "CST"): its start copies the
       // program to $FD00 down, sized by the end-of-load pointer $9D/$9E - so a Plus/4 (64K) and a real LOAD (as a tape;
       // VICE's libretro build injects a .prg into RAM, leaving $9D/$9E unset, and it hangs after RUN).
@@ -105,6 +109,7 @@ bool FillBox(const Version& v, int pic_w, int pic_h, Box* box) {
       {"gridrunner_vic20_cart", {396, 220, 6, 13, 368, 178}},
       {"gridrunner_vic20_cart", {448, 284, 32, 43, 368, 178}},   // PAL with CartFixes (origin 10): measured
       {"gridrunner_vic20_native", {416, 232, 32, 19, 368, 178}},   // (vic20lite's picture: the screen at 32, 24)
+      {"matrix_vic20_native", {416, 232, 32, 24, 352, 184}},   // (the whole 22 x 23 screen, as VICE's borderless)
       {"gridrunner_a8", {336, 240, 8, 24, 320, 176}},           // (the 320 x 192 playfield's top 22 rows)
   };
   for (const auto& b : boxes)
@@ -118,6 +123,11 @@ uint16_t NativeFreeRoutine(const Version& v) {
   // the horizontal beam moves: through a sweep the game gets ~37 main-loop passes a frame instead of ~75, some frames
   // 1-7 (the ship and droids all but stop, then lurch). Same in VICE: it's the original's.
   if (std::string(v.id) == "gridrunner_vic20_native") return 0xA445;
+  // Matrix VIC-20: the same in AnimateCamelsAndLaserZaps - every step of the horizontal laser's head redraws the
+  // 19-cell vertical beam ($2683, b2683 in mwenge's disassembly; reached by JMP / branch inside it, so free until its
+  // RTS), and the final step clears the beam and scans the whole grid for pods: through a sweep ~25 passes a frame
+  // instead of ~68, some frames 9.
+  if (std::string(v.id) == "matrix_vic20_native") return 0x2683;
   return 0;
 }
 
@@ -128,6 +138,14 @@ bool NativePassClock(const Version& v, uint16_t* pc, int* cycles) {
   if (std::string(v.id) == "gridrunner_vic20_native") {
     *pc = 0xA208;
     *cycles = 228;
+    return true;
+  }
+  // Matrix VIC-20: MainGameLoop $2343 (7 JSRs, JMP back; everything steps by passes - the ship and zappers on
+  // frameControlCounter, 256 passes round). Measured over 5300 frames of busy play, the laser's redraw free: 254
+  // machine cycles a pass on average, NTSC and PAL alike (66.7 passes an NTSC frame, 87 PAL); median 235.
+  if (std::string(v.id) == "matrix_vic20_native") {
+    *pc = 0x2343;
+    *cycles = 254;
     return true;
   }
   return false;
@@ -168,7 +186,7 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr) {
     *y_addr = 0x82;
     return true;
   }
-  if (id == "matrix_c64" || id == "matrix_vic20") {   // previousShipX/YPosition
+  if (id == "matrix_c64" || id == "matrix_vic20" || id == "matrix_vic20_native") {   // previousShipX/YPosition
     *x_addr = 0x0A;
     *y_addr = 0x0B;
     return true;

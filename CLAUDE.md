@@ -293,3 +293,23 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   mode, drop on a non-grid target - 98% of steps landed where they glided) put them a step ahead of where a shot meets
   them: a shot hits the cell the game has, which the drawn droid has already left. Droids trail (glide from their
   last cell) - keep it. (The zappers lead: they fire, they don't get hit.)
+- Native Matrix VIC-20 (2026-11-29): matrix_vic20_native runs matrix.prg (from matrix-vic20.zip; $1201, SYS 8192) in
+  vic20lite, now with: the 8K expansion at $2000-$3FFF (fitted for a $1201 program; the VIC doesn't see it), BASIC
+  programs (boot the real ROMs; at BASIC's MAIN $C480 the .prg goes into RAM, $2D/$2F/$31 set to its end, "RUN\r"
+  into the keyboard buffer), and the raster ($9004 = line >> 1, $9003 bit 7 = line & 1, from machine time - Matrix
+  waits for line $7F and takes randomness from it). State grew (RAM 16K): earlier native VIC-20 states won't load.
+  Checked against xvic: bottom zapper 17.559 vs 17.574 frames a step (NTSC), 13.195 vs 13.199 (PAL); game sound RMS
+  equal; a save state reloads to an identical picture. MainGameLoop $2343 (7 JSRs); everything steps by passes
+  (ship + zappers on frameControlCounter $0E, 256 passes round - the joystick is read once a round, ~3.8 frames).
+  Laser slowdown as GR: b2683 ($2683, inside AnimateCamelsAndLaserZaps) redraws the vertical beam every head step and
+  the last one scans the grid: frames down to 9-16 passes (normal ~67) - free routine $2683. Pass clock {$2343, 254}
+  (mean over 5300 busy frames, laser free; median 235; NTSC 66.7 / PAL 87 passes a frame): even pace 66-67 every
+  frame (original 50-72). Raster randomness means even / original play different games (as runs on a real VIC-20).
+  retro8 --passlog=<pc>:<csv> (each pass's CPU cycles), tools/busy_input.py F0 F1 [seed] (random --press args).
+- mx20_view (smooth look, Matrix): Matrix draws HALF-cell steps itself with half-character pairs (ship sideways $0B/$0C,
+  zappers $3A-$3D, cameloids $5F/$60/$62/$63; the bullet alternates $09 high / $08 low in the cell above). Bullet and
+  zappers are tracked in half cells (glide units x 4 px): halves hidden, the whole character drawn at the glide.
+  Zappers lead (lanes h 6..43 / 2..41), the rest trail; ship in steps by default (no half slide). Variables: see
+  mx20_view.h. Checked with --picdump: zapper 1 VIC px every ~4 pictures (original 4 px jumps), bullet ~2.8 px a
+  picture (original 8 px jumps, uneven); run-ahead 3 + ship 1: click-backs 4 -> 5 (busy input), no multi-cell jumps.
+  Snitch and deflexors, deflected bullets are drawn as the game draws them.

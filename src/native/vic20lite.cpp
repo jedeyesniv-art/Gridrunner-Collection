@@ -33,7 +33,8 @@ struct Via {
 };
 
 struct State {
-  uint8_t ram[0x2000];   // $0000-$03FF and $1000-$1FFF (the rest of the first 8K is unconnected)
+  uint8_t ram[0x4000];   // $0000-$03FF and $1000-$1FFF (the rest of the first 8K is unconnected), $2000-$3FFF the
+                         // 8K expansion (block 1) when fitted
   uint8_t color[1024];   // $9400.. (4 bits)
   uint8_t vic[16];
   Via via1, via2;
@@ -52,9 +53,12 @@ struct State {
   int cpu_carry;
   double clock;
   bool cart;             // a cartridge at $A000
+  bool exp8k;            // 8K of expansion RAM at $2000-$3FFF (a program loading at $1201 needs it)
+  bool prg_pending;      // a BASIC program waits for BASIC's READY to be put in RAM and RUN
 };
 State g;
 uint8_t g_cart[0x2000];  // $A000-$BFFF
+std::vector<uint8_t> g_prg;   // the BASIC program (load address first)
 uint8_t g_basic[0x2000], g_kernal[0x2000], g_chargen[0x1000];
 std::string g_rom_dir;
 Timing g_time = kPal;
@@ -62,6 +66,9 @@ bool g_ntsc = false;
 bool (*g_keys)(unsigned) = nullptr;
 bool g_quiet = false;   // run-ahead frames: no sound
 uint16_t g_free_pc = 0;  // SetFreeRoutine
+uint16_t g_log_pc = 0;   // SetPassLog
+void (*g_log)(uint32_t, uint32_t) = nullptr;
+uint32_t g_log_cycles = 0;
 uint16_t g_pass_pc = 0;  // SetPassClock
 int g_pass_cycles = 0;
 constexpr int kPassOut = 16000;   // CPU cycles without a pass: out of the main loop (title, explosion, level change)
@@ -70,7 +77,7 @@ uint16_t g_sync_pc = 0;   // the observer's moment: the CPU at this address (0: 
 lr::Frame g_frame;
 std::vector<int16_t> g_audio, g_mono;
 
-bool IsRam(uint16_t a) { return a < 0x0400 || (a >= 0x1000 && a < 0x2000); }
+bool IsRam(uint16_t a) { return a < 0x0400 || (a >= 0x1000 && a < 0x2000) || (g.exp8k && a >= 0x2000 && a < 0x4000); }
 
 // --- keyboard: the VIC-20's 8 x 8 matrix, VIA 2 port B drives the columns, port A reads the rows -------------------
 // kMatrix[row (PA bit)][column (PB bit)]: RETROK codes (0: none). Shift = left shift.
@@ -194,11 +201,19 @@ bool ViaIrq(const Via& v) { return (v.ifr & v.ier & 0x7F) != 0; }
 
 // --- the bus ---------------------------------------------------------------------------------------------------------
 uint8_t Read(void*, uint16_t a) {
-  if (a < 0x2000) return IsRam(a) ? g.ram[a] : uint8_t(a >> 8);
-  if (a < 0x8000) return uint8_t(a >> 8);   // (unconnected: no expansion RAM)
+  if (a < 0x4000) return IsRam(a) ? g.ram[a] : uint8_t(a >> 8);
+  if (a < 0x8000) return uint8_t(a >> 8);   // (unconnected)
   if (a < 0x9000) return g_chargen[a & 0xFFF];
   if (a < 0x9400) {
-    if (a < 0x9100) return g.vic[a & 0x0F];   // (no raster: $9003 bit 7 / $9004 read as set at the frame's start)
+    if (a < 0x9100) {
+      const int r = a & 0x0F;
+      if (r == 3 || r == 4) {   // the raster line (machine time into the frame): $9004 bits 8-1, $9003 bit 7 bit 0
+        const int line_cycles = g_ntsc ? 65 : 71;
+        const int line = int(g.mt % uint64_t(g_time.frame_cycles)) / line_cycles;
+        return r == 4 ? uint8_t(line >> 1) : uint8_t((g.vic[3] & 0x7F) | (line & 1) << 7);
+      }
+      return g.vic[r];
+    }
     if (a & 0x10) return ViaRead(g.via1, a & 0x0F, Via1PinsA(), 0xFF);
     if (a & 0x20) return ViaRead(g.via2, a & 0x0F, Via2PinsA(), Via2PinsB());
     return 0xFF;
@@ -219,7 +234,7 @@ void SoundTo(uint64_t cycle) {
 }
 
 void Write(void*, uint16_t a, uint8_t v) {
-  if (a < 0x2000) {
+  if (a < 0x4000) {
     if (IsRam(a)) g.ram[a] = v;
     return;
   }
@@ -243,13 +258,26 @@ void Write(void*, uint16_t a, uint8_t v) {
 
 const m6502::Bus kBus{nullptr, Read, Write};
 
+// BASIC's main loop (MAIN: JMP ($0302), the line input after READY.): the moment a program is loaded and RUN typed.
+constexpr uint16_t kBasicMain = 0xC480;
+void InjectProgram() {
+  g.prg_pending = false;
+  const uint16_t at = uint16_t(g_prg[0] | g_prg[1] << 8), end = uint16_t(at + g_prg.size() - 2);
+  for (size_t i = 2; i < g_prg.size(); ++i) g.ram[at + i - 2] = g_prg[i];
+  // BASIC's pointers as LOAD leaves them: the variables (and arrays, strings' end) start after the program
+  for (int p : {0x2D, 0x2F, 0x31}) { g.ram[p] = uint8_t(end); g.ram[p + 1] = uint8_t(end >> 8); }
+  const char run[] = "RUN\r";
+  for (int i = 0; i < 4; ++i) g.ram[0x0277 + i] = uint8_t(run[i]);
+  g.ram[0xC6] = 4;
+}
+
 // --- the picture -----------------------------------------------------------------------------------------------------
 // What the VIC reads at its own address (14 bits): VIC $0000-$1FFF is the CPU's $8000-$9FFF, $2000-$3FFF its
 // $0000-$1FFF.
 uint8_t VicRead(uint16_t va) {
   va &= 0x3FFF;
   const uint16_t a = (va & 0x2000) ? uint16_t(va & 0x1FFF) : uint16_t(0x8000 | va);
-  if (a < 0x2000) return IsRam(a) ? g.ram[a] : 0xFF;
+  if (a < 0x2000) return IsRam(a) ? g.ram[a] : 0xFF;   // (the VIC sees no expansion RAM)
   if (a < 0x9000) return g_chargen[a & 0xFFF];
   if (a >= 0x9400 && a < 0x9800) return g.color[a & 0x3FF];
   return 0xFF;
@@ -351,11 +379,22 @@ bool Load(const std::string& prg, std::string* err) {
   std::vector<uint8_t> d;
   if (!ReadFile(prg, &d) || d.size() < 3) { *err = "can't read " + prg; return false; }
   const uint16_t at = uint16_t(d[0] | d[1] << 8);
-  if (at != 0xA000 || d.size() - 2 > sizeof g_cart) { *err = prg + ": not a cartridge at $A000"; return false; }
   std::memset(&g, 0, sizeof g);
   std::memset(g_cart, 0xFF, sizeof g_cart);
-  std::memcpy(g_cart, d.data() + 2, d.size() - 2);
-  g.cart = true;
+  g_prg.clear();
+  if (at == 0xA000 && d.size() - 2 <= sizeof g_cart) {
+    std::memcpy(g_cart, d.data() + 2, d.size() - 2);
+    g.cart = true;
+  } else if ((at == 0x1001 || at == 0x1201) && at + d.size() - 2 <= 0x4000) {
+    // a BASIC program: unexpanded ($1001) or with 8K ($1201 - the KERNAL then puts the screen at $1000, BASIC after);
+    // put in RAM once BASIC is READY, then RUN typed (as VICE's autostart)
+    g.exp8k = at == 0x1201 || at + d.size() - 2 > 0x2000;
+    g_prg = d;
+    g.prg_pending = true;
+  } else {
+    *err = prg + ": not a cartridge at $A000 or a program at $1001 / $1201";
+    return false;
+  }
   // Power on: RAM as VICE fills it ($00 / $FF in 64-byte runs is close enough: the game clears what it uses),
   // the VIAs' registers zero (ports inputs), then the KERNAL's reset (it finds the cartridge's "A0CBM").
   g.via1.t1 = g.via1.t2 = g.via2.t1 = g.via2.t2 = 0xFFFF;
@@ -385,7 +424,12 @@ void RunFrame() {
   while (ran < want && !g.cpu.jammed) {
     g.cpu.irq_line = ViaIrq(g.via2);
     const bool nmi = ViaIrq(g.via1);
+    if (g.prg_pending && g.cpu.pc == kBasicMain) InjectProgram();
     const int n = m6502::Step(g.cpu, kBus);
+    if (g_log_pc) {
+      g_log_cycles += uint32_t(n);
+      if (g.cpu.pc == g_log_pc) { g_log(g_log_cycles, uint32_t(base)); g_log_cycles = 0; }
+    }
     if (g.in_free) {   // the free routine: the CPU runs, the machine's time stands still
       g.free_total += uint64_t(n);
       free_run += n;
@@ -450,6 +494,11 @@ const lr::Frame& LastFrame() { return g_frame; }
 std::vector<int16_t>& Audio() { return g_audio; }
 double Clock() { return g.clock; }
 void SetFreeRoutine(uint16_t pc) { g_free_pc = pc; }
+void SetPassLog(uint16_t pc, void (*log)(uint32_t, uint32_t)) {
+  g_log_pc = log ? pc : 0;
+  g_log = log;
+  g_log_cycles = 0;
+}
 void SetPassClock(uint16_t pc, int cycles) {
   if (pc != g_pass_pc) g.pass_on = false;
   g_pass_pc = pc;
@@ -464,7 +513,7 @@ void SetObserver(void (*observer)(double), uint16_t sync_pc) {
 uint8_t Peek(uint16_t a) {
   if (a >= 0x9400 && a < 0x9800) return g.color[a & 0x3FF];
   if (a >= 0x9000 && a < 0x9100) return g.vic[a & 0x0F];
-  if (a < 0x2000) return IsRam(a) ? g.ram[a] : 0xFF;
+  if (a < 0x4000) return IsRam(a) ? g.ram[a] : 0xFF;
   if (a >= 0xA000 && a < 0xC000) return g_cart[a & 0x1FFF];
   return 0xFF;
 }

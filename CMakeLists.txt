@@ -42,7 +42,8 @@ add_library(zlib_inflate STATIC third_party/zlib/adler32.c third_party/zlib/crc3
 target_include_directories(zlib_inflate PUBLIC third_party/zlib)
 target_compile_options(zlib_inflate PRIVATE -w)
 add_executable(retro8 WIN32 src/retro8_main.cpp src/games8.cpp src/stick.cpp src/lr_host.cpp src/unzip.cpp src/native/c64lite.cpp
-  src/native/gr64_view.cpp src/native/vic20lite.cpp src/native/vicsound.cpp src/native/gr20_view.cpp)
+  src/native/gr64_view.cpp src/native/vic20lite.cpp src/native/vicsound.cpp src/native/gr20_view.cpp
+  src/native/mx20_view.cpp)
 # vic20lite runs the VIC-20's own ROMs: VICE's copies (fetched with vice-libretro), next to the program in roms/vic20.
 file(COPY third_party/vice-libretro/vice/data/VIC20/kernal.901486-06.bin
           third_party/vice-libretro/vice/data/VIC20/kernal.901486-07.bin

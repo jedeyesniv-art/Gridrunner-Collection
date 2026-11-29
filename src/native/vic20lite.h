@@ -32,7 +32,8 @@ constexpr double kPixelAspect = 1.593 * 184.0 / 352.0;
 inline double AspectRatio() { return kPicW * kPixelAspect / kPicH; }
 
 // The ROMs' folder (kernal.901486-06.bin / -07.bin, basic-901486-01.bin, chargen-901460-03.bin), then a cartridge
-// image (.prg loading at $A000: 4K / 8K) or a program for RAM (.prg at $1001, RUN typed for it is not done - TODO).
+// image (.prg loading at $A000: 4K / 8K) or a BASIC program (.prg at $1001, or $1201 with the 8K expansion at
+// $2000-$3FFF fitted): put in RAM when BASIC is READY, then RUN typed into the keyboard buffer.
 void SetRomDir(const std::string& dir);
 bool Load(const std::string& prg, std::string* err);
 void SetJoystick(uint16_t retropad_bits);           // the one port: up / down / left / right / fire (B)
@@ -61,8 +62,11 @@ void SetFreeRoutine(uint16_t pc);
 // cycles: the title, an explosion) it's the CPU's cycles again.
 void SetPassClock(uint16_t pc, int cycles);
 
+// Testing: every pass of the loop at `pc` (0: off) reported with its CPU cycles (free routines included) and the frame.
+void SetPassLog(uint16_t pc, void (*log)(uint32_t cpu_cycles, uint32_t frame));
+
 uint8_t Peek(uint16_t addr);
-const uint8_t* Ram();   // $0000-$1FFF (the unconnected $0400-$0FFF included, unused)
+const uint8_t* Ram();   // $0000-$3FFF (the unconnected $0400-$0FFF included, unused; $2000- the 8K expansion)
 
 // Drawing for enhanced renderers (out: kPicW x kPicH; x, y in VIC pixels from the screen's top left - drawn 2 wide):
 // the text screen with some cells swapped (true: draw *ch / *col instead) ...

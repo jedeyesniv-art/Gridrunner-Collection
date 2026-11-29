@@ -242,3 +242,14 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   the next one, arriving as the game moves them (wraps placed at once, no lead past the lane's end). Used for both
   zappers in gr20_view (left rows 2..19, bottom columns 1..21) and gr64_view (rows 3..21, columns 1..38). After: the
   zapper is drawn exactly in the laser's column when it fires (run-ahead 0 and 3).
+- GR VIC-20 cart crop (2026-11-29, owner: "cropped incorrectly and shifted too far to the left"). The HES cart, on
+  fire at the title, runs LDA #$03 / STA $9000 ($AE01, then JMP $A100): the VIC's horizontal origin from the
+  KERNAL's 5 (NTSC) / 12 (PAL) to 3 - the play screen one column left (NTSC) of VICE's fixed borderless window: the
+  left zapper's lane was cut, border on the right. Now games8::FillBorder: VICE keeps a border for it (NTSC "small"
+  396 x 220, PAL "disabled" 448 x 284) and FillBox (now per picture size) boxes the play screen (found by matching the
+  banner + grid rows against the native picture): NTSC screen at 6,18 (title at 22,18 - a column right, as on a TV);
+  PAL: the $9000 value is patched to $0A (12 - 2, the NTSC shift; owner): games8::CartFixes {$AE02: NTSC $03, PAL
+  $0A}, written into VICE's attached cart ROM by our vice-libretro patch 0002 (llama_vic20_cart_poke, exported via
+  link.T llama_*) before every frame (idempotent; VICE may re-attach the cart after a restart / model change; 0 =
+  no cart yet). PAL play screen now at 32,48 (title 48,48). vic20lite ignores $9000 (title and play in one place,
+  like the NTSC play view).

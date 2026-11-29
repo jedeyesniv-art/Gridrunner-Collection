@@ -108,6 +108,7 @@ void CtrlSave();
 void CtrlRestore();
 uint16_t CtrlAheadButtons();
 uint16_t g_buttons = 0;      // all the buttons of this frame (emu::SetButtons)
+void ApplyCartFixes();       // (games8::CartFixes, below with the core options)
 
 // The machine behind the window: a libretro core (lr_host) or, for a native version (games8 Version::native), our own
 // 6502 running the game's code in a minimal C64 (src/native/c64lite). Everything else - menu, CRT, save states, pad -
@@ -178,6 +179,7 @@ bool g_have_prev_ahead = false;   // g_ahead_view holds the last prediction's tr
 std::vector<uint8_t> g_real, g_real_view, g_ahead, g_ahead_view;
 int AheadFrames() { return g_native ? int(std::clamp(settings::Num("run_ahead", 3), 0.0, 5.0)) : 0; }
 void RunFrame() {
+  ApplyCartFixes();
   if (g_native) {
     g_m->run_frame();
     g_ahead_due = true;
@@ -583,7 +585,9 @@ bool LoadStateFile(const fs::path& path) {
   }
   std::ifstream f(path, std::ios::binary);
   std::vector<uint8_t> st((std::istreambuf_iterator<char>(f)), {});
-  return emu::LoadState(st);
+  if (!emu::LoadState(st)) return false;
+  ApplyCartFixes();   // (a state from the other video standard may carry the other bytes)
+  return true;
 }
 
 // --- core options --------------------------------------------------------------------------------------------------
@@ -599,7 +603,7 @@ SDL_Rect FillBox(const lr::Frame& f) {
   SDL_Rect r{0, 0, int(f.width), int(f.height)};
   if (FillSetting() == "off") return r;
   games8::Box b;
-  if (games8::FillBox(*g_ver, &b) && int(f.width) == b.pic_w && int(f.height) == b.pic_h) return {b.x, b.y, b.w, b.h};
+  if (games8::FillBox(*g_ver, int(f.width), int(f.height), &b)) return {b.x, b.y, b.w, b.h};
   // (no box, or the picture isn't the borderless one yet - the core takes the border option a frame later)
   if (emu::g_native && int(f.width) == emu::g_m->pic_w && int(f.height) == emu::g_m->pic_h) return emu::g_m->screen;
   if (g_ver->system == games8::System::Atari8 && f.width == 336 && f.height == 240) return {8, 24, 320, 192};
@@ -611,6 +615,30 @@ bool UseNtsc() {
   // (MSX: the machine picks its video frequency - blueMSX's machine configs)
   return g_ver->system != games8::System::Spectrum && g_ver->system != games8::System::Msx && !g_ver->pal_only &&
          settings::Str("video", "ntsc") != "pal";
+}
+
+// games8::CartFixes: the running cartridge's bytes for the video standard (after a load, a restart, a loaded state).
+// Every frame (cheap, and VICE may re-attach the cartridge from its file a moment after a restart or a model change).
+void ApplyCartFixes() {
+  if (emu::g_native) return;
+  static const auto fixes = games8::CartFixes(*g_ver);
+  static bool given_up = false;
+  if (fixes.empty() || given_up) return;
+  using PokeFn = unsigned char (*)(unsigned short, unsigned char);
+  static PokeFn poke = reinterpret_cast<PokeFn>(lr::CoreProc("llama_vic20_cart_poke"));
+  if (!poke) {
+    given_up = true; std::fprintf(stderr, "cart fixes: the core has no llama_vic20_cart_poke (rebuild the cores)\n"); return; }
+  const bool ntsc = UseNtsc();
+  for (const auto& f : fixes) {
+    const uint8_t old = poke(f.addr, ntsc ? f.ntsc : f.pal);
+    if (old == 0) return;   // no cartridge attached (yet - VICE re-attaching it): nothing was written
+    if (old != f.ntsc && old != f.pal) {   // not the cartridge we know: put it back
+      poke(f.addr, old);
+      given_up = true;
+      std::fprintf(stderr, "cart fixes: $%04X is $%02X, not this cartridge - left alone\n", f.addr, old);
+      return;
+    }
+  }
 }
 
 void SetCoreOptions() {
@@ -646,7 +674,8 @@ void SetCoreOptions() {
       lr::SetOption(k, "---");
     lr::SetOption("vice_retropad_options", "disabled");
     const std::string border = BorderSetting();
-    lr::SetOption("vice_crop", border == "full" ? "disabled" : border == "none" ? "maximum" : "small");
+    lr::SetOption("vice_crop", border == "full" ? "disabled" : border == "none" ? games8::FillBorder(*g_ver, UseNtsc())
+                                                                               : "small");
   }
   // the machine's video standard (setting video): the versions name a PAL model, NTSC swaps it
   const bool ntsc = UseNtsc();
@@ -902,6 +931,7 @@ int main(int argc, char** argv) {
     if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_ver->name, err.c_str(), nullptr);
     return 1;
   }
+  ApplyCartFixes();
   std::fprintf(stderr, "%s: %s - %.3f fps, %.0f Hz audio, aspect %.3f\n", g_ver->id, image.c_str(), emu::Fps(),
                emu::SampleRate(), emu::AspectRatio());
 
@@ -1046,6 +1076,7 @@ int main(int argc, char** argv) {
             SetCoreOptions();   // (the video standard: the core's model / our c64lite timing)
             if (emu::g_native) emu::g_m->set_ntsc(UseNtsc());
             emu::Reset();
+            ApplyCartFixes();
             menu::Toast("Restarting the game", now);
             break;
           case menu::kSaveState:

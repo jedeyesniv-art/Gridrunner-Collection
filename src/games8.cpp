@@ -88,7 +88,7 @@ std::vector<std::string> ImageExts(System s) {
   return {".prg", ".t64", ".d64", ".tap", ""};
 }
 
-bool FillBox(const Version& v, Box* box) {
+bool FillBox(const Version& v, int pic_w, int pic_h, Box* box) {
   // Measured (tools/content_box.py) over a boot-to-attract run and a played one, 600..6000 frames each, PAL and NTSC
   // borderless pictures alike; the rest of the versions draw in all of theirs.
   static const struct { const char* id; Box box; } boxes[] = {
@@ -96,14 +96,33 @@ bool FillBox(const Version& v, Box* box) {
       {"matrix_c64", {320, 200, 0, 0, 320, 184}},
       {"gridrunner_c64_native", {384, 272, 32, 36, 320, 184}},  // (c64lite's picture: the screen at 32, 36)
       // 22 characters of 16: the zapper's lane on the left, the grid to the right edge - 16 black on the right to
-      // balance it, and 5 above and below (owner); past the picture is black
-      {"gridrunner_vic20_cart", {352, 184, 0, -5, 368, 178}},
+      // balance it, and 5 above and below (owner); past the picture is black. The HES cartridge moves the screen
+      // when play starts (LDA #$03 / STA $9000 at $AE01: the VIC's horizontal origin, NTSC 5 / PAL 12 by the KERNAL),
+      // off VICE's borderless window - so VICE keeps a border (FillBorder) and the box is where the play screen is
+      // (measured by matching the banner and grid against the native picture): NTSC small border 396 x 220, the
+      // screen at 6, 18 (the title one column right, as on a TV); PAL (full border 448 x 284) would put it at -8, 48 -
+      // half the zapper's lane is past the picture (a PAL VIC-20 with this NTSC cartridge: past the TV's edge).
+      {"gridrunner_vic20_cart", {396, 220, 6, 13, 368, 178}},
+      {"gridrunner_vic20_cart", {448, 284, 32, 43, 368, 178}},   // PAL with CartFixes (origin 10): measured
       {"gridrunner_vic20_native", {416, 232, 32, 19, 368, 178}},   // (vic20lite's picture: the screen at 32, 24)
       {"gridrunner_a8", {336, 240, 8, 24, 320, 176}},           // (the 320 x 192 playfield's top 22 rows)
   };
   for (const auto& b : boxes)
-    if (std::string(v.id) == b.id) { *box = b.box; return true; }
+    if (std::string(v.id) == b.id && b.box.pic_w == pic_w && b.box.pic_h == pic_h) { *box = b.box; return true; }
   return false;
+}
+
+std::vector<CartFix> CartFixes(const Version& v) {
+  // Gridrunner's HES cartridge (a US, NTSC release) moves the screen one column left when play starts: LDA #$03 /
+  // STA $9000 at $AE01 - the NTSC KERNAL's origin 5 less 2. On PAL (origin 12) that 3 throws it far left (half the
+  // zapper's lane and the banner's G past even VICE's full picture): PAL gets 12 - 2 = 10 (owner 2026-11-29).
+  if (std::string(v.id) == "gridrunner_vic20_cart") return {{0xAE02, 0x03, 0x0A}};
+  return {};
+}
+
+const char* FillBorder(const Version& v, bool ntsc) {
+  if (std::string(v.id) == "gridrunner_vic20_cart") return ntsc ? "small" : "disabled";
+  return "maximum";
 }
 
 int StickPulse(const Version& v) {

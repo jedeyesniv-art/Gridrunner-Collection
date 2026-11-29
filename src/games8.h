@@ -41,8 +41,17 @@ const char* SystemName(System s);     // "Commodore 64"
 // Zoom (fill the screen): the part of the version's borderless picture (pic_w x pic_h) its game ever draws in - the
 // rows below the bottom zapper and the like are never used, so zoom leaves them out. The box may reach past the
 // picture (a margin, shown black). False: the whole picture.
+// A version may have several (one per picture size: the video standard, the border VICE gives - FillBorder).
 struct Box { int pic_w, pic_h, x, y, w, h; };
-bool FillBox(const Version& v, Box* box);
+bool FillBox(const Version& v, int pic_w, int pic_h, Box* box);
+// The border the core should keep when filling (VICE's crop: "maximum" = none, the default; "small" / "disabled"):
+// more than none where the game moves its screen off the default place, so the box can follow it.
+const char* FillBorder(const Version& v, bool ntsc);
+
+// Bytes of a cartridge changed for a video standard (applied in the running core: VICE's attached cart ROM, through
+// our vice-libretro patch's llama_vic20_cart_poke): `pal` on PAL, `ntsc` (the original) on NTSC.
+struct CartFix { uint16_t addr; uint8_t ntsc, pal; };
+std::vector<CartFix> CartFixes(const Version& v);
 
 // The stick's pulse length for this version (frames): about one of the game's own movement steps, so a pulse is a
 // step and a nudge moves once (stick.h).

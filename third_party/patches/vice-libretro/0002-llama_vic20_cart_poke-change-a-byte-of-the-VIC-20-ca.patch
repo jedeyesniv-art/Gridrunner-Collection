@@ -1,0 +1,53 @@
+From d40c17f5bafd2ed9b2c91e60745449924a0bb1a1 Mon Sep 17 00:00:00 2001
+From: Gridrunner Collection <build@localhost>
+Date: Sun, 29 Nov 2026 11:38:22 +0000
+Subject: [PATCH] llama_vic20_cart_poke: change a byte of the VIC-20 cartridge
+ ROM (the frontend's video-standard fix-ups)
+
+---
+ libretro/link.T                     |  2 +-
+ vice/src/vic20/cart/vic20-generic.c | 17 +++++++++++++++++
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/libretro/link.T b/libretro/link.T
+index b0c262d..b072da2 100644
+--- a/libretro/link.T
++++ b/libretro/link.T
+@@ -1,5 +1,5 @@
+ {
+-   global: retro_*;
++   global: retro_*; llama_*;
+    local: *;
+ };
+ 
+diff --git a/vice/src/vic20/cart/vic20-generic.c b/vice/src/vic20/cart/vic20-generic.c
+index 568f41c..583c1d0 100644
+--- a/vice/src/vic20/cart/vic20-generic.c
++++ b/vice/src/vic20/cart/vic20-generic.c
+@@ -192,6 +192,23 @@ void generic_blk3_store(uint16_t addr, uint8_t value)
+     }
+ }
+ 
++/* Gridrunner Collection: change one byte of the attached cartridge's ROM ($A000-$BFFF, block 5) - the frontend's
++   fix-ups of a cartridge for the video standard (Gridrunner's HES cart sets the NTSC screen origin; on PAL it needs
++   the PAL value). Returns the byte it replaced (0 when no cartridge / out of range). */
++#ifdef _WIN32
++__declspec(dllexport)
++#endif
++uint8_t llama_vic20_cart_poke(uint16_t addr, uint8_t value)
++{
++    uint8_t old;
++    if (!cart_rom || addr < 0xa000 || addr > 0xbfff) {
++        return 0;
++    }
++    old = cart_rom[addr & 0x1fff];
++    cart_rom[addr & 0x1fff] = value;
++    return old;
++}
++
+ uint8_t generic_blk5_read(uint16_t addr)
+ {
+     if (generic_ram_blocks & VIC_CART_BLK5) {
+-- 
+2.55.0.windows.5
+

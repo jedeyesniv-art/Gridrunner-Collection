@@ -121,6 +121,18 @@ uint16_t NativeFreeRoutine(const Version& v) {
   return 0;
 }
 
+bool NativePassClock(const Version& v, uint16_t* pc, int* cycles) {
+  // Gridrunner VIC-20 (the HES cart): the main loop at $A208 (9 JSRs, JMP $AF57 -> JSR $AF2C, JMP $A208). Measured
+  // over 5000 frames of busy play, the laser's redraw free: 216 cycles a pass typically, 228 on average (74 passes an
+  // NTSC frame, 97 a PAL one) - 1 in 100 over 900, some 3,600 - 14,000.
+  if (std::string(v.id) == "gridrunner_vic20_native") {
+    *pc = 0xA208;
+    *cycles = 228;
+    return true;
+  }
+  return false;
+}
+
 std::vector<CartFix> CartFixes(const Version& v) {
   // Gridrunner's HES cartridge (a US, NTSC release) moves the screen one column left when play starts: LDA #$03 /
   // STA $9000 at $AE01 - the NTSC KERNAL's origin 5 less 2. On PAL (origin 12) that 3 throws it far left (half the

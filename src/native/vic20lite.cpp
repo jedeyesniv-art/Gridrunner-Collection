@@ -2,6 +2,8 @@
 #include "vic20lite.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -38,9 +40,14 @@ struct State {
   m6502::Cpu cpu;
   vicsound::State snd;
   uint64_t snd_cycle;    // the machine time (Time()) the sound has run to
-  uint64_t free_total;   // CPU cycles spent in the free routine (not machine time)
+  uint64_t mt;           // machine time (cycles): what the VIAs, the sound and the frame budget run on - the CPU's
+                         // cycles, less a free routine's, or a pass clock's even share a pass
+  uint64_t free_total;   // CPU cycles spent in the free routine
   bool in_free;          // in it now: until the stack rises above free_sp (its caller's RTS)
   uint8_t free_sp;
+  bool pass_on;          // the pass clock is counting (the game is in its main loop)
+  uint64_t pass_mt;      // machine time at the last pass's start
+  int pass_real;         // CPU cycles since then
   uint8_t joy;           // active-high up down left right fire (bits 0-4)
   int cpu_carry;
   double clock;
@@ -55,6 +62,9 @@ bool g_ntsc = false;
 bool (*g_keys)(unsigned) = nullptr;
 bool g_quiet = false;   // run-ahead frames: no sound
 uint16_t g_free_pc = 0;  // SetFreeRoutine
+uint16_t g_pass_pc = 0;  // SetPassClock
+int g_pass_cycles = 0;
+constexpr int kPassOut = 16000;   // CPU cycles without a pass: out of the main loop (title, explosion, level change)
 void (*g_observer)(double) = nullptr;
 uint16_t g_sync_pc = 0;   // the observer's moment: the CPU at this address (0: every slice)
 lr::Frame g_frame;
@@ -201,7 +211,7 @@ uint8_t Read(void*, uint16_t a) {
 }
 
 // The machine's time: CPU cycles less those spent in the free routine (the VIAs and the sound run on it).
-uint64_t Now() { return g.cpu.cycles - g.free_total; }
+uint64_t Now() { return g.mt; }
 
 void SoundTo(uint64_t cycle) {
   if (cycle > g.snd_cycle) vicsound::Run(g.snd, int(cycle - g.snd_cycle), g_mono);
@@ -382,11 +392,37 @@ void RunFrame() {
       if (g.cpu.s > g.free_sp || free_run > 4 * g_time.frame_cycles) g.in_free = false;   // returned (or stuck)
       continue;
     }
-    ViaTick(g.via1, n);
-    ViaTick(g.via2, n);
+    // the machine time this instruction takes: its cycles, or under the pass clock as much of the pass's even share
+    // as is left (a long pass waits at the share's end; a short one is topped up when the next pass starts)
+    int d = n;
+    if (g_pass_pc && g.pass_on) {
+      g.pass_real += n;
+      if (g.pass_real > kPassOut) {
+        g.pass_on = false;   // out of the main loop: real time until it's back
+      } else {
+        const uint64_t to = g.pass_mt + uint64_t(std::min(g.pass_real, g_pass_cycles));
+        d = int(to > g.mt ? to - g.mt : 0);
+      }
+    }
+    auto advance = [&](int cycles) {
+      if (cycles <= 0) return;
+      ViaTick(g.via1, cycles);
+      ViaTick(g.via2, cycles);
+      g.mt += uint64_t(cycles);
+      ran += cycles;
+      slice += cycles;
+    };
+    advance(d);
     if (!nmi && ViaIrq(g.via1)) g.cpu.nmi_pending = true;   // (VIA 1 drives the NMI: an edge)
-    ran += n;
-    slice += n;
+    if (g_pass_pc && g.cpu.pc == g_pass_pc) {   // a pass starts: the last one took exactly its share
+      if (g.pass_on) {
+        const uint64_t to = g.pass_mt + uint64_t(g_pass_cycles);
+        if (to > g.mt) advance(int(to - g.mt));
+      }
+      g.pass_on = true;
+      g.pass_mt = g.mt;
+      g.pass_real = 0;
+    }
     if (g_free_pc && g.cpu.pc == g_free_pc) {
       g.in_free = true;
       g.free_sp = g.cpu.s;
@@ -414,6 +450,11 @@ const lr::Frame& LastFrame() { return g_frame; }
 std::vector<int16_t>& Audio() { return g_audio; }
 double Clock() { return g.clock; }
 void SetFreeRoutine(uint16_t pc) { g_free_pc = pc; }
+void SetPassClock(uint16_t pc, int cycles) {
+  if (pc != g_pass_pc) g.pass_on = false;
+  g_pass_pc = pc;
+  g_pass_cycles = cycles;
+}
 
 void SetObserver(void (*observer)(double), uint16_t sync_pc) {
   g_observer = observer;

@@ -276,3 +276,15 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   every ship character ($07) on the deeper screen hidden (the game draws the ship into its next cell mid-pass, before
   the main-loop read: the raw character showed the deeper prediction - found as a click-back at ship_ahead 0).
   Busy input (seed 7), steps: click-backs 5 (ship 3) -> 2 (ship 1) -> 0 (ship 0 = run-ahead off); one ship always.
+- Pass clock (2026-11-29, owner: "tiny timing glitches in movement and the enemy positions"; rewrite vs polish ->
+  polish first). GR VIC-20 has no clock: everything steps by main-loop passes, and a pass costs what its work costs:
+  measured over 5000 busy frames (laser free) 216 cycles median, 228 mean, 1% > 900, some 3,600 - 14,000; 74 passes
+  an NTSC frame, 97 PAL. vic20lite::SetPassClock(pc, cycles): machine time g.mt (VIAs, sound, frame budget) follows
+  the CPU inside a pass until the share is used, waits there, and a new pass (CPU at pc) tops it up to exactly the
+  share; no pass for kPassOut = 16000 CPU cycles = out of the loop (title, explosion, level change): real cycles until
+  it's back. games8::NativePassClock {$A208, 228}; setting pace = even (default) / original (menu PICTURE "Pace");
+  even always keeps the laser redraw free. Results (even vs original): passes / frame in play 74 or 75 (was 69-81 and
+  dips), first droid's step interval spread 3.4% -> 0.2% (sub-frame step times from the renderer), bottom zapper 2.1%
+  -> 1.7% (its own logic: a counter shared with the ship), audio length equal; laser / zappers / droid count / lives
+  sequences identical. Droid entry cells differ: the game draws them from the jiffy clock $A2, which ticks on machine
+  time - as a real VIC-20 differs run to run.

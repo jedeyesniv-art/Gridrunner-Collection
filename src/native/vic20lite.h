@@ -53,6 +53,14 @@ void SetObserver(void (*observer)(double clock), uint16_t sync_pc = 0);   // (sy
 // lurching, through each sweep): their logic counts main-loop passes, so it's the same game, at an even speed.
 void SetFreeRoutine(uint16_t pc);
 
+// The pass clock (pc 0: off): a game that runs flat out goes at the pace of its main loop, and each pass takes as
+// long as its work does - uneven (Gridrunner: 216 cycles typically, 900+ for 1 in 100, some 3,600 - 14,000), so its
+// steps land early and late. With the clock every pass of the loop at `pc` takes exactly `cycles` of machine time
+// (the frame budget, the VIA timers, the sound): the same game at its average speed, every step evenly spaced. Inside a
+// pass, machine time follows the CPU until the share is used, then waits; out of the loop (no pass for kPassOut CPU
+// cycles: the title, an explosion) it's the CPU's cycles again.
+void SetPassClock(uint16_t pc, int cycles);
+
 uint8_t Peek(uint16_t addr);
 const uint8_t* Ram();   // $0000-$1FFF (the unconnected $0400-$0FFF included, unused)
 

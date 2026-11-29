@@ -95,6 +95,9 @@ ship_ahead = 1
 # Gridrunner VIC-20 enhanced: the original slows to half speed, lurching, while its laser sweeps (the beam's redraw
 # eats the CPU); removed = that redraw takes no time - the same game at an even speed. original = as the VIC-20 did.
 laser_slowdown = removed
+# Gridrunner VIC-20 enhanced: even = every main-loop pass takes the same time (the game's average), so every step is
+# evenly spaced; original = each pass as long as the CPU took (uneven: steps land early and late).
+pace = even
 # The native versions' smooth look: the ship in steps (cell to cell, as the original) or smooth (gliding); the other
 # things glide either way.
 ship_motion = steps
@@ -194,9 +197,15 @@ int g_ship_n = 0, g_ahead_n = 0;
 int AheadFrames() { return g_native ? int(std::clamp(settings::Num("run_ahead", 3), 0.0, 5.0)) : 0; }
 void RunFrame() {
   ApplyCartFixes();
-  if (g_native && g_m == &kVic20)   // (the setting may change in the menu)
-    vic20lite::SetFreeRoutine(settings::Str("laser_slowdown", "removed") == "original" ? 0
-                                                                                      : games8::NativeFreeRoutine(*g_ver));
+  if (g_native && g_m == &kVic20) {   // (the settings may change in the menu)
+    uint16_t pc = 0;
+    int cycles = 0;
+    const bool even = settings::Str("pace", "even") != "original" && games8::NativePassClock(*g_ver, &pc, &cycles);
+    vic20lite::SetPassClock(even ? pc : 0, cycles);
+    // (the even pace always keeps the laser's redraw free: a pass that long would leave the clock)
+    vic20lite::SetFreeRoutine(!even && settings::Str("laser_slowdown", "removed") == "original"
+                                  ? 0 : games8::NativeFreeRoutine(*g_ver));
+  }
   if (g_native) {
     g_m->run_frame();
     g_ahead_due = true;
@@ -746,8 +755,15 @@ void InstallMenu(bool from_launcher) {
   p.Choice("Scaling", "picture_filter", {"sharp", "smooth"}, {"Sharp pixels", "Smooth (bilinear)"});
   if (g_ver->native) p.Number("Run-ahead (frames)", "run_ahead", 0.0, 5.0, 1.0, "%.0f", 3.0);
   if (g_ver->native) p.Number("Run-ahead for the ship", "ship_ahead", 0.0, 5.0, 1.0, "%.0f", 1.0);
+  {
+    uint16_t pc = 0;
+    int cycles = 0;
+    if (games8::NativePassClock(*g_ver, &pc, &cycles))
+      p.Choice("Pace", "pace", {"even", "original"}, {"Even (every step evenly spaced)", "Original (the CPU's)"});
+  }
   if (games8::NativeFreeRoutine(*g_ver))
-    p.Choice("Laser slowdown", "laser_slowdown", {"removed", "original"}, {"Removed (even speed)", "Original"});
+    p.Choice("Laser slowdown (original pace)", "laser_slowdown", {"removed", "original"},
+             {"Removed (even speed)", "Original"});
   if (g_ver->native) p.Choice("Ship motion (smooth look)", "ship_motion", {"steps", "smooth"}, {"Steps", "Smooth"});
   if (g_ver->native) p.Choice("Look", "look", {"smooth", "original"}, {"Smooth motion", "Original"});
   if (g_ver->system == games8::System::Spectrum)

@@ -46,6 +46,13 @@ constexpr int kSliceCycles = 256;
 double Clock();
 void SetObserver(void (*observer)(double clock), uint16_t sync_pc = 0);   // (sync_pc: as c64lite)
 
+// A routine whose CPU time doesn't count (0: none): from the CPU reaching `pc` until it returns past the stack level it
+// had there, the CPU runs but the machine's time (the frame's budget, the VIA timers, the sound) stands still - as if
+// that routine took no time. For games that run flat out and slow down while one costly routine runs (Gridrunner's
+// laser: DrawLasers redraws the whole vertical beam for every cell the horizontal one moves - the game at half speed,
+// lurching, through each sweep): their logic counts main-loop passes, so it's the same game, at an even speed.
+void SetFreeRoutine(uint16_t pc);
+
 uint8_t Peek(uint16_t addr);
 const uint8_t* Ram();   // $0000-$1FFF (the unconnected $0400-$0FFF included, unused)
 

@@ -89,6 +89,15 @@ look = smooth
 # The native versions' run-ahead (0..5 frames): the picture shows the game that many frames on, as it will be if the
 # controls stay as they are - presses show sooner (the game and its sound are untouched).
 run_ahead = 3
+# ... and for the ship itself (0..run_ahead): the player's own moves guessed less far ahead - fewer steps shown and
+# then taken back when the stick changes.
+ship_ahead = 1
+# Gridrunner VIC-20 enhanced: the original slows to half speed, lurching, while its laser sweeps (the beam's redraw
+# eats the CPU); removed = that redraw takes no time - the same game at an even speed. original = as the VIC-20 did.
+laser_slowdown = removed
+# The native versions' smooth look: the ship in steps (cell to cell, as the original) or smooth (gliding); the other
+# things glide either way.
+ship_motion = steps
 # Left stick: the dead zone (no movement inside it, 0..1).
 stick_inner = 0.24
 # Left stick response: speed = (push past the dead zone) ^ curve (1..5) - 1 linear, higher gentler near the centre (a light push
@@ -142,6 +151,7 @@ struct Native {
   void (*view_snapshot)(std::vector<uint8_t>&);
   void (*view_restore)(const std::vector<uint8_t>&);
   void (*view_reconcile)(const std::vector<uint8_t>& old_tracks);
+  void (*view_ship_from)(const std::vector<uint8_t>* tracks, double frames_back);
 };
 const Native kC64{
     c64lite::SetNtsc, [](const std::string& i, std::string* e) { return c64lite::Load(i, 0, e); },
@@ -150,14 +160,14 @@ const Native kC64{
     c64lite::Audio, c64lite::LastFrame, c64lite::SaveState, c64lite::LoadState, c64lite::Peek, c64lite::Clock,
     c64lite::kPicW, c64lite::kPicH, {c64lite::kScreenX, c64lite::kScreenY, 320, 200},
     gr64view::Install, gr64view::Reset, gr64view::Render, c64lite::Snapshot, c64lite::Restore, c64lite::SetQuiet,
-    gr64view::Snapshot, gr64view::Restore, gr64view::Reconcile};
+    gr64view::Snapshot, gr64view::Restore, gr64view::Reconcile, gr64view::SetShipFrom};
 const Native kVic20{
     vic20lite::SetNtsc, vic20lite::Load, [] { return vic20lite::Time().Fps(); }, vic20lite::AspectRatio(),
     vic20lite::SetJoystick, vic20lite::SetKeyboard, vic20lite::RunFrame, vic20lite::Audio, vic20lite::LastFrame,
     vic20lite::SaveState, vic20lite::LoadState, vic20lite::Peek, vic20lite::Clock, vic20lite::kPicW,
     vic20lite::kPicH, {vic20lite::kScreenX, vic20lite::kScreenY, vic20lite::kScreenW, vic20lite::kScreenH},
     gr20view::Install, gr20view::Reset, gr20view::Render, vic20lite::Snapshot, vic20lite::Restore, vic20lite::SetQuiet,
-    gr20view::Snapshot, gr20view::Restore, gr20view::Reconcile};
+    gr20view::Snapshot, gr20view::Restore, gr20view::Reconcile, gr20view::SetShipFrom};
 const Native* g_m = nullptr;   // the native machine, else null (a libretro core)
 bool g_native = false;
 std::string g_native_image;   // (Reset loads it again)
@@ -177,9 +187,16 @@ bool g_ahead_due = false;                         // real frames ran since the c
 bool g_have_ahead = false;
 bool g_have_prev_ahead = false;   // g_ahead_view holds the last prediction's tracks
 std::vector<uint8_t> g_real, g_real_view, g_ahead, g_ahead_view;
+// The ship's own run-ahead (setting ship_ahead, 0..run_ahead; owner: 1): its tracks after that many ahead frames -
+// the player's own moves guessed less far, so fewer steps shown and taken back (the rest still run_ahead).
+std::vector<uint8_t> g_ship_view;
+int g_ship_n = 0, g_ahead_n = 0;
 int AheadFrames() { return g_native ? int(std::clamp(settings::Num("run_ahead", 3), 0.0, 5.0)) : 0; }
 void RunFrame() {
   ApplyCartFixes();
+  if (g_native && g_m == &kVic20)   // (the setting may change in the menu)
+    vic20lite::SetFreeRoutine(settings::Str("laser_slowdown", "removed") == "original" ? 0
+                                                                                      : games8::NativeFreeRoutine(*g_ver));
   if (g_native) {
     g_m->run_frame();
     g_ahead_due = true;
@@ -195,10 +212,14 @@ void MakeAhead() {
   g_m->snapshot(g_real);
   g_m->view_snapshot(g_real_view);
   g_m->set_quiet(true);
+  g_ahead_n = n;
+  g_ship_n = std::clamp(int(settings::Num("ship_ahead", 1)), 0, n);
+  if (g_ship_n == 0) g_ship_view = g_real_view;
   CtrlSave();
   for (int k = 0; k < n; ++k) {
     g_m->set_joystick(CtrlAheadButtons());
     g_m->run_frame();
+    if (k + 1 == g_ship_n) g_m->view_snapshot(g_ship_view);
   }
   CtrlRestore();
   g_m->set_quiet(false);
@@ -235,6 +256,11 @@ void Reset() {
 // enhanced renderer's (gr64_view / gr20_view); else the frame as it ended.
 bool Smooth() { return g_native && settings::Str("look", "smooth") != "original"; }
 const lr::Frame& Picture(double alpha) {
+  if (g_native) {   // (the menu may change it)
+    const bool steps = settings::Str("ship_motion", "steps") != "smooth";
+    gr64view::SetShipSteps(steps);
+    gr20view::SetShipSteps(steps);
+  }
   if (g_native && g_ahead_due) MakeAhead();
   if (!g_native || !g_have_ahead) {
     if (!Smooth()) return LastFrame();
@@ -246,8 +272,10 @@ const lr::Frame& Picture(double alpha) {
   static lr::Frame ahead;
   g_m->restore(g_ahead);
   g_m->view_restore(g_ahead_view);
+  if (g_ship_n < g_ahead_n) g_m->view_ship_from(&g_ship_view, double(g_ahead_n - g_ship_n));
   if (Smooth()) g_m->view_render(ahead, g_m->clock() - 1.0 + std::clamp(alpha, 0.0, 1.0));
   else ahead = LastFrame();
+  g_m->view_ship_from(nullptr, 0);
   g_m->restore(g_real);
   g_m->view_restore(g_real_view);
   return ahead;
@@ -717,6 +745,10 @@ void InstallMenu(bool from_launcher) {
   p.Button("Fullscreen", menu::kToggleFullscreen);
   p.Choice("Scaling", "picture_filter", {"sharp", "smooth"}, {"Sharp pixels", "Smooth (bilinear)"});
   if (g_ver->native) p.Number("Run-ahead (frames)", "run_ahead", 0.0, 5.0, 1.0, "%.0f", 3.0);
+  if (g_ver->native) p.Number("Run-ahead for the ship", "ship_ahead", 0.0, 5.0, 1.0, "%.0f", 1.0);
+  if (games8::NativeFreeRoutine(*g_ver))
+    p.Choice("Laser slowdown", "laser_slowdown", {"removed", "original"}, {"Removed (even speed)", "Original"});
+  if (g_ver->native) p.Choice("Ship motion (smooth look)", "ship_motion", {"steps", "smooth"}, {"Steps", "Smooth"});
   if (g_ver->native) p.Choice("Look", "look", {"smooth", "original"}, {"Smooth motion", "Original"});
   if (g_ver->system == games8::System::Spectrum)
     p.Choice("Spectrum joystick (on restart)", "zx_joystick", {"kempston", "cursor", "sinclair1", "sinclair2"},

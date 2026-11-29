@@ -53,6 +53,10 @@ const char* FillBorder(const Version& v, bool ntsc);
 struct CartFix { uint16_t addr; uint8_t ntsc, pal; };
 std::vector<CartFix> CartFixes(const Version& v);
 
+// Native versions: a routine of the game's whose CPU time needn't count (vic20lite::SetFreeRoutine; setting
+// laser_slowdown = removed / original): 0 none.
+uint16_t NativeFreeRoutine(const Version& v);
+
 // The stick's pulse length for this version (frames): about one of the game's own movement steps, so a pulse is a
 // step and a nudge moves once (stick.h).
 int StickPulse(const Version& v);

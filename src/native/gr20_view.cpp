@@ -21,7 +21,8 @@ constexpr uint16_t kScreen = 0x1E00;
 // variables are read only there - mid-routine a bullet's pointer is being stepped a cell at a time (22 DECs a row),
 // a position has X written but not Y yet, and the glide would follow those half-done values.
 constexpr uint16_t kMainLoop = 0xA208;
-constexpr int kZapperRow = 20;   // the bottom zapper's lane (the left one is column 0)
+constexpr int kZapperRow = 20;
+constexpr uint8_t kShipChar = 0x07;   // the bottom zapper's lane (the left one is column 0)
 
 enum Kind { kShip, kBullet, kLeftZapper, kBottomZapper, kLaserHead, kDroid, kBomb };
 struct KindInfo {
@@ -42,6 +43,10 @@ constexpr int kDroids = 64, kBombs = 8;
 constexpr int kObjects = 5 + kDroids + kBombs;
 glide::Track g_tracks[kObjects];
 glide::Shown g_shown[kObjects];   // run-ahead corrections being eased out
+bool g_ship_steps = true;
+glide::Track g_ship_from;          // SetShipFrom's ship track
+bool g_ship_from_on = false;
+double g_ship_back = 0;
 double g_shown_clock = -1;         // the clock last drawn
 
 Kind KindOf(int i) {
@@ -128,6 +133,15 @@ void Restore(const std::vector<uint8_t>& in) {
   if (in.size() == sizeof g_tracks) std::memcpy(g_tracks, in.data(), sizeof g_tracks);
 }
 
+void SetShipSteps(bool steps) { g_ship_steps = steps; }
+
+void SetShipFrom(const std::vector<uint8_t>* tracks, double frames_back) {
+  g_ship_from_on = tracks && tracks->size() == sizeof g_tracks;
+  if (!g_ship_from_on) return;
+  g_ship_from = reinterpret_cast<const glide::Track*>(tracks->data())[kShip];
+  g_ship_back = frames_back;
+}
+
 void Reconcile(const std::vector<uint8_t>& old_tracks) {
   if (old_tracks.size() != sizeof g_tracks || g_shown_clock < 0) return;
   const glide::Track* old_t = reinterpret_cast<const glide::Track*>(old_tracks.data());
@@ -144,9 +158,19 @@ void Render(lr::Frame& out, double clock) {
   Draw draws[kObjects];
   int nd = 0;
   std::fill(std::begin(g_swap), std::end(g_swap), false);
+  // The ship from a shallower run-ahead: every ship character on this (deeper) screen hidden - the game may have drawn
+  // it in its next cell before its position was next read - and the one ship drawn from that run-ahead's track.
+  const bool ship_from = g_ship_from_on && g_ship_from.live;
+  if (ship_from) {
+    for (int cell = 0; cell < kCells; ++cell)
+      if (vic20lite::ScreenChar(cell) == kShipChar) {
+        if (nd == 0) draws[nd++] = {kShip, kShipChar, vic20lite::ScreenColor(cell)};
+        g_swap[cell] = true;
+      }
+  }
   for (int i = 0; i < kObjects; ++i) {
     const glide::Track& t = g_tracks[i];
-    if (!t.live) continue;
+    if (!t.live || (i == kShip && ship_from)) continue;
     const int cell = t.cy * kCols + t.cx;
     const uint8_t ch = vic20lite::ScreenChar(cell);
     bool shown = false;
@@ -160,9 +184,16 @@ void Render(lr::Frame& out, double clock) {
   for (int k = nd - 1; k >= 0; --k) {
     const Draw& d = draws[k];
     float x = 0, y = 0;
-    glide::PosAt(g_tracks[d.i], clock, &x, &y);
-    x += g_shown[d.i].ox;
-    y += g_shown[d.i].oy;
+    if (d.i == kShip && g_ship_from_on) {   // a shallower run-ahead's ship (no easing)
+      if (g_ship_steps) glide::CellAt(g_ship_from, clock - g_ship_back, &x, &y);
+      else glide::PosAt(g_ship_from, clock - g_ship_back, &x, &y);
+    } else if (d.i == kShip && g_ship_steps) {
+      glide::CellAt(g_tracks[d.i], clock, &x, &y);   // (no easing either: it clicks from cell to cell)
+    } else {
+      glide::PosAt(g_tracks[d.i], clock, &x, &y);
+      x += g_shown[d.i].ox;
+      y += g_shown[d.i].oy;
+    }
     vic20lite::DrawGlyph(out, int(std::lround(x)), int(std::lround(y)), d.ch, d.col);
   }
 }

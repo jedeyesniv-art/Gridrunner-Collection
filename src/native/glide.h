@@ -48,6 +48,23 @@ inline void PosAt(const Track& t, double clock, float* x, float* y) {
   *y = s.sy + (s.ey - s.sy) * f;
 }
 
+// The cell (in pixels) the track was in at `clock`, no glide: where its last step before `clock` landed.
+inline void CellAt(const Track& t, double clock, float* x, float* y) {
+  *x = float(t.cx * 8);
+  *y = float(t.cy * 8);
+  for (int k = t.n - 1; k >= 0; --k) {
+    if (t.seg[k].t0 <= clock) {
+      *x = t.seg[k].ex;   // (a glide's end is the cell stepped to; not for leading tracks)
+      *y = t.seg[k].ey;
+      return;
+    }
+    if (k == 0) {   // before every glide kept: where the oldest one started, to the cell
+      *x = std::round(t.seg[0].sx / 8) * 8;
+      *y = std::round(t.seg[0].sy / 8) * 8;
+    }
+  }
+}
+
 inline void AddSeg(Track& t, const Seg& s) {
   if (t.n == 4) {
     for (int k = 0; k < 3; ++k) t.seg[k] = t.seg[k + 1];

@@ -253,3 +253,26 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   link.T llama_*) before every frame (idempotent; VICE may re-attach the cart after a restart / model change; 0 =
   no cart yet). PAL play screen now at 32,48 (title 48,48). vic20lite ignores $9000 (title and play in one place,
   like the NTSC play view).
+- Laser slowdown (2026-11-29, owner: "still a moment of lag when the laser fires"). The ORIGINAL slows down: the
+  cart's DrawLasers ($A445, JMP from $A43C) redraws the 17-cell vertical beam (each cell's address by a 22-a-row add
+  loop) for every cell the horizontal head moves - main-loop passes ($09 counts down 1 a pass) ~75 a frame normally,
+  ~37 through a sweep, some frames 1-7: ship and droids stop and lurch; each sweep costs 5-9 frames of game time.
+  Same numbers in VICE. Enhanced: vic20lite::SetFreeRoutine(pc) - from the CPU reaching pc until the stack rises above
+  its level there (the caller's RTS), the CPU runs but machine time stands still (frame budget, VIA timers, sound all
+  run on Now() = cycles - free_total; cap 4 frames). games8::NativeFreeRoutine, setting laser_slowdown = removed
+  (default) / original (menu PICTURE "Laser slowdown"). Checked: through sweeps ~71 passes a frame (min 34) vs 36
+  (min 1); each variable's value sequence identical to the original's (laser rows, zappers, droids, lives) - the same
+  game, evenly paced; audio length unchanged. A sweep now takes ~4 frames instead of ~9 of real time.
+- Ship motion (2026-11-29, owner: smooth "a little too smooth", stops / nudges "bouncy"; wants it "clicky/steppy"):
+  setting ship_motion = steps (default, experiment) / smooth (menu PICTURE): steps draws the ship in the cell its last
+  step before the drawn moment landed in (glide::CellAt), no easing; every other thing still glides. Both views
+  (gr20 / gr64). Busy random input (seed 7), run-ahead 3: the ship on a cell in every picture; 5 out-and-back steps
+  in 6.7 s - all mispredictions (none at run-ahead 0): a step shown, then clicked back. laser_slowdown default
+  removed (owner).
+- Ship run-ahead (2026-11-29, owner: steps "really good" but run-ahead 3 "very glitchy with the mini step backs";
+  off felt "pretty good"): setting ship_ahead (default 1, 0..run_ahead, menu PICTURE "Run-ahead for the ship").
+  MakeAhead snapshots the renderer's tracks after ship_ahead frames (g_ship_view; 0 = the real ones); Picture hands
+  them to view SetShipFrom(tracks, run_ahead - ship_ahead) - the ship drawn from that track at that much earlier,
+  every ship character ($07) on the deeper screen hidden (the game draws the ship into its next cell mid-pass, before
+  the main-loop read: the raw character showed the deeper prediction - found as a click-back at ship_ahead 0).
+  Busy input (seed 7), steps: click-backs 5 (ship 3) -> 2 (ship 1) -> 0 (ship 0 = run-ahead off); one ship always.

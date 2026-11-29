@@ -112,6 +112,15 @@ bool FillBox(const Version& v, int pic_w, int pic_h, Box* box) {
   return false;
 }
 
+uint16_t NativeFreeRoutine(const Version& v) {
+  // Gridrunner VIC-20 (the HES cart): DrawLasers ($A445, entered by JMP from MaybeFireBulletsAndLasers at $A43C)
+  // redraws the 17-cell vertical beam - each cell's screen address found by adding 22 a row in a loop - for every cell
+  // the horizontal beam moves: through a sweep the game gets ~37 main-loop passes a frame instead of ~75, some frames
+  // 1-7 (the ship and droids all but stop, then lurch). Same in VICE: it's the original's.
+  if (std::string(v.id) == "gridrunner_vic20_native") return 0xA445;
+  return 0;
+}
+
 std::vector<CartFix> CartFixes(const Version& v) {
   // Gridrunner's HES cartridge (a US, NTSC release) moves the screen one column left when play starts: LDA #$03 /
   // STA $9000 at $AE01 - the NTSC KERNAL's origin 5 less 2. On PAL (origin 12) that 3 throws it far left (half the

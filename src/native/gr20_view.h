@@ -23,6 +23,11 @@ void Snapshot(std::vector<uint8_t>& out);
 void Restore(const std::vector<uint8_t>& in);
 // Run-ahead: a new prediction's tracks are in place - ease from the last one's (glide::Correct).
 void Reconcile(const std::vector<uint8_t>& old_tracks);
+// The ship in steps (drawn in its cell, as the original - every other thing still glides) or smooth.
+void SetShipSteps(bool steps);
+// Run-ahead: the ship from other tracks (a shallower prediction's - fewer wrong guesses for the thing the player steers)
+// at `frames_back` before the drawn moment; nullptr: from the drawn ones.
+void SetShipFrom(const std::vector<uint8_t>* tracks, double frames_back);
 // The picture at `clock` (vic20lite::Clock() frames; the last frame run spans Clock() - 1 .. Clock()).
 void Render(lr::Frame& out, double clock);
 

@@ -37,7 +37,10 @@ struct State {
   Via via1, via2;
   m6502::Cpu cpu;
   vicsound::State snd;
-  uint64_t snd_cycle;    // the CPU cycle the sound has run to
+  uint64_t snd_cycle;    // the machine time (Time()) the sound has run to
+  uint64_t free_total;   // CPU cycles spent in the free routine (not machine time)
+  bool in_free;          // in it now: until the stack rises above free_sp (its caller's RTS)
+  uint8_t free_sp;
   uint8_t joy;           // active-high up down left right fire (bits 0-4)
   int cpu_carry;
   double clock;
@@ -51,6 +54,7 @@ Timing g_time = kPal;
 bool g_ntsc = false;
 bool (*g_keys)(unsigned) = nullptr;
 bool g_quiet = false;   // run-ahead frames: no sound
+uint16_t g_free_pc = 0;  // SetFreeRoutine
 void (*g_observer)(double) = nullptr;
 uint16_t g_sync_pc = 0;   // the observer's moment: the CPU at this address (0: every slice)
 lr::Frame g_frame;
@@ -196,6 +200,9 @@ uint8_t Read(void*, uint16_t a) {
   return g_kernal[a & 0x1FFF];
 }
 
+// The machine's time: CPU cycles less those spent in the free routine (the VIAs and the sound run on it).
+uint64_t Now() { return g.cpu.cycles - g.free_total; }
+
 void SoundTo(uint64_t cycle) {
   if (cycle > g.snd_cycle) vicsound::Run(g.snd, int(cycle - g.snd_cycle), g_mono);
   g.snd_cycle = std::max(g.snd_cycle, cycle);
@@ -211,7 +218,7 @@ void Write(void*, uint16_t a, uint8_t v) {
       const int r = a & 0x0F;
       g.vic[r] = v;
       if (r >= 10 && r <= 14 && !g_quiet) {   // the sound runs to this moment, then takes the change
-        SoundTo(g.cpu.cycles);
+        SoundTo(Now());
         vicsound::Write(g.snd, r, v);
       }
     } else if (a & 0x10) {
@@ -364,16 +371,27 @@ void SetKeyboard(bool (*held)(unsigned)) { g_keys = held; }
 void RunFrame() {
   const int want = g_time.frame_cycles - g.cpu_carry;
   const double base = g.clock;
-  int ran = 0, slice = 0;
+  int ran = 0, slice = 0, free_run = 0;
   while (ran < want && !g.cpu.jammed) {
     g.cpu.irq_line = ViaIrq(g.via2);
     const bool nmi = ViaIrq(g.via1);
     const int n = m6502::Step(g.cpu, kBus);
+    if (g.in_free) {   // the free routine: the CPU runs, the machine's time stands still
+      g.free_total += uint64_t(n);
+      free_run += n;
+      if (g.cpu.s > g.free_sp || free_run > 4 * g_time.frame_cycles) g.in_free = false;   // returned (or stuck)
+      continue;
+    }
     ViaTick(g.via1, n);
     ViaTick(g.via2, n);
     if (!nmi && ViaIrq(g.via1)) g.cpu.nmi_pending = true;   // (VIA 1 drives the NMI: an edge)
     ran += n;
     slice += n;
+    if (g_free_pc && g.cpu.pc == g_free_pc) {
+      g.in_free = true;
+      g.free_sp = g.cpu.s;
+      free_run = 0;
+    }
     if (g_observer && (g_sync_pc ? g.cpu.pc == g_sync_pc : slice >= kSliceCycles)) {
       slice = 0;
       g_observer(base + std::min(1.0, double(ran) / want));
@@ -383,7 +401,7 @@ void RunFrame() {
   g.clock = base + 1;
   if (g_observer && !g_sync_pc) g_observer(g.clock);
   if (g_quiet) { Render(); return; }
-  SoundTo(g.cpu.cycles);
+  SoundTo(Now());
   for (int16_t s : g_mono) {   // (x1: level to be matched with VICE's)
     g_audio.push_back(s);
     g_audio.push_back(s);
@@ -395,6 +413,8 @@ void RunFrame() {
 const lr::Frame& LastFrame() { return g_frame; }
 std::vector<int16_t>& Audio() { return g_audio; }
 double Clock() { return g.clock; }
+void SetFreeRoutine(uint16_t pc) { g_free_pc = pc; }
+
 void SetObserver(void (*observer)(double), uint16_t sync_pc) {
   g_observer = observer;
   g_sync_pc = sync_pc;

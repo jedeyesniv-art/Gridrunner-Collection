@@ -21,6 +21,8 @@ void Reset();                                    // forget the tracks (a restart
 // Run-ahead: the tracks as they are, and back (the frames run ahead add their steps; the real ones mustn't keep them).
 void Snapshot(std::vector<uint8_t>& out);
 void Restore(const std::vector<uint8_t>& in);
+// Run-ahead: a new prediction's tracks are in place - ease from the last one's (glide::Correct).
+void Reconcile(const std::vector<uint8_t>& old_tracks);
 // The picture at `clock` (vic20lite::Clock() frames; the last frame run spans Clock() - 1 .. Clock()).
 void Render(lr::Frame& out, double clock);
 

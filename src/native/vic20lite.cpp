@@ -52,6 +52,7 @@ bool g_ntsc = false;
 bool (*g_keys)(unsigned) = nullptr;
 bool g_quiet = false;   // run-ahead frames: no sound
 void (*g_observer)(double) = nullptr;
+uint16_t g_sync_pc = 0;   // the observer's moment: the CPU at this address (0: every slice)
 lr::Frame g_frame;
 std::vector<int16_t> g_audio, g_mono;
 
@@ -373,14 +374,14 @@ void RunFrame() {
     if (!nmi && ViaIrq(g.via1)) g.cpu.nmi_pending = true;   // (VIA 1 drives the NMI: an edge)
     ran += n;
     slice += n;
-    if (slice >= kSliceCycles && g_observer) {
+    if (g_observer && (g_sync_pc ? g.cpu.pc == g_sync_pc : slice >= kSliceCycles)) {
       slice = 0;
       g_observer(base + std::min(1.0, double(ran) / want));
     }
   }
   g.cpu_carry = ran - want;
   g.clock = base + 1;
-  if (g_observer) g_observer(g.clock);
+  if (g_observer && !g_sync_pc) g_observer(g.clock);
   if (g_quiet) { Render(); return; }
   SoundTo(g.cpu.cycles);
   for (int16_t s : g_mono) {   // (x1: level to be matched with VICE's)
@@ -394,7 +395,10 @@ void RunFrame() {
 const lr::Frame& LastFrame() { return g_frame; }
 std::vector<int16_t>& Audio() { return g_audio; }
 double Clock() { return g.clock; }
-void SetObserver(void (*observer)(double)) { g_observer = observer; }
+void SetObserver(void (*observer)(double), uint16_t sync_pc) {
+  g_observer = observer;
+  g_sync_pc = sync_pc;
+}
 
 uint8_t Peek(uint16_t a) {
   if (a >= 0x9400 && a < 0x9800) return g.color[a & 0x3FF];

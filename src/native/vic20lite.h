@@ -44,7 +44,7 @@ std::vector<int16_t>& Audio();                       // interleaved stereo int16
 // The clock in frames (fractional while a frame runs) and an observer told it every kSliceCycles, as c64lite.
 constexpr int kSliceCycles = 256;
 double Clock();
-void SetObserver(void (*observer)(double clock));
+void SetObserver(void (*observer)(double clock), uint16_t sync_pc = 0);   // (sync_pc: as c64lite)
 
 uint8_t Peek(uint16_t addr);
 const uint8_t* Ram();   // $0000-$1FFF (the unconnected $0400-$0FFF included, unused)

@@ -209,5 +209,36 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   bounce past centre (a step from rest needs 2 rest frames) starts nothing. D-pad press = a cell, held = full speed.
   The run-ahead copy runs the same controller (CtrlSave / CtrlAheadButtons / CtrlRestore) on its own memory: the
   preview after a nudge == the game 3 frames later. Tests: --stick, --dpad=F:dx,dy[:len] (through the controller);
-  VIC-20 ship can't go above row 13 (the game's own limit) - test mid-grid (up 12 frames first). Other versions keep
-  the pulse scheme until their PlayerPos is found. run_ahead default 3 (owner).
+  VIC-20 ship can't go above row 13 (the game's own limit) - test mid-grid (up 12 frames first). run_ahead default 3
+  (owner).
+- Grid stick on every Gridrunner / Matrix version (2026-11-29, owner; Voidrunner keeps the pulse scheme - "a different
+  movement feel"). PlayerPos: GR Atari previousX/YPosition $81/$82; Matrix C64 + VIC-20 previousShipX/YPosition
+  $0A/$0B (same layout in both disassemblies; the ship steps a cell at a time from timed joystick reads - the
+  sideways half-cell is only drawn); Matrix C16 (no disassembly) $16 X / $17 Y, found by tracing $0000-$03FF while
+  pushing left then up (the bytes that only fall while their direction is held). Same test script on each (off-axis
+  nudges, hard push, light hold, d-pad taps): one straight step a nudge, top speed and stop, repeats, a cell a tap.
+  Matrix C16's play starts ~1000 frames after fire at 1200 (tape) - test from ~2200.
+- Run-ahead snaps eased (2026-11-29, owner: "everything snapping back every now and then ... uncanny"). Cause: a
+  prediction made with the controls held is replaced when they change (let go, reverse): the ship (and bullet) jumped
+  to the new prediction - measured with retro8 --picdump=F0:F1:N:<file> (every picture a 120 Hz display shows, raw
+  XRGB; logs/jump.py-style analysis): busy random input, run-ahead 3: 14% of pictures mispredicted (ship rows only;
+  zappers never), 12 ship jumps up to 14 px in 6.7 s, none at run-ahead 0. Now glide::Shown per object: when a new
+  prediction arrives (emu::MakeAhead -> view Reconcile(old tracks)) the old-minus-new place at the clock last drawn
+  becomes an offset decaying with tau 2 frames (kCorrectionTau); > 20 px (kMaxCorrection - a reversal differs by up to
+  2 cells) snaps. After: no jump > 4 px left but deaths / new lives (also at run-ahead 0); game traces identical.
+  A bullet that a prediction fired and the game didn't still just vanishes.
+- Smooth look sampled at the main loop (2026-11-29, owner: "my shots will sometimes move a grid over for a frame").
+  Cause (run-ahead or not): the renderers read the game's variables every 256 cycles - mid-routine. GR VIC-20 moves a
+  shot up a row with 22 DECs of its pointer (a sample mid-loop = the same row, some columns left: drawn there for one
+  picture); positions are written X then Y. Now c64lite / vic20lite SetObserver(fn, sync_pc): called only when the
+  CPU reaches the top of the game's main loop (VIC-20 cart $A208: 9 JSRs, JMP $AF57 -> JSR $AF2C, JMP $A208; C64
+  MainGameLoop $8393 - found by pattern in the relocated RAM; the $9393 copy is the loader's). Busy random input
+  (seed 7): shot sideways moves in flight 59 -> 0 at run-ahead 0. Left at run-ahead 3: a shot fired while the
+  prediction had the ship a column off is eased across (9 pictures) - run-ahead's own limit. Game traces unchanged.
+- Zappers lead (2026-11-29, owner: "a couple of frames of lag when the big laser fires"). Not the game: it fires the
+  vertical laser the moment the bottom zapper steps into a column, but the glide brought the zapper in over the next
+  step (14 frames on the VIC-20) - measured: laser in column 10 at frame 1027, zapper drawn a whole cell behind
+  (reached column 10 at ~1033). glide::Lead (the lane's cells): steady one-way movers glide from their cell toward
+  the next one, arriving as the game moves them (wraps placed at once, no lead past the lane's end). Used for both
+  zappers in gr20_view (left rows 2..19, bottom columns 1..21) and gr64_view (rows 3..21, columns 1..38). After: the
+  zapper is drawn exactly in the laser's column when it fires (run-ahead 0 and 3).

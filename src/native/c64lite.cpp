@@ -47,6 +47,7 @@ std::vector<int16_t> g_audio;
 double g_clock = 0;                      // frames run (Clock)
 bool g_quiet = false;                    // run-ahead frames: no sound
 void (*g_observer)(double) = nullptr;
+uint16_t g_sync_pc = 0;                  // the observer's moment: the CPU at this address (0: every slice)
 
 // The KERNAL's key code ($C5) of the first held key we know, else $40 (none).
 uint8_t KeyCode() {
@@ -188,12 +189,20 @@ void RunFrame() {
   }
   const int want = budget - g.cpu_carry;   // (the last frame's last instruction ran over by cpu_carry)
   const uint64_t start = g.cpu.cycles;
-  // in slices, the observer told the clock after each (the frame's CPU work spread over its time)
+  // the observer told the clock (the frame's CPU work spread over its time): each time the CPU reaches the sync
+  // address (the top of the game's main loop - its variables are all settled there), else after every slice
   const double base = g_clock;
   int ran = 0;
-  while (ran < want && !g.cpu.jammed) {
-    ran += m6502::Run(g.cpu, kBus, std::min(kSliceCycles, want - ran));
-    if (g_observer) g_observer(base + std::min(1.0, double(ran) / want));
+  if (g_observer && g_sync_pc) {
+    while (ran < want && !g.cpu.jammed) {
+      ran += m6502::Step(g.cpu, kBus);
+      if (g.cpu.pc == g_sync_pc) g_observer(base + std::min(1.0, double(ran) / want));
+    }
+  } else {
+    while (ran < want && !g.cpu.jammed) {
+      ran += m6502::Run(g.cpu, kBus, std::min(kSliceCycles, want - ran));
+      if (g_observer) g_observer(base + std::min(1.0, double(ran) / want));
+    }
   }
   g_clock = base + 1;
   g.cpu_carry = ran - want;
@@ -226,7 +235,10 @@ void RunFrame() {
 
 void SetNtsc(bool ntsc) { g_time = ntsc ? kNtsc : kPal; }
 double Clock() { return g_clock; }
-void SetObserver(void (*observer)(double)) { g_observer = observer; }
+void SetObserver(void (*observer)(double), uint16_t sync_pc) {
+  g_observer = observer;
+  g_sync_pc = sync_pc;
+}
 void RenderScreen(lr::Frame& out, CellFn swap) { RenderInto(out, swap); }
 
 void DrawGlyph(lr::Frame& out, int x0, int y0, uint8_t ch, uint8_t cl) {

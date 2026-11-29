@@ -18,6 +18,8 @@
 //   --ramdump=F:<file>                    (headless) the machine's 64K at frame F (cores with a peek: Fuse)
 //   --timing=<file.csv>                   frame pacing: headless "frame,emu_us" per frame; in a window per present
 //                                         "present,t_us,frames_run,emu_us,present_us,alpha,audio_queued_ms"
+//   --picdump=F0:F1:N:<file>              (headless) every frame F0..F1, N pictures through it (as a display at N x the
+//                                         frame rate shows them), raw XRGB one after another
 //   --glide=F:N:<prefix>                  (headless) after frame F, N pictures through that frame (<prefix>K.bmp):
 //                                         the enhanced renderer's in-between moments
 //   --framelog=F0:F1:<file.csv>           (headless) per frame: pixels changed, first / last changed row
@@ -138,6 +140,7 @@ struct Native {
   void (*set_quiet)(bool);
   void (*view_snapshot)(std::vector<uint8_t>&);
   void (*view_restore)(const std::vector<uint8_t>&);
+  void (*view_reconcile)(const std::vector<uint8_t>& old_tracks);
 };
 const Native kC64{
     c64lite::SetNtsc, [](const std::string& i, std::string* e) { return c64lite::Load(i, 0, e); },
@@ -146,14 +149,14 @@ const Native kC64{
     c64lite::Audio, c64lite::LastFrame, c64lite::SaveState, c64lite::LoadState, c64lite::Peek, c64lite::Clock,
     c64lite::kPicW, c64lite::kPicH, {c64lite::kScreenX, c64lite::kScreenY, 320, 200},
     gr64view::Install, gr64view::Reset, gr64view::Render, c64lite::Snapshot, c64lite::Restore, c64lite::SetQuiet,
-    gr64view::Snapshot, gr64view::Restore};
+    gr64view::Snapshot, gr64view::Restore, gr64view::Reconcile};
 const Native kVic20{
     vic20lite::SetNtsc, vic20lite::Load, [] { return vic20lite::Time().Fps(); }, vic20lite::AspectRatio(),
     vic20lite::SetJoystick, vic20lite::SetKeyboard, vic20lite::RunFrame, vic20lite::Audio, vic20lite::LastFrame,
     vic20lite::SaveState, vic20lite::LoadState, vic20lite::Peek, vic20lite::Clock, vic20lite::kPicW,
     vic20lite::kPicH, {vic20lite::kScreenX, vic20lite::kScreenY, vic20lite::kScreenW, vic20lite::kScreenH},
     gr20view::Install, gr20view::Reset, gr20view::Render, vic20lite::Snapshot, vic20lite::Restore, vic20lite::SetQuiet,
-    gr20view::Snapshot, gr20view::Restore};
+    gr20view::Snapshot, gr20view::Restore, gr20view::Reconcile};
 const Native* g_m = nullptr;   // the native machine, else null (a libretro core)
 bool g_native = false;
 std::string g_native_image;   // (Reset loads it again)
@@ -171,6 +174,7 @@ void SetButtons(uint16_t b) {
 // real ones; the ahead copy is swapped in only to draw.
 bool g_ahead_due = false;                         // real frames ran since the copy was made
 bool g_have_ahead = false;
+bool g_have_prev_ahead = false;   // g_ahead_view holds the last prediction's tracks
 std::vector<uint8_t> g_real, g_real_view, g_ahead, g_ahead_view;
 int AheadFrames() { return g_native ? int(std::clamp(settings::Num("run_ahead", 3), 0.0, 5.0)) : 0; }
 void RunFrame() {
@@ -185,7 +189,7 @@ void MakeAhead() {
   g_ahead_due = false;
   const int n = AheadFrames();
   g_have_ahead = n > 0;
-  if (!g_have_ahead) return;
+  if (!g_have_ahead) { g_have_prev_ahead = false; return; }
   g_m->snapshot(g_real);
   g_m->view_snapshot(g_real_view);
   g_m->set_quiet(true);
@@ -197,7 +201,10 @@ void MakeAhead() {
   CtrlRestore();
   g_m->set_quiet(false);
   g_m->snapshot(g_ahead);
+  // the prediction may have changed (the controls did): ease from the last one instead of jumping
+  if (g_have_prev_ahead) g_m->view_reconcile(g_ahead_view);
   g_m->view_snapshot(g_ahead_view);
+  g_have_prev_ahead = true;
   g_m->restore(g_real);
   g_m->view_restore(g_real_view);
 }
@@ -208,12 +215,14 @@ bool LoadState(const std::vector<uint8_t>& i) {
   if (!g_native) return lr::LoadState(i);
   g_ahead_due = true;
   g_m->view_reset();
+  g_have_prev_ahead = false;
   return g_m->load_state(i);
 }
 void Reset() {
   std::string err;
   if (g_native) {
     g_m->view_reset();
+    g_have_prev_ahead = false;
     g_m->load(g_native_image, &err);
     g_ahead_due = true;
   } else {
@@ -704,6 +713,8 @@ int main(int argc, char** argv) {
   int frames = -1, menu_test = 0, winshot_at = -1, win_w = 0, win_h = 0;
   struct Shot { int frame; std::string path; };
   int glide_frame = -1, glide_n = 0;
+  int pdump0 = -1, pdump1 = -1, pdump_n = 0;   // --picdump
+  std::string pdump_file;
   std::string timing_file;
   std::vector<std::string> timing_rows;
   std::string glide_prefix;
@@ -758,6 +769,12 @@ int main(int argc, char** argv) {
       glide_frame = std::atoi(v.substr(0, c1).c_str());
       glide_n = std::atoi(v.substr(c1 + 1, c2 - c1 - 1).c_str());
       glide_prefix = fs::absolute(v.substr(c2 + 1)).string();
+    }
+    else if (a.rfind("--picdump=", 0) == 0) {   // F0:F1:N:<file>: every frame F0..F1, N pictures through it, raw XRGB
+      const std::string v = val("--picdump=");
+      char path[1024] = {};
+      std::sscanf(v.c_str(), "%d:%d:%d:%1023s", &pdump0, &pdump1, &pdump_n, path);
+      pdump_file = fs::absolute(path).string();
     }
     else if (a.rfind("--savestate=", 0) == 0) savestates.push_back(frame_file("--savestate="));
     else if (a.rfind("--ramdump=", 0) == 0) ramdumps.push_back(frame_file("--ramdump="));
@@ -941,6 +958,14 @@ int main(int argc, char** argv) {
         if (s.frame == f && !SaveStateFile(s.path)) std::fprintf(stderr, "savestate %s failed\n", s.path.c_str());
       for (auto& s : shots)
         if (s.frame == f && !WriteBmp(s.path, emu::Picture(1.0))) std::fprintf(stderr, "shot %s failed\n", s.path.c_str());
+      if (f >= pdump0 && f <= pdump1) {
+        static FILE* pf = std::fopen(pdump_file.c_str(), "wb");
+        for (int k = 0; k < pdump_n && pf; ++k) {
+          const lr::Frame& p = emu::Picture(double(k + 1) / pdump_n);
+          std::fwrite(p.pixels.data(), 4, p.pixels.size(), pf);
+        }
+        if (f == pdump1 && pf) std::fclose(pf), pf = nullptr;
+      }
       if (f == glide_frame)
         for (int k = 0; k < glide_n; ++k)
           WriteBmp(glide_prefix + std::to_string(k) + ".bmp", emu::Picture(double(k + 1) / glide_n));

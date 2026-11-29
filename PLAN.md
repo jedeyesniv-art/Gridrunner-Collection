@@ -51,8 +51,8 @@ disassembly: we disassemble it ourselves, the C16 version's structure as the gui
 2. Owner test vs the emulated VIC-20 version.
 3. DONE (2026-11-29, owner to judge): smooth look - src/native/gr20_view (glide.h shared with the C64's).
    Run-ahead for the native versions (setting run_ahead, default 3 - owner).
-   Grid stick (light push = one cell a flick, hard push = fast 8-way): owner to test; then each other version gets
-   its PlayerPos (Matrix, Voidrunner ...) so it can use the grid stick too.
+   Grid stick (light push = one cell a flick, hard push = fast 8-way): owner approved; on every Gridrunner and
+   Matrix version (Voidrunner keeps its own feel - owner).
 4. Release: ship buildomsic20 with retro8.exe.
 
 ## Phase 3: reused games

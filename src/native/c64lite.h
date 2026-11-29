@@ -46,7 +46,9 @@ const lr::Frame& LastFrame();
 // enhanced renderer uses it to time-stamp the game's moves.
 constexpr int kSliceCycles = 256;
 double Clock();
-void SetObserver(void (*observer)(double clock));
+// sync_pc: tell it only when the CPU reaches that address (the game's main loop: no half-done updates seen - a pointer
+// stepped in a loop, X written but not Y yet); 0: after every slice.
+void SetObserver(void (*observer)(double clock), uint16_t sync_pc = 0);
 
 // Drawing for enhanced renderers (out: kPicW x kPicH, the screen at kScreenX / kScreenY):
 // the text screen with some cells swapped (cell 0..999 -> true and *ch / *col changed: draw those instead) ...

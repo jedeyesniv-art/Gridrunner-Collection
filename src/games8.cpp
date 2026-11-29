@@ -123,6 +123,21 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr) {
     *y_addr = 0x07;
     return true;
   }
+  if (id == "gridrunner_a8") {   // previousX/YPosition
+    *x_addr = 0x81;
+    *y_addr = 0x82;
+    return true;
+  }
+  if (id == "matrix_c64" || id == "matrix_vic20") {   // previousShipX/YPosition
+    *x_addr = 0x0A;
+    *y_addr = 0x0B;
+    return true;
+  }
+  if (id == "matrix_c16") {   // (no disassembly: found by a RAM diff - $16 counts 19 -> 1 going left, $17 23 -> 7 up)
+    *x_addr = 0x16;
+    *y_addr = 0x17;
+    return true;
+  }
   return false;
 }
 

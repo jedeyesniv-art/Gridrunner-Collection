@@ -15,6 +15,9 @@ namespace {
 
 // The game's characters and colours (reference/gridrunner/src/c64/gridrunner.asm).
 constexpr uint8_t kGrid = 0x00, kSpace = 0x20, kOrange = 0x08;
+// The main loop's top (MainGameLoop: JSR UpdateShipPosition, JSR CheckForPausePressed, JMP MainLoop - where the game
+// runs relocated): the variables are read only there, never half-updated.
+constexpr uint16_t kMainGameLoop = 0x8393;
 
 // One kind of moving thing: how to find its cell, which screen characters show it, how long a step usually takes.
 enum Kind { kShip, kBullet, kLeftZapper, kBottomZapper, kLaserHead, kDroid, kBomb };
@@ -36,6 +39,8 @@ constexpr int kDroids = 64, kBombs = 24;
 constexpr int kObjects = 5 + kDroids + kBombs;
 
 glide::Track g_tracks[kObjects];
+glide::Shown g_shown[kObjects];   // run-ahead corrections being eased out
+double g_shown_clock = -1;         // the clock last drawn
 
 Kind KindOf(int i) {
   if (i < 5) return Kind(i);
@@ -75,7 +80,12 @@ void Observe(double clock) {
   for (int i = 0; i < kObjects; ++i) {
     int x = 0, y = 0;
     const bool live = CellOf(i, &x, &y);
-    glide::Observe(g_tracks[i], live, x, y, clock, kKinds[KindOf(i)].step);
+    // the zappers lead (always the same way, a cell every 2 x 129 passes): the laser fires where they're drawn
+    // (lanes: the left one rows 3..21, the bottom one columns 1..38)
+    static const glide::Lead kLeftLane{0, 0, 3, 21}, kBottomLane{1, 38, 0x16, 0x16};
+    const Kind k = KindOf(i);
+    const glide::Lead* lead = k == kLeftZapper ? &kLeftLane : k == kBottomZapper ? &kBottomLane : nullptr;
+    glide::Observe(g_tracks[i], live, x, y, clock, kKinds[k].step, lead);
   }
 }
 
@@ -97,11 +107,13 @@ bool SwapCell(int cell, uint8_t* ch, uint8_t* col) {
 
 void Install() {
   Reset();
-  c64lite::SetObserver(Observe);
+  c64lite::SetObserver(Observe, kMainGameLoop);
 }
 
 void Reset() {
   for (glide::Track& t : g_tracks) t = glide::Track{};
+  for (glide::Shown& s : g_shown) s = glide::Shown{};
+  g_shown_clock = -1;
 }
 
 void Snapshot(std::vector<uint8_t>& out) {
@@ -112,7 +124,18 @@ void Restore(const std::vector<uint8_t>& in) {
   if (in.size() == sizeof g_tracks) std::memcpy(g_tracks, in.data(), sizeof g_tracks);
 }
 
+void Reconcile(const std::vector<uint8_t>& old_tracks) {
+  if (old_tracks.size() != sizeof g_tracks || g_shown_clock < 0) return;
+  const glide::Track* old_t = reinterpret_cast<const glide::Track*>(old_tracks.data());
+  for (int i = 0; i < kObjects; ++i) glide::Correct(g_shown[i], old_t[i], g_tracks[i], g_shown_clock);
+}
+
 void Render(lr::Frame& out, double clock) {
+  if (g_shown_clock >= 0) {
+    const double dt = clock - g_shown_clock;
+    for (glide::Shown& s : g_shown) glide::Decay(s, dt);
+  }
+  g_shown_clock = clock;
   const uint8_t* m = c64lite::Ram();
   struct Draw { int i; uint8_t ch, col; };
   Draw draws[kObjects];
@@ -135,6 +158,8 @@ void Render(lr::Frame& out, double clock) {
     const Draw& d = draws[k];
     float x = 0, y = 0;
     glide::PosAt(g_tracks[d.i], clock, &x, &y);
+    x += g_shown[d.i].ox;
+    y += g_shown[d.i].oy;
     c64lite::DrawGlyph(out, int(std::lround(x)), int(std::lround(y)), d.ch, d.col);
   }
 }

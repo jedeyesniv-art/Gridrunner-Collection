@@ -5,6 +5,7 @@
 // than a cell (wrapping, a new life) is placed at once. Positions are in pixels of 8 x 8 cells.
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace glide {
@@ -20,6 +21,14 @@ struct Track {
   double last_step = -1, step = 1;
   Seg seg[4];   // the latest glides, newest last (the display runs up to a frame behind the CPU)
   int n = 0;
+  int dx = 0, dy = 0;   // the last step's direction (leading tracks)
+};
+
+// A thing that moves the same way at a steady rate (Gridrunner's zappers: a cell every N frames, wrapping at the
+// lane's end) can glide AHEAD instead of behind: from its cell toward the next one, arriving when the game will put it
+// there - so what it does at a cell (the zapper fires its laser) happens where it's drawn. The cells it may lead into.
+struct Lead {
+  int x0, x1, y0, y1;
 };
 
 // Where the track shows at `clock`.
@@ -48,7 +57,7 @@ inline void AddSeg(Track& t, const Seg& s) {
 }
 
 // The thing's cell at `clock` (live false: not in play); first_step: frames a step takes until measured.
-inline void Observe(Track& t, bool live, int x, int y, double clock, double first_step) {
+inline void Observe(Track& t, bool live, int x, int y, double clock, double first_step, const Lead* lead = nullptr) {
   if (!live) { t.live = false; return; }
   if (!t.live) {   // new in play: placed where it is
     t = Track{};
@@ -63,7 +72,8 @@ inline void Observe(Track& t, bool live, int x, int y, double clock, double firs
   s.t0 = clock;
   s.ex = float(x * 8);
   s.ey = float(y * 8);
-  if (std::abs(x - t.cx) > 1 || std::abs(y - t.cy) > 1) {   // a jump (wrap, new life): no glide
+  const bool jump = std::abs(x - t.cx) > 1 || std::abs(y - t.cy) > 1;
+  if (jump) {   // a jump (wrap, new life): no glide
     s.sx = s.ex;
     s.sy = s.ey;
     s.dur = 0;
@@ -73,11 +83,59 @@ inline void Observe(Track& t, bool live, int x, int y, double clock, double firs
     if (t.last_step >= 0 && gap > 0.05 && gap < t.step * 2.5) t.step = t.step * 0.6 + gap * 0.4;
     PosAt(t, clock, &s.sx, &s.sy);   // from wherever it shows now
     s.dur = t.step;
+    t.dx = x - t.cx;
+    t.dy = y - t.cy;
+  }
+  if (lead && (t.dx || t.dy)) {   // on toward the next cell, due one step from now (if the lane goes on)
+    const int nx = x + t.dx, ny = y + t.dy;
+    const bool on = nx >= lead->x0 && nx <= lead->x1 && ny >= lead->y0 && ny <= lead->y1;
+    if (jump) {
+      AddSeg(t, s);   // placed at once, then on from there
+      s.sx = s.ex;
+      s.sy = s.ey;
+    }
+    if (on) {
+      s.ex = float(nx * 8);
+      s.ey = float(ny * 8);
+      s.dur = t.step;
+    } else if (jump) {
+      s.dur = 0;
+    }
   }
   AddSeg(t, s);
   t.cx = x;
   t.cy = y;
   t.last_step = clock;
+}
+
+// Run-ahead's corrections, eased: the picture is a prediction (the game run on with the controls held); when the
+// controls change, the next prediction differs and things would jump (back, mostly - a step that won't happen). The
+// jump - the old prediction's place less the new one's, at the moment last shown - becomes an offset that shrinks to
+// nothing over a few frames: a quick slide instead of a snap. Display state only (not in the tracks' snapshots).
+struct Shown {
+  float ox = 0, oy = 0;
+};
+constexpr float kMaxCorrection = 20.f;   // pixels (a reversal can differ by 2 cells); more (a new life ...) snaps
+constexpr double kCorrectionTau = 2.0;   // frames: the offset's time constant (~0.1 s to nearly gone)
+
+inline void Correct(Shown& s, const Track& old_t, const Track& new_t, double clock) {
+  if (!old_t.live || !new_t.live) { s = Shown{}; return; }
+  float ox = 0, oy = 0, nx = 0, ny = 0;
+  PosAt(old_t, clock, &ox, &oy);
+  PosAt(new_t, clock, &nx, &ny);
+  const float dx = s.ox + ox - nx, dy = s.oy + oy - ny;
+  if (std::fabs(dx) > kMaxCorrection || std::fabs(dy) > kMaxCorrection) { s = Shown{}; return; }
+  s.ox = dx;
+  s.oy = dy;
+}
+
+inline void Decay(Shown& s, double frames) {
+  if (frames <= 0) return;
+  const float k = float(std::exp(-frames / kCorrectionTau));
+  s.ox *= k;
+  s.oy *= k;
+  if (std::fabs(s.ox) < 0.05f) s.ox = 0;
+  if (std::fabs(s.oy) < 0.05f) s.oy = 0;
 }
 
 }  // namespace glide

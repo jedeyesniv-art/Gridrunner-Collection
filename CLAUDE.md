@@ -309,7 +309,11 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
 - mx20_view (smooth look, Matrix): Matrix draws HALF-cell steps itself with half-character pairs (ship sideways $0B/$0C,
   zappers $3A-$3D, cameloids $5F/$60/$62/$63; the bullet alternates $09 high / $08 low in the cell above). Bullet and
   zappers are tracked in half cells (glide units x 4 px): halves hidden, the whole character drawn at the glide.
-  Zappers lead (lanes h 6..43 / 2..41), the rest trail; ship in steps by default (no half slide). Variables: see
+  Zappers lead (lanes h 6..43 / 2..41), the rest trail; ship in steps by default. Variables: see
   mx20_view.h. Checked with --picdump: zapper 1 VIC px every ~4 pictures (original 4 px jumps), bullet ~2.8 px a
   picture (original 8 px jumps, uneven); run-ahead 3 + ship 1: click-backs 4 -> 5 (busy input), no multi-cell jumps.
   Snitch and deflexors, deflected bullets are drawn as the game draws them.
+- Matrix ship half slide (2026-11-29, owner: "accuracy of feel wherever possible, just better"): steps mode moves the
+  ship sideways as the original does - 4 px (its half characters are the ship glyph moved 4 px) for 128 passes, then
+  the whole cell (mx20_view ShipStepAt; diagonals too, up / down whole). --picdump vs look=original, run-ahead 0: the
+  same 4 px positions, each within 1 picture of the original's; run-ahead 3: click-backs 3, no jumps.

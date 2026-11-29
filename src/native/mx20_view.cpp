@@ -139,6 +139,22 @@ void Hide(int x, int y, Kind k) {
   if (Shows(x, y, k)) g_swap[y * kCols + x] = true;
 }
 
+// The ship in steps, as the original moves it: a sideways step (diagonals too) shows the ship half a cell short of its
+// new cell first - the game draws it there as SHIP_LEFT / SHIP_RIGHT across the two cells (the ship's own pixels moved
+// 4 px) for 128 passes (frameControlCounter 0 -> $80), then the whole ship in the cell. Up / down steps are whole.
+constexpr int kHalfPasses = 128, kPassCycles = 254;   // (the pass clock's even pass: games8 NativePassClock)
+void ShipStepAt(const glide::Track& t, double clock, float* x, float* y) {
+  glide::CellAt(t, clock, x, y);
+  int k = t.n - 1;
+  while (k >= 0 && t.seg[k].t0 > clock) --k;
+  if (k < 0) return;
+  const glide::Seg& s = t.seg[k];
+  const float from_x = k > 0 ? t.seg[k - 1].ex : std::round(s.sx / 8) * 8;   // the cell it stepped from
+  const float dx = s.ex - from_x;
+  const double half = double(kHalfPasses) * kPassCycles / vic20lite::Time().frame_cycles;
+  if (std::fabs(dx) == 8 && clock - s.t0 < half) *x = s.ex - dx / 2;
+}
+
 }  // namespace
 
 void Install() {
@@ -242,10 +258,10 @@ void Render(lr::Frame& out, double clock) {
     const Draw& d = draws[n];
     float x = 0, y = 0;
     if (d.i == kKShip && g_ship_from_on && g_ship_from.live) {   // a shallower run-ahead's ship (no easing)
-      if (g_ship_steps) glide::CellAt(g_ship_from, clock - g_ship_back, &x, &y);
+      if (g_ship_steps) ShipStepAt(g_ship_from, clock - g_ship_back, &x, &y);
       else glide::PosAt(g_ship_from, clock - g_ship_back, &x, &y);
     } else if (d.i == kKShip && g_ship_steps) {
-      glide::CellAt(g_tracks[d.i], clock, &x, &y);   // (no easing either: it clicks from cell to cell)
+      ShipStepAt(g_tracks[d.i], clock, &x, &y);   // (no easing: it clicks from cell to cell, sideways in halves)
     } else {
       glide::PosAt(g_tracks[d.i], clock, &x, &y);
       x += g_shown[d.i].ox;

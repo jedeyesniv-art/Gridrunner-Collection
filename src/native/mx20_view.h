@@ -31,7 +31,7 @@ void Reset();                                    // forget the tracks (a restart
 void Snapshot(std::vector<uint8_t>& out);        // run-ahead: the tracks as they are ...
 void Restore(const std::vector<uint8_t>& in);    // ... and back
 void Reconcile(const std::vector<uint8_t>& old_tracks);   // a new prediction: ease from the last one's
-void SetShipSteps(bool steps);                   // the ship in steps (cell to cell) or smooth
+void SetShipSteps(bool steps);                   // the ship in steps (as the original: sideways in half cells) or smooth
 void SetShipFrom(const std::vector<uint8_t>* tracks, double frames_back);   // as gr20view
 void Render(lr::Frame& out, double clock);       // the picture at `clock` (vic20lite::Clock() frames)
 

@@ -56,6 +56,8 @@ double Clock();
 // sync_pc: tell it only when the CPU reaches that address (the game's main loop: no half-done updates seen - a pointer
 // stepped in a loop, X written but not Y yet); 0: after every slice.
 void SetObserver(void (*observer)(double clock), uint16_t sync_pc = 0);
+// Times the CPU has reached the sync address (the game's main loop: it changes while the game is being played).
+uint32_t SyncCount();
 
 // Drawing for enhanced renderers (out: kPicW x kPicH, the screen at kScreenX / kScreenY):
 // the text screen with some cells swapped (cell 0..999 -> true and *ch / *col changed: draw those instead) ...
@@ -92,6 +94,8 @@ bool SaveState(std::vector<uint8_t>& out);
 void Snapshot(std::vector<uint8_t>& out);
 void Restore(const std::vector<uint8_t>& in);
 void SetQuiet(bool quiet);
+// After quiet frames that are kept (a skip): the SID given the registers as the game last wrote them.
+void SyncSid();
 bool LoadState(const std::vector<uint8_t>& in);
 bool Jammed(uint16_t* pc);                            // the CPU met an undocumented opcode (an error)
 

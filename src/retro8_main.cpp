@@ -24,6 +24,7 @@
 //                                         the enhanced renderer's in-between moments
 //   --framelog=F0:F1:<file.csv>           (headless) per frame: pixels changed, first / last changed row
 //   --passlog=<hex pc>:<file.csv>         (native) each pass of the loop at pc: "frame,cpu_cycles"
+//   --poke=F:<hex addr>:<hex value>        (native C64, headless) write a RAM byte before frame F runs (tests)
 //   --wav=<file.wav>                  (headless) dump the audio
 //   --userdata=<dir>                      save folder (default userdata next to the program)
 //   --from-launcher                       started by the launcher ("Return to launcher"; log in userdata\logs)
@@ -118,6 +119,9 @@ stick_fast = 0.8
 ship_control = direct
 # ... and its response: speed = (push past the dead zone) ^ curve (1 = proportional).
 ship_curve = 1
+# Voidrunner C64 enhanced: on = fire (A) let go outside play skips to the play - the start of a game, each level's
+# intro (not deaths, not GAME OVER).
+skip_intros = on
 )";
 
 const games8::Version* g_ver = nullptr;
@@ -221,6 +225,33 @@ bool Piloted() {
          settings::Str("ship_control", "direct") != "original";
 }
 float g_pilot_sx = 0, g_pilot_sy = 0;
+// Skipping to the play (games8::SkipAllowed, setting skip_intros): fire let go while the main loop hasn't run for a
+// while fast-forwards - the machine runs on, untouched, controls let go, its sound dropped - until it reaches the
+// main loop (kSkipCap frames at most). Quiet frames (no SID: ~0.3 ms each), the SID's registers put back after;
+// g_skip_ms of them a display frame (a fast-forward blur, not a stall; 0 = all at once - headless, deterministic).
+constexpr int kSkipCap = 4000, kSkipOut = 10;
+double g_skip_ms = 12;
+int g_out_of_play = 0;      // frames since the main loop last ran
+int g_skip_left = 0;        // > 0: skipping
+bool g_fire_was = false;
+int g_play_lives = -1;      // the lives byte in the last frame of play
+bool CanSkip() {
+  games8::SkipRule r;
+  if (!g_native || g_m == &kVic20 || g_m == &kVic20Matrix || settings::Str("skip_intros", "on") == "off" ||
+      !games8::Skip(*g_ver, &r))
+    return false;
+  const int lives = c64lite::Peek(r.lives);
+  if (c64lite::Peek(r.level_end)) return true;
+  return c64lite::Peek(r.busy) == 0 && lives != r.game_over && !(g_play_lives >= 0 && lives < g_play_lives);
+}
+void WatchSkip() {   // once a frame, before it runs: fire let go outside play starts a skip
+  const bool fire = g_buttons >> lr::B & 1;
+  if (g_fire_was && !fire && !g_skip_left && g_out_of_play >= kSkipOut && CanSkip()) {
+    std::fprintf(stderr, "skip: fast-forward to the play (out of play %d frames)\n", g_out_of_play);
+    g_skip_left = kSkipCap;
+  }
+  g_fire_was = fire;
+}
 void SetPilot() {
   if (g_m != &kC64Voidrunner) return;
   const bool on = Piloted();
@@ -264,8 +295,31 @@ void RunFrame() {
   }
   if (g_native) {
     SetPilot();
+    WatchSkip();
+    const uint32_t passes = c64lite::SyncCount();
     g_m->run_frame();
     g_ahead_due = true;
+    bool played = c64lite::SyncCount() != passes;
+    if (g_skip_left > 0 && !played) {   // fast-forward (the frame above ran as usual)
+      const uint64_t t0 = SDL_GetTicksNS();
+      g_m->set_joystick(0);
+      g_m->set_quiet(true);
+      for (; g_skip_left > 0 && !played; --g_skip_left) {
+        const uint32_t before = c64lite::SyncCount();
+        g_m->run_frame();
+        played = c64lite::SyncCount() != before;
+        if (g_skip_ms > 0 && double(SDL_GetTicksNS() - t0) / 1e6 >= g_skip_ms) break;
+      }
+      g_m->set_quiet(false);
+      c64lite::SyncSid();
+      g_m->set_joystick(g_buttons);
+      if (played) g_m->view_reset();   // (no glides from where things were before the jump)
+      if (played) std::fprintf(stderr, "skip: in play (%d frames skipped)\n", kSkipCap - g_skip_left);
+    }
+    if (played) g_skip_left = 0;
+    g_out_of_play = played ? 0 : g_out_of_play + 1;
+    games8::SkipRule r;
+    if (played && games8::Skip(*g_ver, &r)) g_play_lives = c64lite::Peek(r.lives);
   } else {
     lr::RunFrame();
   }
@@ -304,6 +358,8 @@ bool SaveState(std::vector<uint8_t>& o) { return g_native ? g_m->save(o) : lr::S
 bool LoadState(const std::vector<uint8_t>& i) {
   if (!g_native) return lr::LoadState(i);
   g_ahead_due = true;
+  g_skip_left = 0;
+  g_play_lives = -1;
   g_m->view_reset();
   g_have_prev_ahead = false;
   return g_m->load_state(i);
@@ -311,6 +367,8 @@ bool LoadState(const std::vector<uint8_t>& i) {
 void Reset() {
   std::string err;
   if (g_native) {
+    g_skip_left = 0;
+    g_play_lives = -1;
     g_m->view_reset();
     g_have_prev_ahead = false;
     g_m->load(g_native_image, &err);
@@ -819,6 +877,7 @@ void InstallMenu(bool from_launcher) {
   if (games8::NativePilot(*g_ver)) {
     p.Choice("Ship control", "ship_control", {"direct", "original"}, {"Direct (the stick moves it)", "Original steps"});
     p.Number("Ship speed curve (1 = proportional)", "ship_curve", 1.0, 4.0, 0.25, "%.2f", 1.0);
+    p.Choice("Skip intros (A)", "skip_intros", {"on", "off"}, {"On (fire skips to the play)", "Off"});
   }
   p.Binds();
   p.Header("PICTURE");
@@ -869,6 +928,8 @@ int main(int argc, char** argv) {
   std::vector<Shot> shots, savestates, loadstates, ramdumps;
   // --passlog=<hex pc>:<file.csv>  (native VIC-20) every pass of the loop at pc: frame, CPU cycles
   static FILE* passlog = nullptr;
+  struct Poke { int frame; uint16_t addr; uint8_t value; };
+  std::vector<Poke> pokes;
   uint16_t passlog_pc = 0;
   // --trace=F0:F1:<addr,addr,...>:<file.csv>  (headless) those bytes every frame from F0 to F1 (hex addresses)
   int trace0 = -1, trace1 = -1;
@@ -957,6 +1018,11 @@ int main(int argc, char** argv) {
     else if (a.rfind("--loadstate=", 0) == 0) loadstates.push_back(frame_file("--loadstate="));
     else if (a.rfind("--opt=", 0) == 0) kv("--opt=", opts);
     else if (a.rfind("--set=", 0) == 0) kv("--set=", sets);
+    else if (a.rfind("--poke=", 0) == 0) {
+      unsigned f = 0, ad = 0, va = 0;
+      std::sscanf(val("--poke=").c_str(), "%u:%x:%x", &f, &ad, &va);
+      pokes.push_back({int(f), uint16_t(ad), uint8_t(va)});
+    }
     else if (a.rfind("--press=", 0) == 0) {
       if (!timed("--press=", false, &t)) { std::fprintf(stderr, "unknown button in %s\n", a.c_str()); return 1; }
       g_presses.push_back(t);
@@ -1074,11 +1140,14 @@ int main(int argc, char** argv) {
 
   std::vector<int16_t> wav_samples;
   if (headless) {
+    emu::g_skip_ms = 0;   // (a skip all at once: the same frames every run)
     if (frames < 0) frames = 1500;
     const uint64_t t0 = SDL_GetTicksNS();
     for (int f = 0; f < frames; ++f) {
       g_frame_now = f;
       emu::SetButtons(ReadPad(nullptr, nullptr) | Scripted(f));
+      for (const Poke& pk : pokes)
+        if (pk.frame == f && emu::g_native && !emu::IsVic20()) c64lite::RamW()[pk.addr] = pk.value;
       for (auto& s : loadstates)
         if (s.frame == f && !LoadStateFile(s.path)) std::fprintf(stderr, "loadstate %s failed\n", s.path.c_str());
       const uint64_t t_emu = SDL_GetTicksNS();

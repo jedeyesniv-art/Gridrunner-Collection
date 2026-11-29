@@ -410,3 +410,17 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   push 63.7 passes a cell (original 63.8), first step on the push's frame (original: next), pictures 2-3 px every
   half frame (was 4/1 then 4/2), stops dead; 6000 busy frames: lives, levels, edges fine, no jams.
   tools/ship_track.py (a colour's box per --picdump picture).
+- Skip intros (2026-11-29, owner: "very important"): Voidrunner C64 enhanced, setting skip_intros = on (default; menu
+  CONTROLS "Skip intros (A)"). The game is out of its main loop ($6350) ~24 s at a game's start and each level ("ENTER
+  <name> LEVEL", the wipe, the field, the flashing, the formation flying in: delay loops, IRQ countdowns $60C2 ...),
+  so no patching: fire (RetroPad B = the pad's A) LET GO after >= 10 frames out of play fast-forwards the real machine,
+  controls released, until the CPU reaches the main loop (c64lite::SyncCount changes; cap 4000 frames) - the game as
+  it would have been, only sooner. Quiet frames (~0.17 ms each), then c64lite::SyncSid() (the registers as last
+  written - quiet frames don't feed reSID); ~12 ms of them per display frame (g_skip_ms; headless: all at once). A
+  title press starts the game and its release skips the intro. games8::Skip -> SkipRule {busy $4F02, lives $6534,
+  game_over $2F, level_end $45C0}: not while busy (a death's explosion) unless level_end (the level's fly-away +
+  next intro skip in one), not GAME OVER, not the respawn after a death (lives below the last play's: the death
+  path DECs $6534 at $6390 and replays the arrival, 60-100 frames - first version skipped those, 12 of 15 skips in
+  busy play). Measured: title -> play in ~1160 machine frames, ~0.2 s wall (window: ~19 presents); level end ->
+  level 2 play (lives +1); sound normal after. retro8 --poke=F:addr:val (native C64, tests: $45C0 = $4F02 = 1 ends
+  the level).

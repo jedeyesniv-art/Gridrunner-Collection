@@ -84,7 +84,8 @@ std::vector<int16_t> g_audio;
 double g_clock = 0;                      // frames run (Clock)
 bool g_quiet = false;                    // run-ahead frames: no sound
 void (*g_observer)(double) = nullptr;
-uint16_t g_sync_pc = 0;                  // the observer's moment: the CPU at this address (0: every slice)
+uint16_t g_sync_pc = 0;
+uint32_t g_sync_count = 0;                // (SyncCount)                  // the observer's moment: the CPU at this address (0: every slice)
 uint16_t g_free_pc = 0, g_pass_pc = 0, g_log_pc = 0;
 int g_pass_cycles = 0;
 bool g_pass_follow = false;
@@ -577,6 +578,7 @@ void RunFrame() {
     // (at the sync address: once a pass - not again when an IRQ taken there returns to it)
     if (g_observer && (g_sync_pc ? g.cpu.pc == g_sync_pc && !was_irq : slice >= kSliceCycles)) {
       slice = 0;
+      ++g_sync_count;
       g_observer(base + std::min(1.0, double(ran) / want));
     }
   }
@@ -627,6 +629,7 @@ void SetPassLog(uint16_t pc, void (*log)(uint32_t, uint32_t)) {
   g_log_cycles = 0;
 }
 double Clock() { return g_clock; }
+uint32_t SyncCount() { return g_sync_count; }
 void SetObserver(void (*observer)(double), uint16_t sync_pc) {
   g_observer = observer;
   g_sync_pc = sync_pc;
@@ -682,6 +685,9 @@ void Restore(const std::vector<uint8_t>& in) {
   std::memcpy(&g_clock, in.data() + sizeof g, sizeof g_clock);
 }
 void SetQuiet(bool quiet) { g_quiet = quiet; }
+void SyncSid() {
+  for (int r = 0; r < 25; ++r) g_sid.write(reSID::reg8(r), g.sid[r]);
+}
 bool LoadState(const std::vector<uint8_t>& in) {
   if (in.size() != sizeof g) return false;
   std::memcpy(&g, in.data(), sizeof g);

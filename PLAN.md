@@ -65,6 +65,7 @@ flash - owner). Next: enemies' own step rates (each has a timer); shots' 8 direc
 bars); Voidrunner keeps its own stick feel (pulse scheme - no PlayerPos yet).
 Direct ship control (2026-11-29, owner asked: "take over control of the ship"): built, see CLAUDE.md - owner pad
 test next (ship_curve; a short light flick settles back - no step; settle speed).
+Skip intros with A (2026-11-29, owner "very important"): built (CLAUDE.md) - owner test; other games' intros next?
 ### Matrix VIC-20 + C64 (native) - DONE 2026-11-29 (see CLAUDE.md; half slide added, owner). C64: owner test next.
 Then step 5 (per-game profile)
 ### Matrix VIC-20 (native) (owner 2026-11-29: GR VIC-20 enhanced is the template)

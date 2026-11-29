@@ -229,6 +229,18 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr) {
 
 bool NativePilot(const Version& v) { return std::string(v.id) == "voidrunner_c64_native"; }
 
+// Voidrunner C64: out of the main loop ($6350) for the title, the start of a game and each level (~24 s: "ENTER
+// <name> LEVEL", the wipe, the field, the formation flying in - delay loops and IRQ countdowns), a death
+// ($4F02 != 0 until the explosion is over: not skipped - fire is held through deaths) and GAME OVER (the lives
+// digit $6534 = $2F, "0" - 1: not skipped, it goes back to the title).
+// After the explosion the death path takes the lives digit down (DEC $6534 at $6390) and replays the formation's
+// arrival (~2 s: not skipped - measured 60-100 frames out of play); the level-complete path leaves it alone.
+bool Skip(const Version& v, SkipRule* rule) {
+  if (std::string(v.id) != "voidrunner_c64_native") return false;
+  *rule = {0x4F02, 0x6534, 0x2F, 0x45C0};   // ($45C0: set with $4F02 = 2 by the level's end, $45AC; cleared at $63A8)
+  return true;
+}
+
 const char* SystemName(System s) {
   switch (s) {
     case System::C64: return "Commodore 64";

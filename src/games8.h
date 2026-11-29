@@ -69,6 +69,12 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr);
 // Native versions whose ship we can steer directly (setting ship_control = direct: the stick moves it at its own
 // speed, the game follows - vr64view::SetPilot).
 bool NativePilot(const Version& v);
+// Native versions whose sequences before play can be skipped (setting skip_intros): fire let go while the game
+// isn't being played fast-forwards the machine to its main loop - the start of a game, a level's intro; not a death
+// (busy != 0: the explosion - but a level's end, level_end != 0, is skipped, fly-away and all), the respawn after it
+// (lives below their value in the last play) or GAME OVER (lives == game_over). False: none.
+struct SkipRule { uint16_t busy, lives; uint8_t game_over; uint16_t level_end; };
+bool Skip(const Version& v, SkipRule* rule);
 std::vector<std::string> ImageExts(System s);   // what to take out of a zip, in order of preference
 
 }  // namespace games8

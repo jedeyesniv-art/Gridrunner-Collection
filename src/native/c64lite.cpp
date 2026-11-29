@@ -32,7 +32,14 @@ struct State {
   uint8_t color[1024];   // colour RAM ($D800, 4 bits)
   uint8_t vic[64];       // $D000.. (mirrored every 64 bytes; $D012 / $D011 bit 7 written = the raster compare)
   uint8_t vic_irq;       // $D019's flags (bit 0: the raster reached the compare line)
+  // The registers the picture uses, line by line as the last frame set them (raster effects: Voidrunner changes the
+  // background every 3 lines from its raster IRQ): kLineRegs of them for each raster line; line_done = the lines
+  // filled so far this frame (a write at line L holds from L on).
+  uint8_t line_regs[312][6];
+  int line_done;
   int last_line;
+  uint16_t bgw[64], bgw_last[64];   // the raster lines of $D021 writes: this frame's, the last frame's
+  int bgw_n, bgw_last_n;
   uint8_t sid[32];       // $D400.. (the last value written to each register)
   uint8_t port_ddr, port_data;   // the 6510's $00 / $01 (memory banking)
   Cia cia1, cia2;
@@ -48,6 +55,10 @@ struct State {
   bool in_irq;           // in an interrupt's handler: until its RTI (the stack above irq_sp)
   uint8_t irq_sp;
   bool pass_on;          // the pass clock is counting (the game is in its main loop)
+  bool pass_wait;        // at the loop's top, waiting out the last pass's share (IRQs taken meanwhile)
+  uint16_t pass_hist[384];   // following: the last passes' CPU cycles (ring), their sum, how many
+  int pass_hist_at, pass_hist_n;
+  uint32_t pass_hist_sum;
   uint64_t pass_mt;      // machine time at the last pass's start
   int pass_real;         // the game's CPU cycles since then (the IRQs' not counted)
   bool prg_pending;      // the program waits for BASIC's READY
@@ -76,15 +87,43 @@ void (*g_observer)(double) = nullptr;
 uint16_t g_sync_pc = 0;                  // the observer's moment: the CPU at this address (0: every slice)
 uint16_t g_free_pc = 0, g_pass_pc = 0, g_log_pc = 0;
 int g_pass_cycles = 0;
+bool g_pass_follow = false;
+constexpr int kPassHist = 384;           // (following: the passes averaged - a whole number of the game's work cycles)
 constexpr int kPassOut = 16000;          // CPU cycles without a pass: out of the main loop
 void (*g_log)(uint32_t, uint32_t) = nullptr;
 uint32_t g_log_cycles = 0;
 
+// A pass's share of machine time: fixed, or following the game - the mean of the last kPassHist passes' own cycles
+// (the start value filling in until there are that many).
+int PassShare() {
+  if (!g_pass_follow) return g_pass_cycles;
+  const uint32_t sum = g.pass_hist_sum + uint32_t(kPassHist - g.pass_hist_n) * uint32_t(g_pass_cycles);
+  return int(sum / kPassHist);
+}
 int Lines() { return g_time.frame_cycles / g_time.line_cycles; }
-// The raster line: the frame's machine time so far, spread over its lines (the CPU's budget is the frame).
-int RasterLine() {
-  const double f = g.frame_want > 0 ? double(g.mt - g.frame_mt) / g.frame_want : 0.0;
-  return std::clamp(int(f * Lines()), 0, Lines() - 1);
+// The raster line: the frame's machine time so far (the CPU's budget is the frame), laid over the lines as a real
+// C64 gives the CPU its time - a whole line's cycles, but 23 on a bad line (every 8th of the screen's, by $D011's
+// vertical scroll). (Spread evenly, a raster IRQ handler's read of $D012 ~65 cycles in landed a line later than on
+// the machine: Voidrunner's chain, which adds 3 to what it reads, stepped 4 lines and ran 50 lines too far.)
+int RasterLine(int ahead = 0) {
+  static int table_lines = 0;
+  static uint16_t start[8][320];   // per vertical scroll: the CPU cycle each line starts at
+  const int lines = Lines();
+  if (table_lines != lines) {
+    for (int ys = 0; ys < 8; ++ys) {
+      int at = 0;
+      for (int l = 0; l < lines; ++l) {
+        start[ys][l] = uint16_t(at);
+        at += g_time.line_cycles - ((l >= 0x30 && l <= 0xF7 && (l & 7) == ys) ? 40 : 0);
+      }
+    }
+    table_lines = lines;
+  }
+  if (g.frame_want <= 0) return 0;
+  const double e = double(g.mt - g.frame_mt + uint64_t(ahead)) * g_time.CpuCycles() / g.frame_want;
+  const uint16_t* s = start[g.vic[0x11] & 7];
+  const int l = int(std::upper_bound(s, s + lines, uint16_t(std::min(e, 65535.0))) - s) - 1;
+  return std::clamp(l, 0, lines - 1);
 }
 
 // --- keyboard + joysticks: CIA 1 port A drives the keyboard's columns, port B reads its rows; joystick 2 is wired to
@@ -198,11 +237,22 @@ int DArea() {
   return (p & 4) ? 1 : 2;
 }
 
+// The registers kept per line: $D016 (multicolour), $D018 (screen / characters), $D020 - $D023 (colours).
+constexpr uint8_t kLineReg[6] = {0x16, 0x18, 0x20, 0x21, 0x22, 0x23};
+void FillLines(int to) {   // lines line_done + 1 .. to hold the registers as they are now
+  to = std::min(to, 311);
+  for (int l = g.line_done + 1; l <= to; ++l)
+    for (int k = 0; k < 6; ++k) g.line_regs[l][k] = g.vic[kLineReg[k]];
+  g.line_done = std::max(g.line_done, to);
+}
+
 uint8_t IoRead(uint16_t a) {
   if (a < 0xD400) {
     const int r = a & 0x3F;
-    if (r == 0x12) return uint8_t(RasterLine());
-    if (r == 0x11) return uint8_t((g.vic[0x11] & 0x7F) | (RasterLine() >> 8) << 7);
+    // (an absolute load reads on its 4th cycle: 3 after the instruction's start, which is the machine time we have -
+    // it decides whether a raster IRQ handler's read is still on the IRQ's line: Voidrunner's chain steps 4 lines)
+    if (r == 0x12) return uint8_t(RasterLine(3));
+    if (r == 0x11) return uint8_t((g.vic[0x11] & 0x7F) | (RasterLine(3) >> 8) << 7);
     if (r == 0x19) return uint8_t(g.vic_irq | 0x70 | ((g.vic_irq & g.vic[0x1A] & 0x0F) ? 0x80 : 0));
     if (r == 0x1A) return uint8_t(g.vic[0x1A] | 0xF0);
     return g.vic[r];
@@ -235,7 +285,11 @@ void Write(void*, uint16_t a, uint8_t v) {
     if (a < 0xD400) {
       const int r = a & 0x3F;
       if (r == 0x19) g.vic_irq &= uint8_t(~v & 0x0F);   // (acknowledged)
-      else g.vic[r] = v;
+      else {
+        if (r == 0x16 || r == 0x18 || (r >= 0x20 && r <= 0x23)) FillLines(RasterLine() - 1);   // (from this line on)
+        if (r == 0x21 && g.bgw_n < 64) g.bgw[g.bgw_n++] = uint16_t(RasterLine());
+        g.vic[r] = v;
+      }
     } else if (a < 0xD800) {
       g.sid[a & 0x1F] = v;
       if (!g_quiet) g_sid_writes.push_back({g.mt, uint8_t(a & 0x1F), v});
@@ -277,29 +331,56 @@ uint8_t VicRead(uint16_t va) {
 
 // The screen as the VIC shows it: standard / multicolour text from screen + colour memory and the character set
 // ($D018 picks both in the VIC's bank), the border round it.
-void RenderInto(lr::Frame& out, CellFn swap) {
+// The raster line of the picture's top row (the screen's first line, 51, is at kScreenY).
+constexpr int kTopLine = 51 - kScreenY;
+// The registers for picture row py (as the last frame had them on that line).
+const uint8_t* RowRegs(int py) {
+  static uint8_t now[6];
+  const int line = py + kTopLine;
+  if (g.line_done >= 311 && line >= 0 && line < 312) return g.line_regs[line];
+  for (int k = 0; k < 6; ++k) now[k] = g.vic[kLineReg[k]];   // (none recorded yet: as they are)
+  return now;
+}
+
+// The screen as the VIC shows it: standard / multicolour text from screen + colour memory and the character set
+// ($D018 picks both in the VIC's bank), the border round it - each pixel row with its own line's registers.
+void RenderInto(lr::Frame& out, CellFn swap, BgFn bgfn = nullptr) {
   out.width = kPicW;
   out.height = kPicH;
-  out.pixels.assign(size_t(kPicW) * kPicH, kPalette[g.vic[0x20] & 15]);
-  const uint8_t d018 = g.vic[0x18], d016 = g.vic[0x16];
-  const uint16_t screen = uint16_t((d018 >> 4) * 0x400), chars = uint16_t(((d018 >> 1) & 7) * 0x800);
-  const bool multi = (d016 & 0x10) != 0;
-  const uint32_t bg = kPalette[g.vic[0x21] & 15], bg1 = kPalette[g.vic[0x22] & 15], bg2 = kPalette[g.vic[0x23] & 15];
-  for (int row = 0; row < 25; ++row)
+  out.pixels.resize(size_t(kPicW) * kPicH);
+  static uint8_t cell_ch[1000], cell_cl[1000];
+  for (int c = 0; c < 1000; ++c) cell_cl[c] = g.color[c];
+  {
+    const uint16_t screen = uint16_t((g.vic[0x18] >> 4) * 0x400);
+    for (int c = 0; c < 1000; ++c) {
+      cell_ch[c] = VicRead(uint16_t(screen + c));
+      if (swap) swap(c, &cell_ch[c], &cell_cl[c]);
+    }
+  }
+  for (int py = 0; py < kPicH; ++py) {
+    const uint8_t* r = RowRegs(py);   // $D016 $D018 $D020 $D021 $D022 $D023
+    uint32_t* row_px = &out.pixels[size_t(py) * kPicW];
+    std::fill(row_px, row_px + kPicW, kPalette[r[2] & 15]);
+    const int sy = py - kScreenY;
+    if (sy < 0 || sy >= 200) continue;
+    const uint16_t chars = uint16_t(((r[1] >> 1) & 7) * 0x800);
+    const bool multi = (r[0] & 0x10) != 0;
+    uint32_t bg = kPalette[r[3] & 15];
+    if (bgfn) bgfn(py + kTopLine, &bg);
+    const uint32_t bg1 = kPalette[r[4] & 15], bg2 = kPalette[r[5] & 15];
+    const int row = sy / 8, y = sy % 8;
     for (int col = 0; col < 40; ++col) {
-      uint8_t ch = VicRead(uint16_t(screen + row * 40 + col)), cl = g.color[row * 40 + col];
-      if (swap) swap(row * 40 + col, &ch, &cl);
-      for (int y = 0; y < 8; ++y) {
-        uint32_t* px = &out.pixels[size_t(kScreenY + row * 8 + y) * kPicW + kScreenX + col * 8];
-        const uint8_t bits = VicRead(uint16_t(chars + ch * 8 + y));
-        if (multi && (cl & 8)) {
-          const uint32_t pal[4] = {bg, bg1, bg2, kPalette[cl & 7]};
-          for (int x = 0; x < 8; x += 2) px[x] = px[x + 1] = pal[(bits >> (6 - x)) & 3];
-        } else {
-          for (int x = 0; x < 8; ++x) px[x] = (bits & (0x80 >> x)) ? kPalette[cl] : bg;
-        }
+      const uint8_t ch = cell_ch[row * 40 + col], cl = cell_cl[row * 40 + col];
+      uint32_t* px = row_px + kScreenX + col * 8;
+      const uint8_t bits = VicRead(uint16_t(chars + ch * 8 + y));
+      if (multi && (cl & 8)) {
+        const uint32_t pal[4] = {bg, bg1, bg2, kPalette[cl & 7]};
+        for (int x = 0; x < 8; x += 2) px[x] = px[x + 1] = pal[(bits >> (6 - x)) & 3];
+      } else {
+        for (int x = 0; x < 8; ++x) px[x] = (bits & (0x80 >> x)) ? kPalette[cl & 15] : bg;
       }
     }
+  }
 }
 
 void Render() { RenderInto(g_frame, nullptr); }
@@ -334,6 +415,15 @@ bool Load(const std::string& prg, uint16_t start, std::string* err) {
   if (!LoadRoms(err)) return false;
   std::vector<uint8_t> d;
   if (!ReadFile(prg, &d) || d.size() < 3) { *err = "can't read " + prg; return false; }
+  if (d.size() >= 0x60 && std::memcmp(d.data(), "C64", 3) == 0) {   // a T64 tape image: its first program
+    const uint8_t* e = &d[0x40];
+    const uint16_t s0 = uint16_t(e[2] | e[3] << 8), e0 = uint16_t(e[4] | e[5] << 8);
+    const size_t off = size_t(e[8] | e[9] << 8 | e[10] << 16), len = size_t(uint16_t(e0 - s0));
+    if (off + len > d.size() || len == 0) { *err = prg + ": a T64 with no program"; return false; }
+    std::vector<uint8_t> p = {uint8_t(s0), uint8_t(s0 >> 8)};
+    p.insert(p.end(), d.begin() + long(off), d.begin() + long(off + len));
+    d.swap(p);
+  }
   const uint16_t at = uint16_t(d[0] | d[1] << 8);
   if (at + d.size() - 2 > 0x10000) { *err = prg + " doesn't fit in memory"; return false; }
   std::memset(&g, 0, sizeof g);
@@ -380,7 +470,9 @@ void RunFrame() {
   const int want = cpu_cycles - g.cpu_carry;   // (the last frame's last instruction ran over by cpu_carry)
   const uint64_t start = g.mt;
   g.frame_mt = g.mt;
+  g.line_done = -1;
   g.frame_want = want;
+  g.bgw_n = 0;
   // the observer told the clock (the frame's CPU work spread over its time): each time the CPU reaches the sync
   // address (the top of the game's main loop - its variables are all settled there), else after every slice
   const double base = g_clock;
@@ -398,9 +490,11 @@ void RunFrame() {
       CiaTick(g.cia2, ticks);
     }
     const int line = RasterLine();
-    if (line != g.last_line) {
+    if (line != g.last_line) {   // the raster passed the compare line (time may jump lines: the pass clock's top-ups)
+      const int cmp = g.vic[0x12] | (g.vic[0x11] & 0x80) << 1;
+      const bool passed = line > g.last_line ? (cmp > g.last_line && cmp <= line) : (cmp > g.last_line || cmp <= line);
+      if (passed) g.vic_irq |= 1;
       g.last_line = line;
-      if (line == (g.vic[0x12] | (g.vic[0x11] & 0x80) << 1)) g.vic_irq |= 1;
     }
   };
   while (ran < want && !g.cpu.jammed) {
@@ -408,6 +502,21 @@ void RunFrame() {
     g.cpu.irq_line = CiaIrq(g.cia1) || (g.vic_irq & g.vic[0x1A] & 0x0F);
     const bool nmi = CiaIrq(g.cia2);
     const bool takes_irq = !g.in_irq && g.cpu.irq_line && !(g.cpu.p & 0x04);
+    // A pass starts when the last one's share is spent: the time passes as a CPU waiting at the loop's top would
+    // spend it - a few cycles at a time, an IRQ taken the moment it comes (its handler outside the share). (Jumping
+    // the time at once held each raster IRQ to the next pass: Voidrunner's 3-line chain ran 5.5 lines a step.)
+    if (g.pass_wait && !g.in_irq && !takes_irq) {
+      const uint64_t to = g.pass_mt + uint64_t(PassShare());
+      if (to > g.mt) {
+        advance(int(std::min<uint64_t>(to - g.mt, 4)));
+        continue;
+      }
+      g.pass_wait = false;
+      g.pass_on = true;
+      g.pass_mt = g.mt;
+      g.pass_real = 0;
+    }
+    const bool was_irq = g.in_irq;
     const int n = m6502::Step(g.cpu, kBus);
     if (takes_irq) {   // its handler runs until RTI: the machine's time, not the game's
       g.in_irq = true;
@@ -431,7 +540,7 @@ void RunFrame() {
       if (g.pass_real > kPassOut) {
         g.pass_on = false;
       } else {
-        const uint64_t to = g.pass_mt + uint64_t(std::min(g.pass_real, g_pass_cycles));
+        const uint64_t to = g.pass_mt + uint64_t(std::min(g.pass_real, PassShare()));
         d = int(to > g.mt ? to - g.mt : 0);
       }
     }
@@ -441,14 +550,24 @@ void RunFrame() {
       if (g.pass_on) g.pass_mt += uint64_t(d);     // (the pass's share doesn't pay for it)
     }
     if (!nmi && CiaIrq(g.cia2)) g.cpu.nmi_pending = true;   // (CIA 2 drives the NMI: an edge)
-    if (g_pass_pc && !g.in_irq && g.cpu.pc == g_pass_pc) {   // a pass starts: the last one took exactly its share
+    // the CPU reached the loop's top (not back there by an IRQ's RTI): the next pass starts once this one's share is
+    // spent (above)
+    if (g_pass_pc && !g.in_irq && !was_irq && !takes_irq && g.cpu.pc == g_pass_pc && !g.pass_wait) {
       if (g.pass_on) {
-        const uint64_t to = g.pass_mt + uint64_t(g_pass_cycles);
-        if (to > g.mt) advance(int(to - g.mt));
+        g.pass_wait = true;
+        if (g_pass_follow) {   // (this pass joins the average)
+          uint16_t& h = g.pass_hist[g.pass_hist_at];
+          if (g.pass_hist_n == kPassHist) g.pass_hist_sum -= h;
+          else ++g.pass_hist_n;
+          h = uint16_t(g.pass_real);
+          g.pass_hist_sum += h;
+          g.pass_hist_at = (g.pass_hist_at + 1) % kPassHist;
+        }
+      } else {
+        g.pass_on = true;
+        g.pass_mt = g.mt;
+        g.pass_real = 0;
       }
-      g.pass_on = true;
-      g.pass_mt = g.mt;
-      g.pass_real = 0;
     }
     if (g_free_pc && g.cpu.pc == g_free_pc) {
       g.in_free = true;
@@ -461,6 +580,9 @@ void RunFrame() {
     }
   }
   if (g_observer && !g_sync_pc) g_observer(base + 1.0);
+  FillLines(311);
+  std::memcpy(g.bgw_last, g.bgw, sizeof g.bgw);
+  g.bgw_last_n = g.bgw_n;
   g_clock = base + 1;
   g.cpu_carry = ran - want;
   if (g_quiet) { Render(); return; }
@@ -492,10 +614,11 @@ void RunFrame() {
 
 void SetNtsc(bool ntsc) { g_time = ntsc ? kNtsc : kPal; }
 void SetFreeRoutine(uint16_t pc) { g_free_pc = pc; }
-void SetPassClock(uint16_t pc, int cycles) {
-  if (pc != g_pass_pc) g.pass_on = false;
+void SetPassClock(uint16_t pc, int cycles, bool follow) {
+  if (pc != g_pass_pc) g.pass_on = g.pass_wait = false;
   g_pass_pc = pc;
   g_pass_cycles = cycles;
+  g_pass_follow = follow;
 }
 void SetPassLog(uint16_t pc, void (*log)(uint32_t, uint32_t)) {
   g_log_pc = log ? pc : 0;
@@ -508,6 +631,12 @@ void SetObserver(void (*observer)(double), uint16_t sync_pc) {
   g_sync_pc = sync_pc;
 }
 void RenderScreen(lr::Frame& out, CellFn swap) { RenderInto(out, swap); }
+void RenderScreen(lr::Frame& out, CellFn swap, BgFn bg) { RenderInto(out, swap, bg); }
+int BgWriteLines(const uint16_t** lines) {
+  *lines = g.bgw_last;
+  return g.bgw_last_n;
+}
+uint32_t Rgb(int color) { return kPalette[color & 15]; }
 
 void DrawGlyph(lr::Frame& out, int x0, int y0, uint8_t ch, uint8_t cl) {
   const uint8_t d018 = g.vic[0x18], d016 = g.vic[0x16];

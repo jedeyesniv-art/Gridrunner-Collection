@@ -39,7 +39,7 @@ const Timing& Time();
 constexpr int kPicW = 384, kPicH = 272, kScreenX = 32, kScreenY = 36;
 
 // The ROMs' folder (kernal-901227-03.bin, basic-901226-01.bin, chargen-901225-01.bin), then a BASIC program (.prg at
-// $0801 - a SYS line): the machine boots, the program is put in RAM when BASIC is READY and RUN typed (as VICE's
+// $0801 - a SYS line - or a T64 tape image's first program): the machine boots, the program is put in RAM when BASIC is READY and RUN typed (as VICE's
 // autostart; the boot runs inside Load, unseen). (`start` is unused - kept for the callers.)
 void SetRomDir(const std::string& dir);
 bool Load(const std::string& prg, uint16_t start, std::string* err);
@@ -60,7 +60,13 @@ void SetObserver(void (*observer)(double clock), uint16_t sync_pc = 0);
 // Drawing for enhanced renderers (out: kPicW x kPicH, the screen at kScreenX / kScreenY):
 // the text screen with some cells swapped (cell 0..999 -> true and *ch / *col changed: draw those instead) ...
 using CellFn = bool (*)(int cell, uint8_t* ch, uint8_t* col);
+// (bg: each raster line's background colour, as the last frame had it - may be changed, an RGB)
+using BgFn = void (*)(int line, uint32_t* rgb);
 void RenderScreen(lr::Frame& out, CellFn swap);
+void RenderScreen(lr::Frame& out, CellFn swap, BgFn bg);
+// The raster lines of the last frame's $D021 writes, in order (raster bars: where each starts).
+int BgWriteLines(const uint16_t** lines);
+uint32_t Rgb(int color);   // the palette
 // ... and one character at any pixel of the screen area (x, y from the screen's top left; may be off the cells),
 // its set pixels only.
 void DrawGlyph(lr::Frame& out, int x, int y, uint8_t ch, uint8_t col);
@@ -69,7 +75,9 @@ void DrawGlyph(lr::Frame& out, int x, int y, uint8_t ch, uint8_t col);
 // routine's, or under the pass clock a pass's even share of the GAME's work plus the IRQs' real time (the KERNAL's
 // IRQ is the machine's, and its cost changes with the controls held - it stays as it is).
 void SetFreeRoutine(uint16_t pc);
-void SetPassClock(uint16_t pc, int cycles);
+// follow: a pass's share is the mean of the last 384 passes' own cycles (cycles: the start), not fixed - the game's
+// own speed kept whatever it's doing (busy: slower, as the machine), the passes evened within it.
+void SetPassClock(uint16_t pc, int cycles, bool follow = false);
 // (the log's cycles: the game's own - the IRQs' and a free routine's left out)
 void SetPassLog(uint16_t pc, void (*log)(uint32_t cpu_cycles, uint32_t frame));
 

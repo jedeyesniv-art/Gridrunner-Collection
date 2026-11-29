@@ -341,4 +341,55 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
 - mx_view (src/native/mx_view.*): one Matrix renderer, a Config per machine (screen, grid's last column 20 / 38,
   main loop, pass cycles, half-step passes, grid colour 2 / 6, the machine's calls); mx20view::Install /
   mx64view::Install pick it, the rest is mxview::. VIC-20 pictures byte-identical after the move.
+- Native Voidrunner C64 (2026-11-29, owner: "smooth and legible" the priority): voidrunner_c64_native runs the tape's
+  program (Voidrunner_C64_EN.zip -> VOIDRUNN.T64; c64lite reads a T64's first program) on the real-ROM c64lite,
+  joystick port 2, PAL only. Speed = VICE: 36.55 vs 36.39 main-loop passes a frame over 5,400 busy frames.
+  c64lite now: VIC raster IRQs (the compare fires when the raster PASSES the line - the pass clock's top-ups jump
+  lines; landing-only missed most of Voidrunner's 51-a-frame chain under even pace) and per-line registers for the
+  picture ($D016 $D018 $D020-$D023 recorded by raster line at each write, each pixel row drawn with its line's):
+  Voidrunner's raster IRQ ($0314 -> $5C14) sets $D021 every 3 lines from the table $5C98 (the grey bars, the
+  yellow line, the title's rainbow); its last IRQ ($5C45, X = $32) does the frame's work (sound $6C09, joystick
+  $5FBA, ...) - ~9,700 cycles a frame, half the CPU.
+- Voidrunner C64 variables (our disassembly of logs/vr64/ram3000.bin, tools/dis6502.py): main loop $6350 (JSR $677E
+  ships every 64 passes ($677C counts down - passes a frame from it), $68D8 shots every 24, $47B6 enemies every 48,
+  $506F colours; $4F02 = the life is over). Ships: 4 formation cells, column $659C + k, row $65A0 + k, state $65A4 + k
+  (negative: gone), drawn by $66E6 as character $E0 + state (slot 0 green, the rest red). Shots: column $68CB + k
+  ($FF none), row $68CF + k, life $68D3 + k, direction $69FE + k (deltas $68B3 / $68BB: 8 ways). Enemies: 32 slots,
+  column $4396 + k (negative: none - stale slots keep coordinates), row $43B6 + k, type $43D6 + k (behaviour routine
+  via $44E7 / $44F7), timer $4416 + k. Background: $640F's erase draws the star pattern, character
+  $6450[row & 3] + (column & 3), colour 8. Screen $0400, 40 x 24 (status row 24), charset $2000.
+- vr64_view (smooth look): ships, shots, enemies glide (trail); read at $6350. The ships are drawn from their own
+  variables (the formation's cells are side by side: mid-move a slot's old cell shows the next ship - drawing from the
+  screen made a ship jump a cell ahead and back) with every $E0-$E7 character hidden; other things draw their
+  screen character, and the same character in an untracked neighbouring cell is hidden (drawn a step ahead mid-pass).
+  Pass clock {$6350, 222}: passes are very uneven (median 98 cycles, up to 15,948 - the enemy batch) and the IRQs'
+  time is outside the share; the pass log's mean (197) ran play 23% fast, so calibrated on the in-play passes a frame
+  (two seeds: even 37.7 vs original 36.3 at 215). Green ship, busy play, run-ahead 0 / 3: moves in 278 of 491
+  pictures, <= 8 px a picture, no multi-cell jumps (original: 80 moves, 8-10 px jumps).
+- Voidrunner C64 raster chain (2026-11-29, owner: the top pattern "strobing", the bottom one missing). The chain
+  ($5C14: at each IRQ $D021 = $5C98[X], next compare = $D012 read + 3; X = 0..$32 from line 50, the last does the
+  frame's work) must step 4 lines (an entry is half a character row: the laser's row test is entry / 2): on the
+  machine the handler reads $D012 ~65-68 cycles after the IRQ - always the next line. Three faults in c64lite: (1)
+  the pass clock topped machine time up at once at a pass's start, so an IRQ due mid-pass waited for the next pass
+  (329 cycles a step): the chain plus the frame's work outran the frame and ran every OTHER frame (the strobe). Now
+  the pass waits at the loop's top 4 cycles at a time and takes IRQs as they come (pass_wait; an IRQ's RTI back to
+  the loop's top isn't a new pass). (2) The raster spread the CPU's cycles evenly over the lines; now each line has
+  its cycles, 23 on a bad line (by $D011's scroll). (3) A load reads on its last cycle: $D011 / $D012 reads are 3
+  cycles on. After: the chain's entries at 50, 54, 58 ... every frame, bars top and bottom fixed on their lines (line
+  195 in every picture). Native vs VICE ($677C, original pace): 38.4 / 35.1 / 33.4 / 33.8 vs 39.1 / 34.8 / 33.3 /
+  33.4 passes a frame; GR C64 3.118 vs 3.111 frames a cell; Matrix C64 original idle 105.4 / held 87.1 (unchanged).
+- Voidrunner C64 laser ($506F every $C0 passes): a background band = one table entry; entry $505F (0..47) in colour
+  $5061[entry & 7] (the "rainbow" is by position), the entry's own value in $506D ($FF: none). Every $506B steps a
+  zap at $5060 flashes $5061[$506C & 7] for 7 steps ($506C counts down after the write; its value in $506E) and kills
+  a ship on row entry / 2 ($4F02 = 1). vr64_view (smooth): the laser a leading glide track (lane 0..47), drawn at a
+  fractional entry - the lines from the frame's $D021 writes (c64lite::BgWriteLines), edges blended by coverage -
+  its colour fading from the entry's to the next one's; the zap flashes HARD, the game's colours (owner: faded, it
+  read as appearing a second late and killed him - it starts on the laser's own row, so it only shows once the
+  laser moves on); the hidden entries in their own colours (c64lite::RenderScreen's BgFn: each line's background, RGB). Measured: original
+  steps 4 lines every ~5 frames; smooth moves ~0.4 line a picture (120 Hz), no jumps.
+- Voidrunner C64 pass share FOLLOWS the game (c64lite SetPassClock follow; games8 NativePassClock *follow): the mean
+  of the last 384 passes' own cycles (a whole number of its 24 / 48 / 64-pass work cycles: no ripple; start 222).
+  A fixed share can't fit: a pass's cost follows how much is alive (2-3x over a game) - 222 ran busy play 12-17%
+  fast or slow by seed, and runs with different seeds play different games, so passes a frame can't calibrate it.
+  Matrix keeps its fixed 188 (owner-approved feel).
 

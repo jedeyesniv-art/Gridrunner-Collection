@@ -58,6 +58,11 @@ disassembly: we disassemble it ourselves, the C16 version's structure as the gui
    screen + PAL cart patch; laser slowdown removed (free routine); ship in steps; ship run-ahead 1 (rest 3); pass
    clock (pace even). Droids gliding ahead was tried and dropped (they seemed to dodge shots).
 
+### Voidrunner C64 (native) - first pass 2026-11-29 (owner: smooth + legible): boots, speed = VICE, raster bars,
+glide (ships / shots / enemies), even pace. Owner: "good first step"; the bars strobed (FIXED: the raster chain ran
+every other frame), the laser jerky with a jarring rainbow (FIXED: glides, colours fade; the zap keeps its hard
+flash - owner). Next: enemies' own step rates (each has a timer); shots' 8 directions; legibility (colours on the
+bars); Voidrunner keeps its own stick feel (pulse scheme - no PlayerPos yet).
 ### Matrix VIC-20 + C64 (native) - DONE 2026-11-29 (see CLAUDE.md; half slide added, owner). C64: owner test next.
 Then step 5 (per-game profile)
 ### Matrix VIC-20 (native) (owner 2026-11-29: GR VIC-20 enhanced is the template)

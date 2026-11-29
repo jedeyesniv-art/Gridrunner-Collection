@@ -49,6 +49,9 @@ const std::vector<Version>& All() {
       // work (colour bars, sound, joystick read) runs every other frame - the bars blink at 30 Hz.
       {"voidrunner_c64", "voidrunner", "Voidrunner (Commodore 64)", System::C64, {"Voidrunner_C64_EN.zip"},
        {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "2"}}, false, {}, false, 1, /*pal_only*/ true},
+      // Native (emulation++): the same tape's program on our 6502 in c64lite (the real ROMs); joystick port 2.
+      {"voidrunner_c64_native", "voidrunner", "Voidrunner (Commodore 64, enhanced)", System::C64,
+       {"Voidrunner_C64_EN.zip"}, {}, false, {}, true, 2, /*pal_only*/ true},
       // MSX (blueMSX on the free C-BIOS): the owner's disk (Voidrunner_MSX_EN.zip: a NO$MSX 720K .dsk, AUTOEXEC.BAS
       // = BLOAD "voidru.bin",R - the Mastertronic tape game on disk) needs MSX BASIC + a disk ROM, which C-BIOS hasn't,
       // so VOIDRU.BIN is made a 32 KB cartridge that copies it to $8440-$D560 and jumps there
@@ -136,7 +139,8 @@ uint16_t NativeFreeRoutine(const Version& v) {
   return 0;
 }
 
-bool NativePassClock(const Version& v, uint16_t* pc, int* cycles) {
+bool NativePassClock(const Version& v, uint16_t* pc, int* cycles, bool* follow) {
+  if (follow) *follow = false;
   // Gridrunner VIC-20 (the HES cart): the main loop at $A208 (9 JSRs, JMP $AF57 -> JSR $AF2C, JMP $A208). Measured
   // over 5000 frames of busy play, the laser's redraw free: 216 cycles a pass typically, 228 on average (74 passes an
   // NTSC frame, 97 a PAL one) - 1 in 100 over 900, some 3,600 - 14,000.
@@ -159,6 +163,17 @@ bool NativePassClock(const Version& v, uint16_t* pc, int* cycles) {
   if (std::string(v.id) == "matrix_c64_native") {
     *pc = 0x83C4;
     *cycles = 188;
+    return true;
+  }
+  // Voidrunner C64: its main loop $6350 (4 JSRs - ships every 64 passes, shots 24, enemies 48 - and the life-over
+  // check). Very uneven: median 98 cycles a pass, 1 in 100 over 2,300 (the enemy batch: up to 15,948), 1 to 80
+  // passes a frame. A pass's cost follows how much is alive (2 to 3 times over a game), so no one share fits: a
+  // fixed one ran busy play 13-17% fast or slow by seed. The share follows the game (c64lite: the mean of the last
+  // 384 passes, starting at 222) - the original's speed, busy or not, evenly paced.
+  if (std::string(v.id) == "voidrunner_c64_native") {
+    *pc = 0x6350;
+    *cycles = 222;
+    if (follow) *follow = true;
     return true;
   }
   return false;

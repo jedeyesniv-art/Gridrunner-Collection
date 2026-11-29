@@ -55,6 +55,7 @@
 #include "native/gr64_view.h"
 #include "native/gr20_view.h"
 #include "native/mx_view.h"
+#include "native/vr64_view.h"
 #include "native/vic20lite.h"
 #include "menu.h"
 #include "pads.h"
@@ -189,6 +190,14 @@ const Native kC64Matrix{
     c64lite::kPicW, c64lite::kPicH, {c64lite::kScreenX, c64lite::kScreenY, 320, 200},
     mx64view::Install, mxview::Reset, mxview::Render, c64lite::Snapshot, c64lite::Restore, c64lite::SetQuiet,
     mxview::Snapshot, mxview::Restore, mxview::Reconcile, mxview::SetShipFrom};
+const Native kC64Voidrunner{
+    c64lite::SetNtsc, [](const std::string& i, std::string* e) { return c64lite::Load(i, 0, e); },
+    [] { return c64lite::Time().Fps(); }, 384.0 * 0.936 / 272.0,
+    [](uint16_t b) { c64lite::SetJoystick(g_ver->joy_port, b); }, c64lite::SetKeyboard, c64lite::RunFrame,
+    c64lite::Audio, c64lite::LastFrame, c64lite::SaveState, c64lite::LoadState, c64lite::Peek, c64lite::Clock,
+    c64lite::kPicW, c64lite::kPicH, {c64lite::kScreenX, c64lite::kScreenY, 320, 200},
+    vr64view::Install, vr64view::Reset, vr64view::Render, c64lite::Snapshot, c64lite::Restore, c64lite::SetQuiet,
+    vr64view::Snapshot, vr64view::Restore, vr64view::Reconcile, vr64view::SetShipFrom};
 const Native* g_m = nullptr;   // the native machine, else null (a libretro core)
 bool IsVic20() { return g_m == &kVic20 || g_m == &kVic20Matrix; }
 bool g_native = false;
@@ -219,7 +228,8 @@ void RunFrame() {
   if (g_native) {   // (the settings may change in the menu)
     uint16_t pc = 0;
     int cycles = 0;
-    const bool even = settings::Str("pace", "even") != "original" && games8::NativePassClock(*g_ver, &pc, &cycles);
+    bool follow = false;
+    const bool even = settings::Str("pace", "even") != "original" && games8::NativePassClock(*g_ver, &pc, &cycles, &follow);
     // (the even pace always keeps the laser's redraw free: a pass that long would leave the clock)
     const uint16_t free_pc = !even && settings::Str("laser_slowdown", "removed") == "original"
                                  ? 0 : games8::NativeFreeRoutine(*g_ver);
@@ -227,7 +237,7 @@ void RunFrame() {
       vic20lite::SetPassClock(even ? pc : 0, cycles);
       vic20lite::SetFreeRoutine(free_pc);
     } else {
-      c64lite::SetPassClock(even ? pc : 0, cycles);
+      c64lite::SetPassClock(even ? pc : 0, cycles, follow);
       c64lite::SetFreeRoutine(free_pc);
     }
   }
@@ -1002,7 +1012,10 @@ int main(int argc, char** argv) {
   if (emu::g_native) {
     emu::g_native_image = image;
     const bool vic20 = g_ver->system == games8::System::Vic20, matrix = std::string(g_ver->game) == "matrix";
-    emu::g_m = vic20 ? (matrix ? &emu::kVic20Matrix : &emu::kVic20) : (matrix ? &emu::kC64Matrix : &emu::kC64);
+    const bool voidrunner = std::string(g_ver->game) == "voidrunner";
+    emu::g_m = vic20       ? (matrix ? &emu::kVic20Matrix : &emu::kVic20)
+               : voidrunner ? &emu::kC64Voidrunner
+                            : (matrix ? &emu::kC64Matrix : &emu::kC64);
     vic20lite::SetRomDir((base / "roms" / "vic20").string());
     c64lite::SetRomDir((base / "roms" / "c64").string());
     emu::g_m->set_keyboard(KeyHeld);

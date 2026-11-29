@@ -22,6 +22,9 @@ const std::vector<Version>& All() {
       {"gridrunner_vic20_cart", "gridrunner", "Gridrunner (VIC-20)", System::Vic20,
        {"gridrunner-vic20-cart.prg"},
        {{"vice_vic20_model", "VIC20 PAL"}, {"vice_vic20_memory_expansions", "none"}}},
+      // Native (emulation++): the same cartridge on our 6502 in vic20lite (the machine's real ROMs, VICE's copies).
+      {"gridrunner_vic20_native", "gridrunner", "Gridrunner (VIC-20, enhanced)", System::Vic20,
+       {"gridrunner-vic20-cart.prg"}, {}, false, {}, true, 1},
       {"gridrunner_a8", "gridrunner", "Gridrunner (Atari 8-bit)", System::Atari8, {"gridrunner-atari8.zip", "gridrunner.xex"},
        {{"atari800_system", "800XL (64K)"}, {"atari800_internalbasic", "disabled"}, {"atari800_ntscpal", "PAL"}}},
       {"matrix_c64", "matrix", "Matrix (Commodore 64)", System::C64, {"matrix-c64.prg"},
@@ -95,6 +98,7 @@ bool FillBox(const Version& v, Box* box) {
       // 22 characters of 16: the zapper's lane on the left, the grid to the right edge - 16 black on the right to
       // balance it, and 5 above and below (owner); past the picture is black
       {"gridrunner_vic20_cart", {352, 184, 0, -5, 368, 178}},
+      {"gridrunner_vic20_native", {416, 232, 32, 19, 368, 178}},   // (vic20lite's picture: the screen at 32, 24)
       {"gridrunner_a8", {336, 240, 8, 24, 320, 176}},           // (the 320 x 192 playfield's top 22 rows)
   };
   for (const auto& b : boxes)
@@ -112,6 +116,11 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr) {
   if (id == "gridrunner_c64" || id == "gridrunner_c64_native") {   // previousX/YPosition (the ship's cell)
     *x_addr = 0x0B;
     *y_addr = 0x0C;
+    return true;
+  }
+  if (id == "gridrunner_vic20_cart" || id == "gridrunner_vic20_native") {   // oldXPos / oldYPos (the ship's cell)
+    *x_addr = 0x08;
+    *y_addr = 0x07;
     return true;
   }
   return false;

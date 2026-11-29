@@ -25,7 +25,7 @@ Route: the game's own 6502 code on our core inside a minimal machine (CLAUDE.md 
 sound / controls around it, hooks where we change behaviour. Verify against VICE with retro8 --trace.
 (Gridrunner VIC-20 ships as the HES cartridge since 2026-11-28 - owner; a native port would follow mwenge's tape
 disassembly, which is the same program at $1000, then carry the cartridge's differences.)
-Order: Gridrunner C64 -> Matrix C64 -> Voidrunner C16 -> Gridrunner VIC-20 -> Voidrunner C64 (no published
+Order: Gridrunner C64 -> Gridrunner VIC-20 (moved up 2026-11-29) -> Matrix C64 -> Voidrunner C16 -> Voidrunner C64 (no published
 disassembly: we disassemble it ourselves, the C16 version's structure as the guide).
 
 ### Gridrunner C64: done
@@ -34,16 +34,26 @@ disassembly: we disassemble it ourselves, the C16 version's structure as the gui
 
 ### Gridrunner C64: next
 1. FIRST PASS DONE (2026-11-28, owner to test the feel): smooth motion - src/native/gr64_view (setting look = smooth /
-   original). Left: widescreen, owner's verdict on the glide lag (a glide lasts one step, so things show up to a step
+   original). Left: owner's verdict on the glide lag (a glide lasts one step, so things show up to a step
    behind the game: ship ~3-4 frames), lasers / bombs / explosions seen in play.
    Enhanced renderer: read the game's state from RAM (ship $0B/$0C, bullet $10/$11, droids $1100 / $1200 / $1300
    arrays, zappers $15 / $16, lasers, pods = screen chars) and draw objects gliding between cells - an interpolated,
-   unlocked frame rate; widescreen (the 40-column grid centred, the sides dressed); CRT on top. Keep the plain
+   unlocked frame rate; CRT on top. No widescreen (owner 2026-11-29: Zoom fill already does it). Keep the plain
    character picture as an option ("Original look").
 2. Proportional stick: hook UpdateShipPosition ($8471: DEC $0D / BEQ - the ship steps every ~129 main-loop passes)
    so deflection sets the step rate; keep the original timing at full push and on the d-pad.
 3. Owner test vs the emulated C64 version (sound, speed, feel). Then Matrix C64 (same machine; source in
    reference/matrix).
+
+### Gridrunner VIC-20 (native) - moved up by the owner 2026-11-29 ("the first version")
+1. DONE: vic20lite (real ROMs, VIAs, VIC picture, VICE's VIC sound) running the HES cartridge; speed, sound level and
+   save states checked against xvic; in the launcher as "VIC-20, enhanced"; stick curve via $08 / $07.
+2. Owner test vs the emulated VIC-20 version.
+3. DONE (2026-11-29, owner to judge): smooth look - src/native/gr20_view (glide.h shared with the C64's).
+   Run-ahead for the native versions (setting run_ahead, default 3 - owner).
+   Grid stick (light push = one cell a flick, hard push = fast 8-way): owner to test; then each other version gets
+   its PlayerPos (Matrix, Voidrunner ...) so it can use the grid stick too.
+4. Release: ship buildomsic20 with retro8.exe.
 
 ## Phase 3: reused games
 - Super Gridrunner: stripped llamatron.exe (SGR only, remaster + run-ahead kept), sources vendored here.

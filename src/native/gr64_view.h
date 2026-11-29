@@ -12,12 +12,18 @@
 // cell (wrapping, a new life) is placed at once.
 #pragma once
 
+#include <cstdint>
+#include <vector>
+
 #include "lr_host.h"   // lr::Frame
 
 namespace gr64view {
 
 void Install();                                  // become c64lite's observer
 void Reset();                                    // forget the tracks (a restart, a loaded state)
+// Run-ahead: the tracks as they are, and back (the frames run ahead add their steps; the real ones mustn't keep them).
+void Snapshot(std::vector<uint8_t>& out);
+void Restore(const std::vector<uint8_t>& in);
 // The picture at `clock` (c64lite::Clock() frames; the last frame run spans Clock() - 1 .. Clock()).
 void Render(lr::Frame& out, double clock);
 

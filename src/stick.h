@@ -37,4 +37,38 @@ class Pulse {
   int dir_ = 0;   // the pulse's direction
 };
 
+// Grid games (the player's cell is known: games8::PlayerPos): two ways of moving on one stick, by how far it's pushed.
+//  - light push (dead zone .. fast): PRECISE - a flick from the centre is exactly one cell: the direction is held until
+//    the game has moved the player, then let go. Kept there, steps repeat after a pause, slow (faster the further
+//    out: interval by (push share)^curve). Directions: 8, the diagonals narrow (15 deg each side) so an off-axis flick
+//    stays straight; the direction chosen sticks (8 deg) while the stick wavers.
+//  - hard push (past `fast`): FAST - the 8 directions (equal sectors) held: the game's top speed. Let go and it stops
+//    at once; on the way back through the light zone, or bouncing past the centre, no step starts (a step from the
+//    light zone needs the stick to have rested a moment, or the repeat pause).
+// Any push from rest (light or hard) or d-pad press is at least one cell (held until the game moves, up to `cap`
+// frames: a quick flick can't fall between the game's joystick reads); a held d-pad is full speed.
+// Plain data: copied whole for run-ahead (the copy steers its ahead frames the same way).
+class GridStick {
+ public:
+  struct Config {
+    float deadzone = 0.24f, fast = 0.8f, power = 3.0f;
+    int cap = 8;              // frames a step may take before giving up (blocked)
+    int repeat_delay = 15;    // frames before a held light push repeats
+    int slow = 16, quick = 5; // repeat interval (frames) at the light zone's inner / outer edge
+  };
+  // Once a frame: the stick, the d-pad (-1 / 0 / 1 each axis), the player's cell; out: the directions to hold.
+  void Update(const Config& c, float x, float y, int pad_dx, int pad_dy, int pos_x, int pos_y, int* dx, int* dy);
+  void Reset() { *this = GridStick{}; }
+ private:
+  enum Zone { kRest, kLight, kHard };
+  void Step(int dx, int dy, int pos_x, int pos_y);
+  Zone zone_ = kRest;
+  int rest_frames_ = 99;
+  int qx_ = 0, qy_ = 0;         // the stick's direction (quantised)
+  int repeat_ = 0;
+  // the step under way: held until the player's cell changes
+  int sx_ = 0, sy_ = 0, from_x_ = -1, from_y_ = -1, left_ = 0;
+  int pad_x_ = 0, pad_y_ = 0;   // last frame's d-pad
+};
+
 }  // namespace stick

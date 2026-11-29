@@ -59,6 +59,11 @@ uint8_t Peek(uint16_t addr);
 const uint8_t* Ram();                                 // the 64K (screen at $0400, colours at $D800)
 std::vector<int16_t>& Audio();                        // interleaved stereo int16 since the last clear (48 kHz)
 bool SaveState(std::vector<uint8_t>& out);
+// Run-ahead: the whole machine but the sound (its state, the clock) - Restore puts it back as it was, untouched by
+// the frames run in between; quiet frames make no sound at all (the SID doesn't run).
+void Snapshot(std::vector<uint8_t>& out);
+void Restore(const std::vector<uint8_t>& in);
+void SetQuiet(bool quiet);
 bool LoadState(const std::vector<uint8_t>& in);
 bool Jammed(uint16_t* pc);                            // the CPU met an undocumented opcode (an error)
 

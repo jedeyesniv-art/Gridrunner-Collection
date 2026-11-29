@@ -23,7 +23,7 @@ program per game (separate processes). PLAN.md = the plan and to-do list. NOTES.
   Gridrunner, C64 Matrix, C16 Voidrunner; the VIC-20 Gridrunner native port after.
 - Base requirements: unlocked (interpolated) high frame rates, modern pad controls, our CRT filter, save states.
 - Analog stick: PROPORTIONAL (speed follows stick deflection), like modern twin-stick controls.
-- Enhanced-mode priorities: CRT looks and WIDESCREEN.
+- Enhanced-mode priorities: CRT looks. (Widescreen dropped 2026-11-29: Zoom fill already fills the screen - owner.)
 - Versions: get what we have running first; hunt more images later "once we have a production line".
 - Launcher: built from the Tempest Collection launcher; a game with several versions opens a SUB-MENU of versions.
 - Art: real covers / scans where available.
@@ -171,3 +171,43 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   (4 - a nudge is then 0-2 steps). GR C64 (VICE + native, $0B/$0C): nudge = 1 cell every time the ship is alive;
   cells/s by push 0.25 0.4, 0.35 2.3, 0.5 ~6, 0.7 ~15, 1.0 18.6-19.6 (as before). The d-pad stays full speed.
   Test: retro8 --stick=F:x,y[:len]. Other versions: add their PlayerPos as each is worked on.
+- Native VIC-20 (2026-11-29, owner: "a key game - the first version"): gridrunner_vic20_native runs the HES cartridge
+  (gridrunner-vic20-cart.prg) on m6502 in src/native/vic20lite - unlike c64lite, with the machine's REAL ROMs (VICE's
+  kernal 901486-06 NTSC / -07 PAL, basic, chargen; CMake copies them to buildomsic20 - ship that folder): the
+  KERNAL's reset starts the cart ("A0CBM") and its VIA 2 timer IRQ runs for real, so no IRQ cost to measure. VIC-I
+  steals no cycles: a frame is all CPU (PAL 71 x 312 = 22152 at 1108405 Hz, NTSC 65 x 261 = 16965 at 1022727). Two
+  6522s (ports, T1 free-run / one-shot, T2, IFR / IER; VIA 2 -> IRQ, VIA 1 -> NMI), keyboard matrix (PB columns, PA
+  rows; joystick right = PB7, the rest VIA 1 PA2-5). Picture: 22 x 23 text (multicolour, reverse) from $9005 / $9002,
+  VIC pixels 2 wide (352 x 184 as VICE's) in a 416 x 232 frame at 32,24; palette = xvic's, measured per standard.
+  Sound: src/native/vicsound = VICE's vic20sound.c model (GPL-2), clocked to each register write; level = VICE's
+  (RMS equal, x1). Checked against xvic with --trace (xvic exposes 32K RAM - CanPeek takes >= 8K now): zapper moves
+  on the same frames, ~1 frame per 2000 drift (native a hair fast), NTSC and PAL. Ship cell: $08 X / $07 Y (both VIC
+  versions' PlayerPos). retro8's emu:: picks the native machine by system (emu::Native table: kC64 / kVic20, each
+  with its renderer).
+- Smooth look for the VIC-20 (2026-11-29): src/native/gr20_view, the glide machinery shared with gr64_view in
+  src/native/glide.h (the C64's --glide pictures byte-identical after the move). Cells from the cart's RAM (= the tape
+  disassembly's layout): ship $08/$07, bullet pointer $0C/$0D while $0B, left zapper row $11 (column 0), bottom zapper
+  column $12 (row 20), laser head $18 on row $13 (while != 0), droids 3-byte records at $1000 + 3k (pointer lo / hi,
+  direction; k = 1..$28), bombs 8 pointers at $30 + 2k (hi 0: none). Screen $1E00, 22 columns; vacated cells drawn as
+  grid ($00, colour 2) or space in the lanes. Checked with --glide and --ramdump (a scripted player that dodges and
+  fires gets pods and bombs; one standing still dies to the laser).
+- Run-ahead (2026-11-29, owner: the glide lag "fairly pronounced"): native versions, setting run_ahead 0..5 (default 3 -
+  owner, menu PICTURE). After the real frames, emu::MakeAhead (lazily, on the next Picture) snapshots the machine raw
+  (c64lite / vic20lite Snapshot / Restore: state + clock, no sound reset) and the renderer's tracks, runs N quiet
+  frames (SetQuiet: no SID / VIC sound work) with the controls held, keeps that copy and puts the real one back; each
+  present swaps the copy in only to draw. Checked: game traces and sound byte-identical with run-ahead 4 vs 0 (both
+  machines); original look with run-ahead 3 at frame F == plain at F + 3; VIC-20 ship press -> a whole cell moved:
+  4 frames (0), 3 (1), 2 (2), 1 (3), 0 (4).
+- Grid stick (2026-11-29, owner: nudges took an extra step or wiggled diagonally; wants "click into a cell
+  accurately" and "fast 8-way, stop on a dime"). Cause: the two axes pulsed on their own - an off-axis nudge started a
+  pulse on both (a diagonal step; near the zapper lane the game rejects the whole diagonal, so nothing moved), and a
+  push of a few frames had budget for a second pulse; run-ahead held the pulse in its copy (a phantom step, then back).
+  Now stick::GridStick for versions with a PlayerPos (GR C64 + VIC-20): light push (stick_inner .. stick_fast 0.8) =
+  PRECISE: a flick from rest = exactly one cell (held until the cell changes, cap 8 frames), 8-way with narrow (15 deg)
+  diagonals + 8 deg hysteresis; held: repeat after 15 frames, every 16 .. 5 frames by (push share)^stick_curve. Hard
+  push = FAST: 8 equal sectors held, released = no more steps; letting go through the light zone (repeat pause) or a
+  bounce past centre (a step from rest needs 2 rest frames) starts nothing. D-pad press = a cell, held = full speed.
+  The run-ahead copy runs the same controller (CtrlSave / CtrlAheadButtons / CtrlRestore) on its own memory: the
+  preview after a nudge == the game 3 frames later. Tests: --stick, --dpad=F:dx,dy[:len] (through the controller);
+  VIC-20 ship can't go above row 13 (the game's own limit) - test mid-grid (up 12 frames first). Other versions keep
+  the pulse scheme until their PlayerPos is found. run_ahead default 3 (owner).

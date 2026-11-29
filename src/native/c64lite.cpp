@@ -45,6 +45,7 @@ void SidInit() {
 lr::Frame g_frame;
 std::vector<int16_t> g_audio;
 double g_clock = 0;                      // frames run (Clock)
+bool g_quiet = false;                    // run-ahead frames: no sound
 void (*g_observer)(double) = nullptr;
 
 // The KERNAL's key code ($C5) of the first held key we know, else $40 (none).
@@ -85,7 +86,7 @@ void Write(void*, uint16_t a, uint8_t v) {
     else if (a < 0xD400) g.vic[a & 0x3F] = v;
     else if (a < 0xD800) {
       g.sid[a & 0x1F] = v;
-      g_sid_writes.push_back({g.cpu.cycles, uint8_t(a & 0x1F), v});
+      if (!g_quiet) g_sid_writes.push_back({g.cpu.cycles, uint8_t(a & 0x1F), v});
     }
     return;
   }
@@ -196,6 +197,7 @@ void RunFrame() {
   }
   g_clock = base + 1;
   g.cpu_carry = ran - want;
+  if (g_quiet) { Render(); return; }
   // The sound: the frame's real time is frame_cycles (the CPU had `ran` of them - the VIC and the KERNAL's IRQ took
   // the rest), so each register write lands at its share of the frame, then reSID runs to the frame's end.
   short buf[2048];
@@ -259,6 +261,17 @@ bool SaveState(std::vector<uint8_t>& out) {
   out.assign(reinterpret_cast<const uint8_t*>(&g), reinterpret_cast<const uint8_t*>(&g) + sizeof g);
   return true;
 }
+void Snapshot(std::vector<uint8_t>& out) {
+  out.resize(sizeof g + sizeof g_clock);
+  std::memcpy(out.data(), &g, sizeof g);
+  std::memcpy(out.data() + sizeof g, &g_clock, sizeof g_clock);
+}
+void Restore(const std::vector<uint8_t>& in) {
+  if (in.size() != sizeof g + sizeof g_clock) return;
+  std::memcpy(&g, in.data(), sizeof g);
+  std::memcpy(&g_clock, in.data() + sizeof g, sizeof g_clock);
+}
+void SetQuiet(bool quiet) { g_quiet = quiet; }
 bool LoadState(const std::vector<uint8_t>& in) {
   if (in.size() != sizeof g) return false;
   std::memcpy(&g, in.data(), sizeof g);

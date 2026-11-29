@@ -9,6 +9,7 @@
 //   --shot=F:<file.bmp>                   save the core's picture after frame F (repeatable)
 //   --press=F:<btn>[:len]                 hold a RetroPad button from frame F (default 6 frames; b fire, up, down, ...)
 //   --stick=F:x,y[:len]                   hold the left stick at x, y (-1..1) from frame F (default 60 frames)
+//   --dpad=F:dx,dy[:len]                  hold the d-pad (-1 / 0 / 1 each) from frame F (default 1 frame), through the controller
 //   --fn=F:fire|start[:len]               hold a pad function from frame F (the real pad's path: remapping, PadKeys)
 //   --key=F:<key>[:len]                   hold a key from frame F (f1, space, return, a..z, 0..9; default 6 frames)
 //   --opt=key=value                       a core option for this run
@@ -49,6 +50,8 @@
 #include "lr_host.h"
 #include "native/c64lite.h"
 #include "native/gr64_view.h"
+#include "native/gr20_view.h"
+#include "native/vic20lite.h"
 #include "menu.h"
 #include "pads.h"
 #include "runlog.h"
@@ -79,66 +82,175 @@ border = small
 # always 50 Hz; Matrix C16 and Voidrunner C64 are PAL only - they fail on NTSC machines.)
 video = ntsc
 # The native (enhanced) versions' picture: smooth (things glide between cells, drawn at every display refresh) or
-# original (the character screen as the C64 shows it).
+# original (the character screen as the machine shows it).
 look = smooth
+# The native versions' run-ahead (0..5 frames): the picture shows the game that many frames on, as it will be if the
+# controls stay as they are - presses show sooner (the game and its sound are untouched).
+run_ahead = 3
 # Left stick: the dead zone (no movement inside it, 0..1).
 stick_inner = 0.24
 # Left stick response: speed = (push past the dead zone) ^ curve (1..5) - 1 linear, higher gentler near the centre (a light push
 # moves slowly, a nudge one step); a full push is the game's own top speed. (The games see a digital joystick: slow
 # speeds are the direction held in short pulses.)
 stick_curve = 3
+# Grid games (Gridrunner C64 / VIC-20): a light push is precise (a flick = one cell; held, slow steps - curve sets
+# how they speed up), a push past stick_fast is the game's top speed in 8 directions, stopping when let go.
+stick_fast = 0.8
 )";
 
 const games8::Version* g_ver = nullptr;
+
+// The grid stick's state, around run-ahead (defined with the input code below): the ahead copy steers its frames
+// with the same controller, reading the player's cell from the copy.
+void CtrlSave();
+void CtrlRestore();
+uint16_t CtrlAheadButtons();
+uint16_t g_buttons = 0;      // all the buttons of this frame (emu::SetButtons)
 
 // The machine behind the window: a libretro core (lr_host) or, for a native version (games8 Version::native), our own
 // 6502 running the game's code in a minimal C64 (src/native/c64lite). Everything else - menu, CRT, save states, pad -
 // is the same for both.
 namespace emu {
+// A native machine (src/native): c64lite or vic20lite, behind one set of calls.
+struct Native {
+  void (*set_ntsc)(bool);
+  bool (*load)(const std::string& image, std::string* err);
+  double (*fps)();
+  double aspect;                       // the picture's display aspect
+  void (*set_joystick)(uint16_t bits);
+  void (*set_keyboard)(bool (*held)(unsigned));
+  void (*run_frame)();
+  std::vector<int16_t>& (*audio)();
+  const lr::Frame& (*last_frame)();
+  bool (*save)(std::vector<uint8_t>&);
+  bool (*load_state)(const std::vector<uint8_t>&);
+  uint8_t (*peek)(uint16_t);
+  double (*clock)();
+  int pic_w, pic_h;
+  SDL_Rect screen;                     // the game's screen in the picture
+  // the enhanced renderer (the smooth look): gr64_view / gr20_view
+  void (*view_install)();
+  void (*view_reset)();
+  void (*view_render)(lr::Frame& out, double clock);
+  // run-ahead: the machine raw (no sound reset), quiet frames, the renderer's tracks
+  void (*snapshot)(std::vector<uint8_t>&);
+  void (*restore)(const std::vector<uint8_t>&);
+  void (*set_quiet)(bool);
+  void (*view_snapshot)(std::vector<uint8_t>&);
+  void (*view_restore)(const std::vector<uint8_t>&);
+};
+const Native kC64{
+    c64lite::SetNtsc, [](const std::string& i, std::string* e) { return c64lite::Load(i, 0, e); },
+    [] { return c64lite::Time().Fps(); }, 384.0 * 0.936 / 272.0,   // 384 x 272 PAL pixels, each 0.936 wide
+    [](uint16_t b) { c64lite::SetJoystick(g_ver->joy_port, b); }, c64lite::SetKeyboard, c64lite::RunFrame,
+    c64lite::Audio, c64lite::LastFrame, c64lite::SaveState, c64lite::LoadState, c64lite::Peek, c64lite::Clock,
+    c64lite::kPicW, c64lite::kPicH, {c64lite::kScreenX, c64lite::kScreenY, 320, 200},
+    gr64view::Install, gr64view::Reset, gr64view::Render, c64lite::Snapshot, c64lite::Restore, c64lite::SetQuiet,
+    gr64view::Snapshot, gr64view::Restore};
+const Native kVic20{
+    vic20lite::SetNtsc, vic20lite::Load, [] { return vic20lite::Time().Fps(); }, vic20lite::AspectRatio(),
+    vic20lite::SetJoystick, vic20lite::SetKeyboard, vic20lite::RunFrame, vic20lite::Audio, vic20lite::LastFrame,
+    vic20lite::SaveState, vic20lite::LoadState, vic20lite::Peek, vic20lite::Clock, vic20lite::kPicW,
+    vic20lite::kPicH, {vic20lite::kScreenX, vic20lite::kScreenY, vic20lite::kScreenW, vic20lite::kScreenH},
+    gr20view::Install, gr20view::Reset, gr20view::Render, vic20lite::Snapshot, vic20lite::Restore, vic20lite::SetQuiet,
+    gr20view::Snapshot, gr20view::Restore};
+const Native* g_m = nullptr;   // the native machine, else null (a libretro core)
 bool g_native = false;
 std::string g_native_image;   // (Reset loads it again)
-double Fps() { return g_native ? c64lite::Time().Fps() : lr::Fps(); }
+double Fps() { return g_native ? g_m->fps() : lr::Fps(); }
 double SampleRate() { return g_native ? 48000.0 : lr::SampleRate(); }
-// native: 384 x 272 PAL pixels, each 0.936 wide
-double AspectRatio() { return g_native ? 384.0 * 0.936 / 272.0 : lr::AspectRatio(); }
-void SetButtons(uint16_t b) { if (g_native) c64lite::SetJoystick(g_ver->joy_port, b); else lr::SetButtons(b); }
-void RunFrame() { if (g_native) c64lite::RunFrame(); else lr::RunFrame(); }
-std::vector<int16_t>& Audio() { return g_native ? c64lite::Audio() : lr::Audio(); }
-const lr::Frame& LastFrame() { return g_native ? c64lite::LastFrame() : lr::LastFrame(); }
-bool SaveState(std::vector<uint8_t>& o) { return g_native ? c64lite::SaveState(o) : lr::SaveState(o); }
+double AspectRatio() { return g_native ? g_m->aspect : lr::AspectRatio(); }
+void SetButtons(uint16_t b) {
+  g_buttons = b;
+  if (g_native) g_m->set_joystick(b); else lr::SetButtons(b);
+}
+// Run-ahead (native versions, setting run_ahead 0..5 frames): after the real frames, a copy of the machine runs that
+// many more with the controls as they are now (no sound), and the picture is that copy's - what the game will show
+// if the controls stay as they are, so a press shows up that much sooner (the smooth look's glide trails a step: this
+// takes it back). The real machine is put back as it was, so the game, its sound, save states and memory reads are the
+// real ones; the ahead copy is swapped in only to draw.
+bool g_ahead_due = false;                         // real frames ran since the copy was made
+bool g_have_ahead = false;
+std::vector<uint8_t> g_real, g_real_view, g_ahead, g_ahead_view;
+int AheadFrames() { return g_native ? int(std::clamp(settings::Num("run_ahead", 3), 0.0, 5.0)) : 0; }
+void RunFrame() {
+  if (g_native) {
+    g_m->run_frame();
+    g_ahead_due = true;
+  } else {
+    lr::RunFrame();
+  }
+}
+void MakeAhead() {
+  g_ahead_due = false;
+  const int n = AheadFrames();
+  g_have_ahead = n > 0;
+  if (!g_have_ahead) return;
+  g_m->snapshot(g_real);
+  g_m->view_snapshot(g_real_view);
+  g_m->set_quiet(true);
+  CtrlSave();
+  for (int k = 0; k < n; ++k) {
+    g_m->set_joystick(CtrlAheadButtons());
+    g_m->run_frame();
+  }
+  CtrlRestore();
+  g_m->set_quiet(false);
+  g_m->snapshot(g_ahead);
+  g_m->view_snapshot(g_ahead_view);
+  g_m->restore(g_real);
+  g_m->view_restore(g_real_view);
+}
+std::vector<int16_t>& Audio() { return g_native ? g_m->audio() : lr::Audio(); }
+const lr::Frame& LastFrame() { return g_native ? g_m->last_frame() : lr::LastFrame(); }
+bool SaveState(std::vector<uint8_t>& o) { return g_native ? g_m->save(o) : lr::SaveState(o); }
 bool LoadState(const std::vector<uint8_t>& i) {
   if (!g_native) return lr::LoadState(i);
-  gr64view::Reset();
-  return c64lite::LoadState(i);
+  g_ahead_due = true;
+  g_m->view_reset();
+  return g_m->load_state(i);
 }
 void Reset() {
   std::string err;
   if (g_native) {
-    gr64view::Reset();
-    c64lite::Load(g_native_image, 0, &err);
+    g_m->view_reset();
+    g_m->load(g_native_image, &err);
+    g_ahead_due = true;
   } else {
     lr::Reset();
   }
 }
 // The picture to show `alpha` (0..1) of the way through the last frame run: native with the smooth look, the
-// enhanced renderer's (gr64_view - the native versions are Gridrunner C64 so far); else the frame as it ended.
+// enhanced renderer's (gr64_view / gr20_view); else the frame as it ended.
 bool Smooth() { return g_native && settings::Str("look", "smooth") != "original"; }
 const lr::Frame& Picture(double alpha) {
-  if (!Smooth()) return LastFrame();
-  static lr::Frame view;
-  gr64view::Render(view, c64lite::Clock() - 1.0 + std::clamp(alpha, 0.0, 1.0));
-  return view;
+  if (g_native && g_ahead_due) MakeAhead();
+  if (!g_native || !g_have_ahead) {
+    if (!Smooth()) return LastFrame();
+    static lr::Frame view;
+    g_m->view_render(view, g_m->clock() - 1.0 + std::clamp(alpha, 0.0, 1.0));
+    return view;
+  }
+  // the ahead copy's picture: its last frame as it ended, or the smooth look drawn from it
+  static lr::Frame ahead;
+  g_m->restore(g_ahead);
+  g_m->view_restore(g_ahead_view);
+  if (Smooth()) g_m->view_render(ahead, g_m->clock() - 1.0 + std::clamp(alpha, 0.0, 1.0));
+  else ahead = LastFrame();
+  g_m->restore(g_real);
+  g_m->view_restore(g_real_view);
+  return ahead;
 }
 void Unload() { if (!g_native) lr::Unload(); }
 using PeekFn = unsigned char (*)(unsigned short);
 PeekFn FusePeek() { return reinterpret_cast<PeekFn>(lr::CoreProc("llama_fuse_peek")); }
-// the game's memory: native, Fuse's peek (our patch), else the core's system RAM (VICE: the 64K)
+// the game's memory: native, Fuse's peek (our patch), else the core's system RAM (VICE: the 64K, xvic the low 32K)
 bool CanPeek() {
   size_t n = 0;
-  return g_native || FusePeek() != nullptr || (lr::SystemRam(&n) && n >= 65536);
+  return g_native || FusePeek() != nullptr || (lr::SystemRam(&n) && n >= 0x2000);   // (xvic: 32K)
 }
 uint8_t Peek(uint16_t a) {
-  if (g_native) return c64lite::Peek(a);
+  if (g_native) return g_m->peek(a);
   static PeekFn f = FusePeek();
   if (f) return f(a);
   size_t n = 0;
@@ -221,6 +333,38 @@ bool KeyHeld(unsigned k) {
 // time - a light push moves slowly, a nudge one step, a full push holds the direction. Once a frame (ReadPad).
 struct ScriptedStick { int frame, len; float x, y; };
 std::vector<ScriptedStick> g_sticks;   // --stick (tests)
+struct ScriptedDpad { int frame, len, dx, dy; };
+std::vector<ScriptedDpad> g_dpads;     // --dpad (tests: the pad's d-pad, through the controller)
+// Grid games (games8::PlayerPos known): stick::GridStick - light push precise (a flick = a cell), hard push fast
+// 8-way, the d-pad's press a cell. Its input and last output are kept for run-ahead.
+stick::GridStick g_grid, g_grid_saved;
+struct GridInput { float x = 0, y = 0; int pad_dx = 0, pad_dy = 0; } g_grid_in;
+uint16_t g_grid_out = 0;     // the directions it gave this frame
+bool UseGrid() {
+  uint16_t ax = 0, ay = 0;
+  return games8::PlayerPos(*g_ver, &ax, &ay) && emu::CanPeek();
+}
+uint16_t GridDirections() {
+  uint16_t ax = 0, ay = 0;
+  games8::PlayerPos(*g_ver, &ax, &ay);
+  stick::GridStick::Config c;
+  c.deadzone = float(std::clamp(settings::Num("stick_inner", 0.24), 0.02, 0.6));
+  c.fast = float(std::clamp(settings::Num("stick_fast", 0.8), double(c.deadzone) + 0.05, 0.98));
+  c.power = float(std::clamp(settings::Num("stick_curve", 3.0), 1.0, 5.0));
+  int dx = 0, dy = 0;
+  g_grid.Update(c, g_grid_in.x, g_grid_in.y, g_grid_in.pad_dx, g_grid_in.pad_dy, emu::Peek(ax), emu::Peek(ay), &dx, &dy);
+  uint16_t b = 0;
+  if (dx) b |= 1u << (dx < 0 ? lr::LEFT : lr::RIGHT);
+  if (dy) b |= 1u << (dy < 0 ? lr::UP : lr::DOWN);
+  return b;
+}
+void CtrlSave() { g_grid_saved = g_grid; }
+void CtrlRestore() { g_grid = g_grid_saved; }
+uint16_t CtrlAheadButtons() {
+  if (!UseGrid()) return g_buttons;
+  return uint16_t((g_buttons & ~g_grid_out) | GridDirections());
+}
+
 uint16_t StickDirections(float x, float y) {
   static stick::Pulse px, py;
   stick::Curve c;
@@ -292,12 +436,22 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
   }
   for (const auto& s : g_sticks)
     if (g_frame_now >= s.frame && g_frame_now < s.frame + s.len) stick_x = s.x, stick_y = s.y;
-  b |= StickDirections(stick_x, stick_y);
+  int pad_dx = 0, pad_dy = 0;
   if (pad) {
-    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP)) b |= 1u << lr::UP;
-    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) b |= 1u << lr::DOWN;
-    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) b |= 1u << lr::LEFT;
-    if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) b |= 1u << lr::RIGHT;
+    pad_dy = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP) ? -1 : SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN) ? 1 : 0;
+    pad_dx = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT) ? -1 : SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT) ? 1 : 0;
+  }
+  for (const auto& d : g_dpads)
+    if (g_frame_now >= d.frame && g_frame_now < d.frame + d.len) pad_dx = d.dx, pad_dy = d.dy;
+  if (UseGrid()) {
+    g_grid_in = {stick_x, stick_y, pad_dx, pad_dy};
+    g_grid_out = GridDirections();
+    b |= g_grid_out;
+  } else {
+    g_grid_out = 0;
+    b |= StickDirections(stick_x, stick_y);
+    if (pad_dy) b |= 1u << (pad_dy < 0 ? lr::UP : lr::DOWN);
+    if (pad_dx) b |= 1u << (pad_dx < 0 ? lr::LEFT : lr::RIGHT);
   }
   (void)keys;   // the keyboard goes to the machine itself (KeyHeld)
   return b;
@@ -438,8 +592,7 @@ SDL_Rect FillBox(const lr::Frame& f) {
   games8::Box b;
   if (games8::FillBox(*g_ver, &b) && int(f.width) == b.pic_w && int(f.height) == b.pic_h) return {b.x, b.y, b.w, b.h};
   // (no box, or the picture isn't the borderless one yet - the core takes the border option a frame later)
-  if (g_ver->native && f.width == unsigned(c64lite::kPicW) && f.height == unsigned(c64lite::kPicH))
-    return {c64lite::kScreenX, c64lite::kScreenY, 320, 200};
+  if (emu::g_native && int(f.width) == emu::g_m->pic_w && int(f.height) == emu::g_m->pic_h) return emu::g_m->screen;
   if (g_ver->system == games8::System::Atari8 && f.width == 336 && f.height == 240) return {8, 24, 320, 192};
   return r;
 }
@@ -517,10 +670,15 @@ void InstallMenu(bool from_launcher) {
   p.Choice("Controller", "controller", {"auto"}, {"Any (last used)"})->refresh = pads::FillChoice;
   p.Number("Stick dead zone", "stick_inner", 0.02, 0.5, 0.02, "%.2f", 0.24);
   p.Number("Stick curve (1 = linear)", "stick_curve", 1.0, 5.0, 0.25, "%.2f", 3.0);
+  {
+    uint16_t ax = 0, ay = 0;
+    if (games8::PlayerPos(*g_ver, &ax, &ay)) p.Number("Stick fast zone (push past it)", "stick_fast", 0.5, 0.95, 0.05, "%.2f", 0.8);
+  }
   p.Binds();
   p.Header("PICTURE");
   p.Button("Fullscreen", menu::kToggleFullscreen);
   p.Choice("Scaling", "picture_filter", {"sharp", "smooth"}, {"Sharp pixels", "Smooth (bilinear)"});
+  if (g_ver->native) p.Number("Run-ahead (frames)", "run_ahead", 0.0, 5.0, 1.0, "%.0f", 3.0);
   if (g_ver->native) p.Choice("Look", "look", {"smooth", "original"}, {"Smooth motion", "Original"});
   if (g_ver->system == games8::System::Spectrum)
     p.Choice("Spectrum joystick (on restart)", "zx_joystick", {"kempston", "cursor", "sinclair1", "sinclair2"},
@@ -643,6 +801,11 @@ int main(int argc, char** argv) {
                           float(std::atof(v.substr(c1 + 1, comma - c1 - 1).c_str())),
                           float(std::atof(v.substr(comma + 1, c2 == std::string::npos ? std::string::npos
                                                                                       : c2 - comma - 1).c_str()))});
+    } else if (a.rfind("--dpad=", 0) == 0) {   // F:dx,dy[:len] - the d-pad held (default 1 frame)
+      const std::string v = val("--dpad=");
+      int f = 0, dx = 0, dy = 0, len = 1;
+      std::sscanf(v.c_str(), "%d:%d,%d:%d", &f, &dx, &dy, &len);
+      g_dpads.push_back({f, len, dx, dy});
     } else if (a.rfind("--key=", 0) == 0) {
       if (!timed("--key=", true, &t)) { std::fprintf(stderr, "unknown key in %s\n", a.c_str()); return 1; }
       g_keys.push_back(t);
@@ -710,11 +873,13 @@ int main(int argc, char** argv) {
   emu::g_native = g_ver->native;
   if (emu::g_native) {
     emu::g_native_image = image;
-    c64lite::SetKeyboard(KeyHeld);
-    c64lite::SetNtsc(UseNtsc());
-    gr64view::Install();
+    emu::g_m = g_ver->system == games8::System::Vic20 ? &emu::kVic20 : &emu::kC64;
+    vic20lite::SetRomDir((base / "roms" / "vic20").string());
+    emu::g_m->set_keyboard(KeyHeld);
+    emu::g_m->set_ntsc(UseNtsc());
+    emu::g_m->view_install();
   }
-  if (emu::g_native ? !c64lite::Load(image, 0, &err)
+  if (emu::g_native ? !emu::g_m->load(image, &err)
                     : !lr::Load(core_dll, image, system_dir.string(), save_dir.string(), &err)) {
     std::fprintf(stderr, "load: %s\n", err.c_str());
     if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_ver->name, err.c_str(), nullptr);
@@ -854,7 +1019,7 @@ int main(int argc, char** argv) {
           case menu::kToggleFullscreen: set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); break;
           case kReset:
             SetCoreOptions();   // (the video standard: the core's model / our c64lite timing)
-            if (emu::g_native) c64lite::SetNtsc(UseNtsc());
+            if (emu::g_native) emu::g_m->set_ntsc(UseNtsc());
             emu::Reset();
             menu::Toast("Restarting the game", now);
             break;

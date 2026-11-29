@@ -43,13 +43,18 @@ target_include_directories(zlib_inflate PUBLIC third_party/zlib)
 target_compile_options(zlib_inflate PRIVATE -w)
 add_executable(retro8 WIN32 src/retro8_main.cpp src/games8.cpp src/stick.cpp src/lr_host.cpp src/unzip.cpp src/native/c64lite.cpp
   src/native/gr64_view.cpp src/native/vic20lite.cpp src/native/vicsound.cpp src/native/gr20_view.cpp
-  src/native/mx20_view.cpp)
+  src/native/mx_view.cpp)
 # vic20lite runs the VIC-20's own ROMs: VICE's copies (fetched with vice-libretro), next to the program in roms/vic20.
 file(COPY third_party/vice-libretro/vice/data/VIC20/kernal.901486-06.bin
           third_party/vice-libretro/vice/data/VIC20/kernal.901486-07.bin
           third_party/vice-libretro/vice/data/VIC20/basic-901486-01.bin
           third_party/vice-libretro/vice/data/VIC20/chargen-901460-03.bin
      DESTINATION ${CMAKE_BINARY_DIR}/roms/vic20)
+# c64lite too (the C64's ROMs - KERNAL 901227-03 as VICE's C64 models): roms/c64.
+file(COPY third_party/vice-libretro/vice/data/C64/kernal-901227-03.bin
+          third_party/vice-libretro/vice/data/C64/basic-901226-01.bin
+          third_party/vice-libretro/vice/data/C64/chargen-901225-01.bin
+     DESTINATION ${CMAKE_BINARY_DIR}/roms/c64)
 target_link_libraries(retro8 PRIVATE common zlib_inflate m6502 resid opengl32 winmm)
 
 # gridrunner.exe (GridrunnerCollection.exe in the play folder): the launcher - picks a game and starts its program

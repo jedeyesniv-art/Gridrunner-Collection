@@ -29,6 +29,9 @@ const std::vector<Version>& All() {
        {{"atari800_system", "800XL (64K)"}, {"atari800_internalbasic", "disabled"}, {"atari800_ntscpal", "PAL"}}},
       {"matrix_c64", "matrix", "Matrix (Commodore 64)", System::C64, {"matrix-c64.prg"},
        {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "1"}}},
+      // Native (emulation++): the same program on our 6502 in c64lite (as Gridrunner's); joystick port 1 ($DC01).
+      {"matrix_c64_native", "matrix", "Matrix (Commodore 64, enhanced)", System::C64, {"matrix-c64.prg"}, {}, false,
+       {}, true, 1},
       {"matrix_vic20", "matrix", "Matrix (VIC-20)", System::Vic20, {"matrix-vic20.zip"},
        {{"vice_vic20_model", "VIC20 PAL"}, {"vice_vic20_memory_expansions", "auto"}}},
       // Native (emulation++): the same program (matrix.prg, $1201: an 8K expansion at $2000, SYS 8192) on our 6502 in
@@ -99,6 +102,7 @@ bool FillBox(const Version& v, int pic_w, int pic_h, Box* box) {
       {"gridrunner_c64", {320, 200, 0, 0, 320, 184}},          // 23 rows: the bottom zapper's is the last
       {"matrix_c64", {320, 200, 0, 0, 320, 184}},
       {"gridrunner_c64_native", {384, 272, 32, 36, 320, 184}},  // (c64lite's picture: the screen at 32, 36)
+      {"matrix_c64_native", {384, 272, 32, 36, 320, 184}},
       // 22 characters of 16: the zapper's lane on the left, the grid to the right edge - 16 black on the right to
       // balance it, and 5 above and below (owner); past the picture is black. The HES cartridge moves the screen
       // when play starts (LDA #$03 / STA $9000 at $AE01: the VIC's horizontal origin, NTSC 5 / PAL 12 by the KERNAL),
@@ -128,6 +132,7 @@ uint16_t NativeFreeRoutine(const Version& v) {
   // RTS), and the final step clears the beam and scans the whole grid for pods: through a sweep ~25 passes a frame
   // instead of ~68, some frames 9.
   if (std::string(v.id) == "matrix_vic20_native") return 0x2683;
+  if (std::string(v.id) == "matrix_c64_native") return 0x86DF;   // (the C64's b86DF: the same routine, 19 rows)
   return 0;
 }
 
@@ -146,6 +151,14 @@ bool NativePassClock(const Version& v, uint16_t* pc, int* cycles) {
   if (std::string(v.id) == "matrix_vic20_native") {
     *pc = 0x2343;
     *cycles = 254;
+    return true;
+  }
+  // Matrix C64: MainGameLoop $83C4. Over 5300 busy frames, the laser's redraw free: the game's own work 188 cycles a
+  // pass on average (median 171), NTSC and PAL alike - the KERNAL IRQ's time left out: c64lite keeps it real (it
+  // grows several-fold while the stick is held: joystick port 1 reads as keys - the game slows as on the hardware).
+  if (std::string(v.id) == "matrix_c64_native") {
+    *pc = 0x83C4;
+    *cycles = 188;
     return true;
   }
   return false;
@@ -186,7 +199,7 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr) {
     *y_addr = 0x82;
     return true;
   }
-  if (id == "matrix_c64" || id == "matrix_vic20" || id == "matrix_vic20_native") {   // previousShipX/YPosition
+  if (id == "matrix_c64" || id == "matrix_c64_native" || id == "matrix_vic20" || id == "matrix_vic20_native") {   // previousShipX/YPosition
     *x_addr = 0x0A;
     *y_addr = 0x0B;
     return true;

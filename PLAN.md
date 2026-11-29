@@ -53,13 +53,13 @@ disassembly: we disassemble it ourselves, the C16 version's structure as the gui
    Run-ahead for the native versions (setting run_ahead, default 3 - owner).
    Grid stick (light push = one cell a flick, hard push = fast 8-way): owner approved; on every Gridrunner and
    Matrix version (Voidrunner keeps its own feel - owner).
-4. Release: ship build/roms/vic20 (the VIC-20 ROMs) with retro8.exe.
+4. Release: ship build/roms/vic20 and build/roms/c64 (the machines' ROMs) with retro8.exe.
 5. DONE 2026-11-29 (owner: "in a very good place now - the template"): emulated version's crop follows the cart's moved
    screen + PAL cart patch; laser slowdown removed (free routine); ship in steps; ship run-ahead 1 (rest 3); pass
    clock (pace even). Droids gliding ahead was tried and dropped (they seemed to dodge shots).
 
-### Matrix VIC-20 (native) - steps 1-4 DONE 2026-11-29 (see CLAUDE.md); owner test next: the ship's half slide
-(original) vs steps; then step 5
+### Matrix VIC-20 + C64 (native) - DONE 2026-11-29 (see CLAUDE.md; half slide added, owner). C64: owner test next.
+Then step 5 (per-game profile)
 ### Matrix VIC-20 (native) (owner 2026-11-29: GR VIC-20 enhanced is the template)
 Reusable as is: vic20lite core (CPU, VIAs, keyboard / joystick, VIC sound, real ROMs, states), run-ahead + ship
 run-ahead, grid stick (Matrix PlayerPos $0A / $0B already), glide.h (trail / lead / steps / easing), main-loop sampling,

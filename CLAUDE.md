@@ -306,7 +306,7 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   (mean over 5300 busy frames, laser free; median 235; NTSC 66.7 / PAL 87 passes a frame): even pace 66-67 every
   frame (original 50-72). Raster randomness means even / original play different games (as runs on a real VIC-20).
   retro8 --passlog=<pc>:<csv> (each pass's CPU cycles), tools/busy_input.py F0 F1 [seed] (random --press args).
-- mx20_view (smooth look, Matrix): Matrix draws HALF-cell steps itself with half-character pairs (ship sideways $0B/$0C,
+- mx20_view (smooth look, Matrix; now mx_view - both machines): Matrix draws HALF-cell steps itself with half-character pairs (ship sideways $0B/$0C,
   zappers $3A-$3D, cameloids $5F/$60/$62/$63; the bullet alternates $09 high / $08 low in the cell above). Bullet and
   zappers are tracked in half cells (glide units x 4 px): halves hidden, the whole character drawn at the glide.
   Zappers lead (lanes h 6..43 / 2..41), the rest trail; ship in steps by default. Variables: see
@@ -317,3 +317,28 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   ship sideways as the original does - 4 px (its half characters are the ship glyph moved 4 px) for 128 passes, then
   the whole cell (mx20_view ShipStepAt; diagonals too, up / down whole). --picdump vs look=original, run-ahead 0: the
   same 4 px positions, each within 1 picture of the original's; run-ahead 3: click-backs 3, no jumps.
+- Native Matrix C64 (2026-11-29): matrix_c64_native runs matrix-c64.prg (a cracker's relocator at SYS 2088 unpacks
+  it) in c64lite. MainGameLoop $83C4 (the disassembly's addresses are the running ones); laser redraw b86DF free;
+  the C64 version DECs frameControlCounter twice a pass: a ship / zapper round is 128 passes, the half step 64.
+- c64lite is a REAL C64 now (2026-11-29, owner: Matrix C64 felt "breakneck"). Cause found: joystick port 1 shares
+  CIA 1 port B with the keyboard rows - a held stick reads as keys in every column the KERNAL's IRQ scans ($C5 = 50
+  holding left, 60 fire; the buffer fills), and that IRQ then costs ~1,750-2,150 cycles instead of ~220: on real
+  hardware (and VICE) the game slows ~18% while you play (Matrix PAL 105 -> 86 passes a frame). The old c64lite
+  (KERNAL calls as RTS stubs, a flat 281-cycle IRQ charge) never slowed: Matrix ran ~30% fast in play. Now: the real
+  ROMs (build/roms/c64: kernal-901227-03, basic-901226-01, chargen-901225-01 - ship that folder), $01 banking, CIA 1
+  (timers A / B, ICR, keyboard matrix + both joysticks as pins - port 1 on the rows, port 2 on the columns), CIA 2
+  (port A = VIC bank; its IRQ -> NMI), VIC raster + compare flag ($D019 bit 0 - the KERNAL's PAL/NTSC test at $FF5E),
+  CIAs ticked at frame_cycles / CPU cycles of machine time. Load boots, puts the .prg in at BASIC MAIN $A480, types
+  RUN, and warps (silent) until the start-up colours are gone - the game shows from frame 0. RAM all zeros.
+  Pass clock: the IRQs' time is left OUT of the pass share (real time: it varies with the controls - the slowdown is
+  the machine's); --passlog counts only the game's own cycles (no IRQ, no free routine). Matrix C64 {$83C4, 188}
+  (busy play; median 171). Checked against VICE x64sc on THE SAME .prg (pass the file: retro8 --game=gridrunner_c64
+  gridrunner-c64.prg - the emulated version's gridrunner-c64.zip is a different, faster packed build): Matrix PAL
+  passes idle 105.3 / held 86.4 vs 104.9 / 86.5, identical $C5 / $028D / $C6 / $CB; NTSC held matches except
+  laser sweeps (laser_slowdown removed natively); Gridrunner PAL left / right 2.944 / 2.941 frames a cell = VICE
+  exactly, NTSC 3.611 both, idle droids 475 vs 473 moves. Even pace vs original, stick held: 87.9 vs 86.3 (PAL),
+  76.1 vs 75.2 (NTSC) passes a frame, ship speed equal. States exact; native C64 states from before won't load.
+- mx_view (src/native/mx_view.*): one Matrix renderer, a Config per machine (screen, grid's last column 20 / 38,
+  main loop, pass cycles, half-step passes, grid colour 2 / 6, the machine's calls); mx20view::Install /
+  mx64view::Install pick it, the rest is mxview::. VIC-20 pictures byte-identical after the move.
+

@@ -23,7 +23,7 @@
 //   --glide=F:N:<prefix>                  (headless) after frame F, N pictures through that frame (<prefix>K.bmp):
 //                                         the enhanced renderer's in-between moments
 //   --framelog=F0:F1:<file.csv>           (headless) per frame: pixels changed, first / last changed row
-//   --passlog=<hex pc>:<file.csv>         (native VIC-20) each pass of the loop at pc: "frame,cpu_cycles"
+//   --passlog=<hex pc>:<file.csv>         (native) each pass of the loop at pc: "frame,cpu_cycles"
 //   --wav=<file.wav>                  (headless) dump the audio
 //   --userdata=<dir>                      save folder (default userdata next to the program)
 //   --from-launcher                       started by the launcher ("Return to launcher"; log in userdata\logs)
@@ -54,7 +54,7 @@
 #include "native/c64lite.h"
 #include "native/gr64_view.h"
 #include "native/gr20_view.h"
-#include "native/mx20_view.h"
+#include "native/mx_view.h"
 #include "native/vic20lite.h"
 #include "menu.h"
 #include "pads.h"
@@ -179,8 +179,16 @@ const Native kVic20Matrix{
     vic20lite::SetJoystick, vic20lite::SetKeyboard, vic20lite::RunFrame, vic20lite::Audio, vic20lite::LastFrame,
     vic20lite::SaveState, vic20lite::LoadState, vic20lite::Peek, vic20lite::Clock, vic20lite::kPicW,
     vic20lite::kPicH, {vic20lite::kScreenX, vic20lite::kScreenY, vic20lite::kScreenW, vic20lite::kScreenH},
-    mx20view::Install, mx20view::Reset, mx20view::Render, vic20lite::Snapshot, vic20lite::Restore, vic20lite::SetQuiet,
-    mx20view::Snapshot, mx20view::Restore, mx20view::Reconcile, mx20view::SetShipFrom};
+    mx20view::Install, mxview::Reset, mxview::Render, vic20lite::Snapshot, vic20lite::Restore, vic20lite::SetQuiet,
+    mxview::Snapshot, mxview::Restore, mxview::Reconcile, mxview::SetShipFrom};
+const Native kC64Matrix{
+    c64lite::SetNtsc, [](const std::string& i, std::string* e) { return c64lite::Load(i, 0, e); },
+    [] { return c64lite::Time().Fps(); }, 384.0 * 0.936 / 272.0,
+    [](uint16_t b) { c64lite::SetJoystick(g_ver->joy_port, b); }, c64lite::SetKeyboard, c64lite::RunFrame,
+    c64lite::Audio, c64lite::LastFrame, c64lite::SaveState, c64lite::LoadState, c64lite::Peek, c64lite::Clock,
+    c64lite::kPicW, c64lite::kPicH, {c64lite::kScreenX, c64lite::kScreenY, 320, 200},
+    mx64view::Install, mxview::Reset, mxview::Render, c64lite::Snapshot, c64lite::Restore, c64lite::SetQuiet,
+    mxview::Snapshot, mxview::Restore, mxview::Reconcile, mxview::SetShipFrom};
 const Native* g_m = nullptr;   // the native machine, else null (a libretro core)
 bool IsVic20() { return g_m == &kVic20 || g_m == &kVic20Matrix; }
 bool g_native = false;
@@ -208,14 +216,20 @@ int g_ship_n = 0, g_ahead_n = 0;
 int AheadFrames() { return g_native ? int(std::clamp(settings::Num("run_ahead", 3), 0.0, 5.0)) : 0; }
 void RunFrame() {
   ApplyCartFixes();
-  if (g_native && IsVic20()) {   // (the settings may change in the menu)
+  if (g_native) {   // (the settings may change in the menu)
     uint16_t pc = 0;
     int cycles = 0;
     const bool even = settings::Str("pace", "even") != "original" && games8::NativePassClock(*g_ver, &pc, &cycles);
-    vic20lite::SetPassClock(even ? pc : 0, cycles);
     // (the even pace always keeps the laser's redraw free: a pass that long would leave the clock)
-    vic20lite::SetFreeRoutine(!even && settings::Str("laser_slowdown", "removed") == "original"
-                                  ? 0 : games8::NativeFreeRoutine(*g_ver));
+    const uint16_t free_pc = !even && settings::Str("laser_slowdown", "removed") == "original"
+                                 ? 0 : games8::NativeFreeRoutine(*g_ver);
+    if (IsVic20()) {
+      vic20lite::SetPassClock(even ? pc : 0, cycles);
+      vic20lite::SetFreeRoutine(free_pc);
+    } else {
+      c64lite::SetPassClock(even ? pc : 0, cycles);
+      c64lite::SetFreeRoutine(free_pc);
+    }
   }
   if (g_native) {
     g_m->run_frame();
@@ -280,7 +294,7 @@ const lr::Frame& Picture(double alpha) {
     const bool steps = settings::Str("ship_motion", "steps") != "smooth";
     gr64view::SetShipSteps(steps);
     gr20view::SetShipSteps(steps);
-    mx20view::SetShipSteps(steps);
+    mxview::SetShipSteps(steps);
   }
   if (g_native && g_ahead_due) MakeAhead();
   if (!g_native || !g_have_ahead) {
@@ -987,10 +1001,10 @@ int main(int argc, char** argv) {
   emu::g_native = g_ver->native;
   if (emu::g_native) {
     emu::g_native_image = image;
-    emu::g_m = g_ver->system != games8::System::Vic20     ? &emu::kC64
-               : std::string(g_ver->game) == "matrix" ? &emu::kVic20Matrix
-                                                      : &emu::kVic20;
+    const bool vic20 = g_ver->system == games8::System::Vic20, matrix = std::string(g_ver->game) == "matrix";
+    emu::g_m = vic20 ? (matrix ? &emu::kVic20Matrix : &emu::kVic20) : (matrix ? &emu::kC64Matrix : &emu::kC64);
     vic20lite::SetRomDir((base / "roms" / "vic20").string());
+    c64lite::SetRomDir((base / "roms" / "c64").string());
     emu::g_m->set_keyboard(KeyHeld);
     emu::g_m->set_ntsc(UseNtsc());
     emu::g_m->view_install();
@@ -1002,8 +1016,11 @@ int main(int argc, char** argv) {
     return 1;
   }
   ApplyCartFixes();
-  if (passlog && emu::IsVic20())
-    vic20lite::SetPassLog(passlog_pc, [](uint32_t cyc, uint32_t fr) { std::fprintf(passlog, "%u,%u\n", fr, cyc); });
+  if (passlog) {
+    auto log = [](uint32_t cyc, uint32_t fr) { std::fprintf(passlog, "%u,%u\n", fr, cyc); };
+    if (emu::IsVic20()) vic20lite::SetPassLog(passlog_pc, log);
+    else c64lite::SetPassLog(passlog_pc, log);
+  }
   std::fprintf(stderr, "%s: %s - %.3f fps, %.0f Hz audio, aspect %.3f\n", g_ver->id, image.c_str(), emu::Fps(),
                emu::SampleRate(), emu::AspectRatio());
 

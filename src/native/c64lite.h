@@ -1,11 +1,15 @@
-// c64lite.h - just enough Commodore 64 to run a game's own 6502 code natively (m6502.h): 64K of RAM, the KERNAL
-// calls the game makes at start answered with RTS stubs (it sets up the screen itself), the joystick ports and the
-// keyboard byte the game reads, SID register writes recorded for the sound, VIC registers kept so the picture can be
-// drawn from screen / colour memory with the game's own character set. No raster, no interrupts: games that run flat
-// out (Gridrunner) need none.
+// c64lite.h - a Commodore 64 for the native C64 ports: our 6502 (m6502.h) runs the game's own code with the machine's
+// real ROMs (KERNAL 901227-03, BASIC, character set - VICE's copies, copied to build\roms\c64), so start-up and the
+// KERNAL's timer IRQ (keyboard scan, jiffy clock) are the real thing - including what a joystick in port 1 does to
+// it: port 1 shares CIA 1's port B with the keyboard's rows, so a held stick reads as keys held in every column the
+// KERNAL scans (the "port 1 problem"), and its IRQ works much harder - the game slows while you play, as on the
+// hardware. Around it: 64K of RAM with the ROMs banked by the $01 port, the VIC's registers (the raster, its
+// compare flag), colour RAM, CIA 1 (timers, interrupt, keyboard + joysticks) and CIA 2's port A (the VIC's bank),
+// the SID (reSID) and the picture drawn from the text screen at the end of each frame.
 //
 // Timing: a PAL C64 runs 19656 cycles a frame (312 lines x 63); the VIC takes 40 of them on each of the 25 bad lines
-// while the screen is on, so the CPU gets 18656 - its speed is the game's speed.
+// while the screen is on, so the CPU gets 18656 - its speed is the game's speed. The CIAs count every cycle (the bad
+// lines' too): they're ticked at frame_cycles / CPU cycles of the machine's time.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -17,27 +21,30 @@ namespace c64lite {
 
 // The machine's timing: a PAL C64 (985248 Hz, 312 lines x 63 cycles = 19656 a frame, 50.125 fps) or an NTSC one
 // (1022727 Hz, 263 x 65 = 17095, 59.826 fps). The VIC takes 25 x 40 bad-line cycles of each frame either way; the
-// KERNAL's CIA 1 timer A IRQ runs every 16421 (PAL $4025 + 1) / 17046 (NTSC $4295 + 1) cycles.
+// KERNAL sets CIA 1's timer A for its IRQ every 16421 (PAL $4025 + 1) / 17046 (NTSC $4295 + 1) cycles.
 struct Timing {
   double clock;         // CPU clock (Hz)
   int frame_cycles;     // a frame's cycles
   int irq_period;       // the KERNAL's timer IRQ
+  int line_cycles;
   double Fps() const { return clock / frame_cycles; }
   int CpuCycles() const { return frame_cycles - 25 * 40; }   // the CPU's share (no bad lines)
 };
-constexpr Timing kPal{985248.0, 19656, 16421}, kNtsc{1022727.0, 17095, 17046};
-constexpr int kIrqCycles = 281;              // what one KERNAL IRQ costs the game (measured against VICE)
+constexpr Timing kPal{985248.0, 19656, 16421, 63}, kNtsc{1022727.0, 17095, 17046, 65};
+constexpr int kIrqCycles = 219;              // an idle KERNAL IRQ's CPU time (no keys held: measured)
 void SetNtsc(bool ntsc);                     // before Load (default PAL)
 const Timing& Time();
 
 // The picture: the PAL visible area, 384 x 272 (the 320 x 200 screen and its border).
 constexpr int kPicW = 384, kPicH = 272, kScreenX = 32, kScreenY = 36;
 
-// Loads a .prg (its load address in the first two bytes) and starts it at `start` (0: the SYS address of its BASIC
-// stub).
+// The ROMs' folder (kernal-901227-03.bin, basic-901226-01.bin, chargen-901225-01.bin), then a BASIC program (.prg at
+// $0801 - a SYS line): the machine boots, the program is put in RAM when BASIC is READY and RUN typed (as VICE's
+// autostart; the boot runs inside Load, unseen). (`start` is unused - kept for the callers.)
+void SetRomDir(const std::string& dir);
 bool Load(const std::string& prg, uint16_t start, std::string* err);
 void SetJoystick(int port, uint16_t retropad_bits);   // port 1 or 2: up / down / left / right / fire (B)
-void SetKeyboard(bool (*held)(unsigned retrok));      // the keys the game scans ($C5 = the last key, KERNAL codes)
+void SetKeyboard(bool (*held)(unsigned retrok));      // the keyboard (the C64's matrix)
 void RunFrame();                                      // one frame of CPU time, then the picture
 const lr::Frame& LastFrame();
 
@@ -57,8 +64,17 @@ void RenderScreen(lr::Frame& out, CellFn swap);
 // ... and one character at any pixel of the screen area (x, y from the screen's top left; may be off the cells),
 // its set pixels only.
 void DrawGlyph(lr::Frame& out, int x, int y, uint8_t ch, uint8_t col);
+// As vic20lite: a routine whose CPU time doesn't count (0: none), the pass clock (pc 0: off) and the pass log (tests).
+// Machine time - the frame's budget, the CIAs, the sound's timing, the raster - is the CPU's cycles less a free
+// routine's, or under the pass clock a pass's even share of the GAME's work plus the IRQs' real time (the KERNAL's
+// IRQ is the machine's, and its cost changes with the controls held - it stays as it is).
+void SetFreeRoutine(uint16_t pc);
+void SetPassClock(uint16_t pc, int cycles);
+// (the log's cycles: the game's own - the IRQs' and a free routine's left out)
+void SetPassLog(uint16_t pc, void (*log)(uint32_t cpu_cycles, uint32_t frame));
+
 uint8_t Peek(uint16_t addr);
-const uint8_t* Ram();                                 // the 64K (screen at $0400, colours at $D800)
+const uint8_t* Ram();                                 // the 64K RAM (screen at $0400, colours at $D800 via Peek)
 std::vector<int16_t>& Audio();                        // interleaved stereo int16 since the last clear (48 kHz)
 bool SaveState(std::vector<uint8_t>& out);
 // Run-ahead: the whole machine but the sound (its state, the clock) - Restore puts it back as it was, untouched by

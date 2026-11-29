@@ -53,7 +53,27 @@ disassembly: we disassemble it ourselves, the C16 version's structure as the gui
    Run-ahead for the native versions (setting run_ahead, default 3 - owner).
    Grid stick (light push = one cell a flick, hard push = fast 8-way): owner approved; on every Gridrunner and
    Matrix version (Voidrunner keeps its own feel - owner).
-4. Release: ship buildomsic20 with retro8.exe.
+4. Release: ship build/roms/vic20 (the VIC-20 ROMs) with retro8.exe.
+5. DONE 2026-11-29 (owner: "in a very good place now - the template"): emulated version's crop follows the cart's moved
+   screen + PAL cart patch; laser slowdown removed (free routine); ship in steps; ship run-ahead 1 (rest 3); pass
+   clock (pace even). Droids gliding ahead was tried and dropped (they seemed to dodge shots).
+
+### Matrix VIC-20 (native) - next (owner 2026-11-29: GR VIC-20 enhanced is the template)
+Reusable as is: vic20lite core (CPU, VIAs, keyboard / joystick, VIC sound, real ROMs, states), run-ahead + ship
+run-ahead, grid stick (Matrix PlayerPos $0A / $0B already), glide.h (trail / lead / steps / easing), main-loop sampling,
+pass clock + free routines, the test kit (--trace, --picdump, --stick, --dpad). New:
+1. vic20lite: +8K expansion (Matrix loads $1201-$3FFF, screen $1000); load a BASIC program (boot the real ROMs, put
+   the .prg in RAM, type RUN into the keyboard buffer); a raster register ($9004 / $9003 bit 7 from machine time -
+   Matrix waits for line $7F in places and takes randomness from it: without it, it hangs).
+   Boot and play natively; check speed, sound and states against xvic (as GR VIC-20).
+2. Measure: the main loop (MainGameLoop: ProcessJoystickInput ... CheckForCheatKeySequence, JMP back) address and
+   average pass cost; any routine that stalls the game; whether a raster wait sits in the gameplay loop (then the
+   pass clock must let time run while the game waits for the beam).
+3. Pass clock (+ free routines if any).
+4. mx20_view: Matrix's objects from its X/Y arrays (droid squads, cameloids, snitch, deflexor, bullet, zappers,
+   laser). Decide with the owner: the ship's own half-cell sideways slide (Matrix draws it) vs Gridrunner-style steps.
+5. Make the per-game profile explicit (main loop, pass cost, free routines, player position, renderer) - Matrix is
+   the second instance of the pattern.
 
 ## Phase 3: reused games
 - Super Gridrunner: stripped llamatron.exe (SGR only, remaster + run-ahead kept), sources vendored here.

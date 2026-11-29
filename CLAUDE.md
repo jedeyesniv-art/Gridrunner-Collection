@@ -173,7 +173,7 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   Test: retro8 --stick=F:x,y[:len]. Other versions: add their PlayerPos as each is worked on.
 - Native VIC-20 (2026-11-29, owner: "a key game - the first version"): gridrunner_vic20_native runs the HES cartridge
   (gridrunner-vic20-cart.prg) on m6502 in src/native/vic20lite - unlike c64lite, with the machine's REAL ROMs (VICE's
-  kernal 901486-06 NTSC / -07 PAL, basic, chargen; CMake copies them to buildomsic20 - ship that folder): the
+  kernal 901486-06 NTSC / -07 PAL, basic, chargen; CMake copies them to build/roms/vic20 - ship that folder): the
   KERNAL's reset starts the cart ("A0CBM") and its VIA 2 timer IRQ runs for real, so no IRQ cost to measure. VIC-I
   steals no cycles: a frame is all CPU (PAL 71 x 312 = 22152 at 1108405 Hz, NTSC 65 x 261 = 16965 at 1022727). Two
   6522s (ports, T1 free-run / one-shot, T2, IFR / IER; VIA 2 -> IRQ, VIA 1 -> NMI), keyboard matrix (PB columns, PA

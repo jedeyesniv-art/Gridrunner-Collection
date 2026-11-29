@@ -288,3 +288,8 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   -> 1.7% (its own logic: a counter shared with the ship), audio length equal; laser / zappers / droid count / lives
   sequences identical. Droid entry cells differ: the game draws them from the jiffy clock $A2, which ticks on machine
   time - as a real VIC-20 differs run to run.
+- Droids leading TRIED AND DROPPED (2026-11-29, owner: "the droids now appear to dodge our shots ... it felt better
+  before"). Gliding droids ahead to their next cell (body: the cell of the segment in front; head: its direction
+  mode, drop on a non-grid target - 98% of steps landed where they glided) put them a step ahead of where a shot meets
+  them: a shot hits the cell the game has, which the drawn droid has already left. Droids trail (glide from their
+  last cell) - keep it. (The zappers lead: they fire, they don't get hit.)

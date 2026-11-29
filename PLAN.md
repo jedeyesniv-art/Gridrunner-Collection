@@ -63,6 +63,8 @@ glide (ships / shots / enemies), even pace. Owner: "good first step"; the bars s
 every other frame), the laser jerky with a jarring rainbow (FIXED: glides, colours fade; the zap keeps its hard
 flash - owner). Next: enemies' own step rates (each has a timer); shots' 8 directions; legibility (colours on the
 bars); Voidrunner keeps its own stick feel (pulse scheme - no PlayerPos yet).
+Direct ship control (2026-11-29, owner asked: "take over control of the ship"): built, see CLAUDE.md - owner pad
+test next (ship_curve; a short light flick settles back - no step; settle speed).
 ### Matrix VIC-20 + C64 (native) - DONE 2026-11-29 (see CLAUDE.md; half slide added, owner). C64: owner test next.
 Then step 5 (per-game profile)
 ### Matrix VIC-20 (native) (owner 2026-11-29: GR VIC-20 enhanced is the template)

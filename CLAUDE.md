@@ -392,4 +392,21 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   A fixed share can't fit: a pass's cost follows how much is alive (2-3x over a game) - 222 ran busy play 12-17%
   fast or slow by seed, and runs with different seeds play different games, so passes a frame can't calibrate it.
   Matrix keeps its fixed 188 (owner-approved feel).
-
+- Voidrunner C64 DIRECT ship control (2026-11-29, owner: movement "stiff and too bouncy ... the screen output is
+  fighting the input"; asked to take the ship over). Cause: the mover $677E steps the whole formation a cell every 64
+  passes (~1.7 frames, uneven) on a free-running count, the stick latched once a frame by the raster IRQ ($5FBA): a
+  push's first step came 0-3 frames late at random, the pulse scheme beat against it, the trailing glide + run-ahead
+  took steps back. Now (setting ship_control = direct, default; ship_curve 1 = proportional; menu CONTROLS):
+  vr64_view's pilot, at each pass ($6350), patches the mover's LDA $5FBA ($6792) to LDA #dirs and keeps the lead's
+  position in fractions of a cell, moved by TIME at the game's measured rate (full push = rate / 64 cells a frame,
+  rate = passes a frame over the last 256 passes) - by passes it lurched (none run while the frame's IRQ works). When
+  it rounds to another cell: $677C = $677D = 1 + that direction - the game's own step (formation, mirrors $6770,
+  limits, redraw, hits) that pass. Idle: no direction, the game's count runs (its redraw). A let-go axis settles onto
+  its cell at half top speed; a refused step holds the cell while pushed that way; the game moving the ship itself
+  (new life / level) snaps. Drawn: the lead at the position (interpolated between passes, past the last one at its
+  velocity, clamped 0..39 / 0..23), the others at their cells + the lead's offset (turned by $6770); a piloted ship is
+  drawn from the REAL frames (ship_ahead ignored: it answers at once). c64lite: RamW(), and the sync observer is no
+  longer called again when an IRQ returns to the loop's top (GR / Matrix C64 pictures byte-identical). Measured: full
+  push 63.7 passes a cell (original 63.8), first step on the push's frame (original: next), pictures 2-3 px every
+  half frame (was 4/1 then 4/2), stops dead; 6000 busy frames: lives, levels, edges fine, no jams.
+  tools/ship_track.py (a colour's box per --picdump picture).

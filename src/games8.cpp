@@ -227,6 +227,8 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr) {
   return false;
 }
 
+bool NativePilot(const Version& v) { return std::string(v.id) == "voidrunner_c64_native"; }
+
 const char* SystemName(System s) {
   switch (s) {
     case System::C64: return "Commodore 64";

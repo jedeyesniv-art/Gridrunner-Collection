@@ -26,4 +26,15 @@ void Reconcile(const std::vector<uint8_t>& old_tracks);   // a new prediction: e
 void SetShipFrom(const std::vector<uint8_t>* tracks, double frames_back);   // the ships from other tracks
 void Render(lr::Frame& out, double clock);       // the picture at `clock` (c64lite::Clock() frames)
 
+// Direct ship control (setting ship_control = direct): we steer the formation and the game follows. The ship mover
+// ($677E: every 64 passes the whole formation steps a cell by the joystick latched in $5FBA, lead slot 0 kept on the
+// screen, mirrored ships by $6770) gets its joystick from us (LDA $5FBA at $6792 patched to LDA #imm) and runs when we
+// say ($677C = 1). We keep the lead's position in fractions of a cell, moved each pass by the stick's speed / 64
+// cells (full push = the original's 1 cell / 64 passes, so the game's top speed and its pace are unchanged); when the
+// position rounds to another cell the game takes that one step on that pass. Its cell is always the drawn ship's
+// nearest (hits are the game's, as ever); the smooth look draws the ships at our position. Idle, the game's own
+// count runs (its no-move redraw every 64 passes) with no direction. on = false: the patch taken out, the original.
+// vx, vy: -1..1 (the stick's speed on each axis); once a frame, before it runs (held through run-ahead's frames).
+void SetPilot(bool on, float vx, float vy);
+
 }  // namespace vr64view

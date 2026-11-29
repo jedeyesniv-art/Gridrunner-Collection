@@ -574,7 +574,8 @@ void RunFrame() {
       g.free_sp = g.cpu.s;
       free_run = 0;
     }
-    if (g_observer && (g_sync_pc ? g.cpu.pc == g_sync_pc : slice >= kSliceCycles)) {
+    // (at the sync address: once a pass - not again when an IRQ taken there returns to it)
+    if (g_observer && (g_sync_pc ? g.cpu.pc == g_sync_pc && !was_irq : slice >= kSliceCycles)) {
       slice = 0;
       g_observer(base + std::min(1.0, double(ran) / want));
     }
@@ -663,6 +664,7 @@ const Timing& Time() { return g_time; }
 const lr::Frame& LastFrame() { return g_frame; }
 uint8_t Peek(uint16_t a) { return (a >= 0xD800 && a < 0xDC00) ? g.color[a & 0x3FF] : g.ram[a]; }
 const uint8_t* Ram() { return g.ram; }
+uint8_t* RamW() { return g.ram; }
 std::vector<int16_t>& Audio() { return g_audio; }
 
 bool SaveState(std::vector<uint8_t>& out) {

@@ -83,6 +83,8 @@ void SetPassLog(uint16_t pc, void (*log)(uint32_t cpu_cycles, uint32_t frame));
 
 uint8_t Peek(uint16_t addr);
 const uint8_t* Ram();                                 // the 64K RAM (screen at $0400, colours at $D800 via Peek)
+// ... to write (an enhanced port steering the game: only from the observer, at the main loop's top)
+uint8_t* RamW();
 std::vector<int16_t>& Audio();                        // interleaved stereo int16 since the last clear (48 kHz)
 bool SaveState(std::vector<uint8_t>& out);
 // Run-ahead: the whole machine but the sound (its state, the clock) - Restore puts it back as it was, untouched by

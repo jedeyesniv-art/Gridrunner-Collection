@@ -113,6 +113,11 @@ stick_curve = 3
 # Grid games (Gridrunner C64 / VIC-20): a light push is precise (a flick = one cell; held, slow steps - curve sets
 # how they speed up), a push past stick_fast is the game's top speed in 8 directions, stopping when let go.
 stick_fast = 0.8
+# Voidrunner C64 enhanced: direct = the stick moves the ship itself (speed by how far it's pushed, up to the game's
+# own top speed; drawn where you put it, the game's cell always its nearest), original = the game's own steps.
+ship_control = direct
+# ... and its response: speed = (push past the dead zone) ^ curve (1 = proportional).
+ship_curve = 1
 )";
 
 const games8::Version* g_ver = nullptr;
@@ -209,6 +214,22 @@ void SetButtons(uint16_t b) {
   g_buttons = b;
   if (g_native) g_m->set_joystick(b); else lr::SetButtons(b);
 }
+// Direct ship control (games8::NativePilot, setting ship_control): the stick's speeds this frame (ReadPad), the
+// digital directions (d-pad, scripted presses) full speed on top.
+bool Piloted() {
+  return g_native && g_m == &kC64Voidrunner && games8::NativePilot(*g_ver) &&
+         settings::Str("ship_control", "direct") != "original";
+}
+float g_pilot_sx = 0, g_pilot_sy = 0;
+void SetPilot() {
+  if (g_m != &kC64Voidrunner) return;
+  const bool on = Piloted();
+  const uint16_t b = g_buttons;
+  auto bit = [&](int k) { return (b >> k & 1) ? 1.f : 0.f; };
+  const float vx = std::clamp(g_pilot_sx + bit(lr::RIGHT) - bit(lr::LEFT), -1.f, 1.f);
+  const float vy = std::clamp(g_pilot_sy + bit(lr::DOWN) - bit(lr::UP), -1.f, 1.f);
+  vr64view::SetPilot(on, on ? vx : 0, on ? vy : 0);
+}
 // Run-ahead (native versions, setting run_ahead 0..5 frames): after the real frames, a copy of the machine runs that
 // many more with the controls as they are now (no sound), and the picture is that copy's - what the game will show
 // if the controls stay as they are, so a press shows up that much sooner (the smooth look's glide trails a step: this
@@ -242,6 +263,7 @@ void RunFrame() {
     }
   }
   if (g_native) {
+    SetPilot();
     g_m->run_frame();
     g_ahead_due = true;
   } else {
@@ -257,7 +279,8 @@ void MakeAhead() {
   g_m->view_snapshot(g_real_view);
   g_m->set_quiet(true);
   g_ahead_n = n;
-  g_ship_n = std::clamp(int(settings::Num("ship_ahead", 1)), 0, n);
+  // (a piloted ship is drawn from the real frames: it answers the stick at once, a guess would only be taken back)
+  g_ship_n = Piloted() ? 0 : std::clamp(int(settings::Num("ship_ahead", 1)), 0, n);
   if (g_ship_n == 0) g_ship_view = g_real_view;
   CtrlSave();
   for (int k = 0; k < n; ++k) {
@@ -527,7 +550,15 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
   }
   for (const auto& d : g_dpads)
     if (g_frame_now >= d.frame && g_frame_now < d.frame + d.len) pad_dx = d.dx, pad_dy = d.dy;
-  if (UseGrid()) {
+  if (emu::Piloted()) {   // the stick's speeds to the pilot (emu::SetPilot); the d-pad as directions
+    stick::Curve c;
+    c.deadzone = float(std::clamp(settings::Num("stick_inner", 0.24), 0.02, 0.6));
+    c.power = float(std::clamp(settings::Num("ship_curve", 1.0), 1.0, 5.0));
+    stick::Speeds(stick_x, stick_y, c, &emu::g_pilot_sx, &emu::g_pilot_sy);
+    g_grid_out = 0;
+    if (pad_dy) b |= 1u << (pad_dy < 0 ? lr::UP : lr::DOWN);
+    if (pad_dx) b |= 1u << (pad_dx < 0 ? lr::LEFT : lr::RIGHT);
+  } else if (UseGrid()) {
     g_grid_in = {stick_x, stick_y, pad_dx, pad_dy};
     g_grid_out = GridDirections();
     b |= g_grid_out;
@@ -784,6 +815,10 @@ void InstallMenu(bool from_launcher) {
   {
     uint16_t ax = 0, ay = 0;
     if (games8::PlayerPos(*g_ver, &ax, &ay)) p.Number("Stick fast zone (push past it)", "stick_fast", 0.5, 0.95, 0.05, "%.2f", 0.8);
+  }
+  if (games8::NativePilot(*g_ver)) {
+    p.Choice("Ship control", "ship_control", {"direct", "original"}, {"Direct (the stick moves it)", "Original steps"});
+    p.Number("Ship speed curve (1 = proportional)", "ship_curve", 1.0, 4.0, 0.25, "%.2f", 1.0);
   }
   p.Binds();
   p.Header("PICTURE");

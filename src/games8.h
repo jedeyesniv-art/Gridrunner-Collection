@@ -66,6 +66,9 @@ int StickPulse(const Version& v);
 // The player's position in the game's memory (column, row bytes), where known: a stick pulse then lasts until the game
 // has moved (exactly one step a pulse), up to twice StickPulse.
 bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr);
+// Native versions whose ship we can steer directly (setting ship_control = direct: the stick moves it at its own
+// speed, the game follows - vr64view::SetPilot).
+bool NativePilot(const Version& v);
 std::vector<std::string> ImageExts(System s);   // what to take out of a zip, in order of preference
 
 }  // namespace games8

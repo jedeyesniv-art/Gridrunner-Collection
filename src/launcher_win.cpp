@@ -20,7 +20,8 @@ HANDLE FindProcess(const wchar_t* exe) {
   HANDLE found = nullptr;
   for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
     if (_wcsicmp(pe.szExeFile, exe) == 0)
-      found = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+      found = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE,
+                          FALSE, pe.th32ProcessID);   // (also frozen / ended by the launcher's menu over it)
   CloseHandle(snap);
   return found;
 }
@@ -170,6 +171,30 @@ HWND FindProcessWindow(DWORD pid) {
   return want.hwnd;
 }
 
+// The game's own window (its menu's picture, what minimises): the one in front when it belongs to the process,
+// else its largest visible, not minimised top-level window (a program can have several: Minotaur Arcade's beta keeps
+// its launcher dialog), else any visible one.
+HWND FindGameWindow(DWORD pid) {
+  const HWND fg = GetForegroundWindow();
+  DWORD fg_pid = 0;
+  if (fg) GetWindowThreadProcessId(fg, &fg_pid);
+  if (fg && fg_pid == pid) return fg;
+  struct Want { DWORD pid; HWND hwnd; long long area; } want{pid, nullptr, -1};
+  EnumWindows(
+      [](HWND h, LPARAM p) -> BOOL {
+        auto* w = reinterpret_cast<Want*>(p);
+        DWORD owner = 0;
+        GetWindowThreadProcessId(h, &owner);
+        RECT r{};
+        if (owner != w->pid || !IsWindowVisible(h) || IsIconic(h) || !GetWindowRect(h, &r)) return TRUE;
+        const long long area = (long long)(r.right - r.left) * (r.bottom - r.top);
+        if (area > w->area) w->hwnd = h, w->area = area;
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&want));
+  return want.hwnd ? want.hwnd : FindProcessWindow(pid);
+}
+
 // Brings our window to the front even when Windows' foreground lock refuses a plain SetForegroundWindow (after a
 // Steam game exits, Steam's own window has the front, so the pad drives Steam - its UI sounds - not us). Joins the
 // foreground window's input queue for the call; if that is still refused, a synthetic Alt tap makes us the
@@ -196,6 +221,44 @@ bool ForceForeground(HWND me) {
     SetForegroundWindow(me);
   }
   return GetForegroundWindow() == me;
+}
+
+// A file copied unless the destination already has the same bytes (the Steam games' helpers: Tempest Collection's).
+bool CopyIfDifferent(const fs::path& src, const fs::path& dst) {
+  std::error_code ec;
+  if (fs::exists(dst, ec) && ReadFile(src) == ReadFile(dst)) return true;
+  fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+  return !ec;
+}
+
+// The Steam launch options the player set for `app` (Steam's userdata/<id>/config/localconfig.vdf, apps/<app>/
+// LaunchOptions), or "?" when Steam's settings can't be read. Read only: Steam keeps that file in memory while it
+// runs and writes it back, so the launcher can't set the options - it tells the player instead. (Tempest
+// Collection's launcher.cpp.)
+std::string SteamLaunchOptions(const char* app) {
+  bool any_config = false;
+  for (const auto& root : SteamRoots()) {
+    std::error_code ec;
+    for (fs::directory_iterator it(root / "userdata", ec), end; !ec && it != end; it.increment(ec)) {
+      const std::string s = ReadFile(it->path() / "config" / "localconfig.vdf");
+      if (s.empty()) continue;
+      any_config = true;
+      const std::string key = std::string("\"") + app + "\"";
+      for (size_t at = s.find(key); at != std::string::npos; at = s.find(key, at + 1)) {
+        const size_t open = s.find_first_not_of(" \t\r\n", at + key.size());
+        if (open == std::string::npos || s[open] != '{') continue;
+        int depth = 0;
+        size_t close = open;
+        for (; close < s.size(); ++close) {
+          if (s[close] == '{') ++depth;
+          else if (s[close] == '}' && --depth == 0) break;
+        }
+        const std::string block = s.substr(open, close - open);
+        if (block.find("\"LaunchOptions\"") != std::string::npos) return VdfValue(block, "LaunchOptions");
+      }
+    }
+  }
+  return any_config ? "" : "?";
 }
 
 // A process frozen / thawed whole (every thread: its game loop, sound, input): ntdll's NtSuspendProcess /

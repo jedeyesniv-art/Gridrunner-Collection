@@ -494,3 +494,43 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   frozen game's, synchronous activation messages that never return (both "Not Responding"; the game's 41 threads
   Suspended; NtResumeProcess on the game freed both). Now: picture, front (waited for, <= 0.5 s), THEN freeze; never
   message or attach to the frozen process (resume first, then SetForegroundWindow). Scripted tests hadn't hit it.
+## Gridrunner 2018 - Minotaur Arcade Volume 1 fixes (2026-12-01)
+- The owner's two mods (C:\Completed Projects\MinotaurArcade4K; the zip on the Desktop held the same DLLs, byte-identical
+  to that project's builds), sources in src/ma (README.txt): d3d11.dll for the DirectX 11 version (every display mode
+  listed - the launcher stopped at 2048 x 1536 on a 4K TV -, its launcher skipped, fullscreen) and opengl32.dll for the
+  OpenGL beta (the tilemap shaders' texture(..., 0) rewritten to textureLod when NVIDIA refuses them; 60 fps at 120 Hz).
+  Built by CMake (enable_language(ASM): stubs.s + the .def forward every export) into build\ma; exports checked equal
+  to the originals (51 / 368). Our one change: mod.cpp checks SizeOfImage before reading the game's code at RVA
+  0x101E10 (loaded into another program - a test in Python - it crashed it; the original's fault was caught by the
+  loader by luck).
+- Launcher (the Tempest Collection's Steam-helper way): kSteamHelpers {app, name, folder, dlls, Proton override,
+  needle}; start_steam copies the DLLs next to the game (lwin::CopyIfDifferent; Steam's verify / updates leave extra
+  DLLs alone) before steam://rungameid; status "helper missing" (A still starts it) without build\ma; under Proton
+  "setup needed" with the launch option WINEDLLOVERRIDES="d3d11,opengl32=n,b" %command% when localconfig.vdf's
+  LaunchOptions lacks "d3d11" (lwin::SteamLaunchOptions - read only). --autostart=gr2018 with LAUNCHER_DRY_URL=1 copies
+  without starting (checked: both DLLs land in steamapps\common\Minotaur Arcade Volume 1). Deck: untested.
+- Our menu over it too (2026-12-01, owner: no way to quit it): Game::host_menu for gr2018 - Back on the pad (no Esc
+  hotkey: the game's keys are its own; F1 = its fullscreen) freezes it as Gridrunner iOS's; menu = Resume (a game
+  minimised by losing the front is restored) / Return to launcher (WM_CLOSE, ended after 5 s). lwin::FindProcess now
+  opens with PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE. Owner to test with the real game (Steam).
+- MinotaurArcade.exe is ONE program for the game select screen, Gridrunner and Goat Up ("MINOTAUR ARCADE CORE", "GAME
+  SELECT SCREEN", "PRESS 'A' FOR GRIDRUNNER / 'B' FOR GOATUP", "PRESS Y FOR GAME SELECT"). No switch picks a game: its
+  start-up (0x14009B6D0 in the GL beta) strstr's "-mode" (atoi -> [rsp+0x34], never read) and "-else" (unused), then
+  SteamAPI_RestartAppIfNecessary(906110); MAGRID_* / MAGOATUP are leaderboard names. Straight into Gridrunner would be
+  the mod (src/ma, in its process) pressing A when the select screen is up - needs the screen found in its memory.
+- The launcher logs now (userdata\logs\launcher.log via runlog, not in --autostart / --shot tests): Steam's process
+  found, window pushes, the menu's trigger / opening / closing, the game ending.
+- Owner's test (log): every Back opened the menu and the next closed it - but the picture: Gridrunner 2018 (GL beta,
+  "Start FullScreen") is EXCLUSIVE fullscreen; frozen before it had handled losing the front, its picture stayed over
+  ours ("paused, no menu"; then a menu that couldn't be used, or the picture gone - a race). Now the launcher waits for
+  its window to minimise (IsIconic, <= 1.5 s, logged) before freezing it; Resume restores it. The menu reads the pad
+  Back came from (menu_pad; FirstPad() can be another of the owner's several pads: Xbox, DualSense, virtual ones).
+- Second test: "minimised after 0.00 s" every time = the wrong window watched (FindProcessWindow: the first visible
+  one; the GL beta has more than one). Now lwin::FindGameWindow (the window in front if it's the game's, else its
+  largest visible non-minimised one), remembered for the menu (game_hwnd), logged (class, size). And a relaunch after
+  "Return to launcher": the launcher saw a start press - now after a game the pad is ignored until every button is
+  let go (+0.3 s). Launcher log lines are timestamped (Note()).
+- Mouse pointer over the game (owner): src/ma/hide_cursor.h, in both mods - subclasses the game's window (GLFW30 /
+  OVRAppWindow, found by a thread) so WM_SETCURSOR over the picture sets no cursor while the mouse has been still 2 s
+  (a move shows it; a 250 ms timer from the window's thread hides it again). Tested on a stand-in GLFW30 window in
+  Python: hidden idle, shown just after a move, hidden 2.3 s later.

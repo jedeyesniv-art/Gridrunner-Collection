@@ -22,6 +22,8 @@
 // LAUNCHER_GAME_MENU_ACTION=resume / restart: that instead).
 // Keys: Left / Right choose, Up / Down the version, Enter / A start, F11 fullscreen, Esc / Back settings, B quit.
 #include <SDL3/SDL.h>
+
+#include <cstdarg>
 #include <SDL3/SDL_main.h>
 
 #include "launcher_win.h"
@@ -38,6 +40,7 @@
 #include "launcher_sound.h"
 #include "launcher_view.h"
 #include "menu.h"
+#include "runlog.h"
 #include "settings.h"
 
 namespace fs = std::filesystem;
@@ -165,6 +168,46 @@ bool HaveStDisk(const fs::path& base) {
   return false;
 }
 
+// Steam games' helpers (the Tempest Collection's way): DLLs we build, copied next to the game's program before Steam
+// starts it (when missing or different; Steam's "verify files" and updates leave extra DLLs alone). Under Proton a
+// helper DLL is only used with a native-first override in the game's launch options, which the launcher can't set
+// (Steam rewrites its config): it says so ("setup needed"; A still starts the game).
+struct SteamHelper {
+  const char* app;
+  const char* name;                 // as Steam lists it
+  const char* folder;               // the DLLs: <launcher>\<folder>\ (build\ma\)
+  std::vector<const char*> dlls;
+  const char* override;             // the launch option they need under Proton
+  const char* needle;               // what that option must contain
+};
+const SteamHelper kSteamHelpers[] = {
+    // Minotaur Arcade Volume 1 (Gridrunner 2018): the owner's fixes (src/ma) - d3d11.dll for the DirectX 11 version
+    // (every display mode listed: 4K; the launcher skipped; fullscreen), opengl32.dll for the OpenGL beta (its
+    // shaders fixed; 60 fps at 120 Hz). Each does nothing in the other version: both go in.
+    {"906110", "Minotaur Arcade Volume 1", "ma", {"d3d11.dll", "opengl32.dll"},
+     "WINEDLLOVERRIDES=\"d3d11,opengl32=n,b\" %command%", "d3d11"},
+};
+const SteamHelper* HelperFor(const char* app) {
+  for (const SteamHelper& h : kSteamHelpers)
+    if (std::strcmp(h.app, app) == 0) return &h;
+  return nullptr;
+}
+bool HaveHelpers(const SteamHelper& h, const fs::path& base) {
+  std::error_code ec;
+  for (const char* dll : h.dlls)
+    if (!fs::exists(base / h.folder / dll, ec)) return false;
+  return true;
+}
+// The helpers next to the game's program: "" or what went wrong.
+std::string PrepareHelpers(const SteamHelper& h, const fs::path& base) {
+  const fs::path dir = lwin::SteamGameDir(h.app);
+  if (dir.empty()) return "";
+  for (const char* dll : h.dlls)
+    if (!lwin::CopyIfDifferent(base / h.folder / dll, dir / dll))
+      return std::string("could not copy ") + dll + " into " + h.name + "'s folder";
+  return "";
+}
+
 std::vector<Game> MakeGames(const fs::path& base) {
   std::vector<Game> g = {
       {"gridrunner", "GRIDRUNNER", "1982 - C64 - VIC-20 - ATARI 8-BIT", "LLAMASOFT", Kind::Versions},
@@ -215,11 +258,28 @@ std::vector<Game> MakeGames(const fs::path& base) {
                   "to the launcher."};
       }
     } else if (x.kind == Kind::Steam) {
+      x.host_menu = std::strcmp(x.id, "gr2018") == 0;   // (no way out of it on a pad: our menu over it)
+      const SteamHelper* h = HelperFor(x.target);
       if (lwin::SteamGameDir(x.target).empty()) {
         x.status = "not installed";
         x.store = true;
         x.help = {std::string("Buy and install it in Steam (A opens its store page)."),
-                  "Then come back here: the launcher starts it through Steam."};
+                  h ? "Then come back here: the launcher sets it up each time it starts it."
+                    : "Then come back here: the launcher starts it through Steam."};
+      } else if (h && !HaveHelpers(*h, base)) {
+        x.status = "helper missing";
+        x.help = {std::string("Its fixes are missing from the launcher's folder: ") + h->folder + "\\" + h->dlls[0] +
+                      ", " + h->dlls[1],
+                  "(A starts it anyway, as it is)"};
+      } else if (h && lwin::UnderWine()) {
+        const std::string opts = lwin::SteamLaunchOptions(x.target);
+        if (opts != "?" && opts.find(h->needle) == std::string::npos) {
+          x.status = "setup needed";
+          x.help = {"One-time setup on the Steam Deck - in Steam:",
+                    std::string(h->name) + " > Properties > General > Launch Options:",
+                    std::string("    ") + h->override,
+                    "(A starts it anyway, without the fixes)"};
+        }
       }
     }
   }
@@ -253,7 +313,7 @@ std::vector<lview::Entry> ViewEntries(const std::vector<Game>& games, const fs::
     e.line2 = g.by;
     e.status = g.status;
     e.help = g.help;
-    e.ready = g.status.empty() || g.store;
+    e.ready = g.status.empty() || g.store || g.status == "setup needed" || g.status == "helper missing";
     if (g.kind == Kind::Promo) e.action = "SEE THE LIST";
     if (g.store) e.action = "OPEN THE STORE PAGE";
     if (g.kind == Kind::Program && !g.editions.empty()) e.art = g.editions[LastChoice(g)].art;
@@ -302,6 +362,15 @@ HANDLE StartProgram(const fs::path& exe, const std::wstring& args, bool ours = t
 
 std::wstring Widen(const std::string& s) { return std::wstring(s.begin(), s.end()); }
 
+// A line in the launcher's log (stderr: userdata/logs/launcher.log), with the seconds since it started.
+void Note(const char* fmt, ...) {
+  std::fprintf(stderr, "%8.2f launcher: ", SDL_GetTicks() / 1000.0);
+  va_list args;
+  va_start(args, fmt);
+  std::vfprintf(stderr, fmt, args);
+  va_end(args);
+}
+
 // Esc over a hosted game: a global hotkey while it runs (its window has the keyboard), seen here as WM_HOTKEY.
 constexpr int kEscHotkey = 1;
 bool g_hotkey = false;
@@ -338,6 +407,9 @@ int main(int argc, char** argv) {
   const fs::path base(SDL_GetBasePath());
   const fs::path udir = base / "userdata";
   fs::create_directories(udir);
+  // A log (userdata/logs/launcher.log; the last run's kept): what happened around a game - found, its menu, ended.
+  // Not in tests (--autostart / --shot read stderr themselves).
+  if (autostart.empty() && shot.empty()) runlog::Start(udir, "launcher");
   settings::SetDefaultText(kDefaults);
   settings::Load((udir / "launcher_settings.txt").string());
 
@@ -458,14 +530,21 @@ int main(int argc, char** argv) {
     message.clear();
     if (g.store) {
       const std::string url = std::string("steam://store/") + g.target;
-      if (std::getenv("LAUNCHER_DRY_URL")) std::fprintf(stderr, "launcher: would open %s\n", url.c_str());
+      if (std::getenv("LAUNCHER_DRY_URL")) Note("would open %s\n", url.c_str());
       else message = SDL_OpenURL(url.c_str()) ? "opening the Steam store page..." : "could not open Steam";
       return;
+    }
+    if (const SteamHelper* h = HelperFor(g.target); h && HaveHelpers(*h, base)) {   // its fixes next to it first
+      const std::string err = PrepareHelpers(*h, base);
+      if (!err.empty()) {
+        message = err;
+        return;
+      }
     }
     AllowSetForegroundWindow(ASFW_ANY);
     const std::string url = std::string("steam://rungameid/") + g.target;
     if (std::getenv("LAUNCHER_DRY_URL")) {
-      std::fprintf(stderr, "launcher: would open %s\n", url.c_str());
+      Note("would open %s\n", url.c_str());
     } else if (!SDL_OpenURL(url.c_str())) {
       message = "could not open Steam";
       return;
@@ -502,7 +581,7 @@ int main(int argc, char** argv) {
     std::string url = m.url;
     if (m.app && (lwin::UnderWine() || !lwin::SteamRoots().empty())) url = std::string("steam://store/") + m.app;
     else if (!m.app && lwin::UnderWine()) url = "steam://openurl/" + url;
-    if (std::getenv("LAUNCHER_DRY_URL")) std::fprintf(stderr, "launcher: would open %s\n", url.c_str());
+    if (std::getenv("LAUNCHER_DRY_URL")) Note("would open %s\n", url.c_str());
     else if (!SDL_OpenURL(url.c_str())) { more_msg = "could not open " + url; return; }
     more_msg = m.app ? "opening the Steam page..." : "opening the project page...";
   };
@@ -542,7 +621,8 @@ int main(int argc, char** argv) {
       more_msg.clear();
       return;
     }
-    if (g.kind == Kind::NotYet || (!g.status.empty() && !g.store)) {
+    const bool steam_ok = g.kind == Kind::Steam && (g.status == "setup needed" || g.status == "helper missing");
+    if (g.kind == Kind::NotYet || (!g.status.empty() && !g.store && !steam_ok)) {
       message = std::string(g.title) + ": " + g.status;
       return;
     }
@@ -580,13 +660,20 @@ int main(int argc, char** argv) {
     menu::SetPage("GRIDRUNNER COLLECTION - SETTINGS", std::move(p));
   };
   install_launcher_menu();
-  // A hosted game's menu (Game::host_menu: Gridrunner iOS), over its frozen picture.
+  // A hosted game's menu (Game::host_menu: Gridrunner iOS, Gridrunner 2018), over its frozen picture.
   enum { kGameRestart = menu::kGameAction };
   auto install_game_menu = [&](const Game& g) {
-    menu::SetAccent(120 / 255.f, 1.f, 230 / 255.f);   // (its launcher colour)
     menu::SetPausedNote(true);
     menu::Page p;
     p.Button("Resume", menu::kClose, true);
+    if (std::strcmp(g.id, "gr2018") == 0) {   // Minotaur Arcade: no settings here (its fixes are DLLs) - a way out
+      menu::SetAccent(1.f, 80 / 255.f, 80 / 255.f);   // (its launcher colour)
+      p.Header("");
+      p.Button("Return to launcher", menu::kQuit, true);
+      menu::SetPage(std::string(g.title) + " - MINOTAUR ARCADE", std::move(p));
+      return;
+    }
+    menu::SetAccent(120 / 255.f, 1.f, 230 / 255.f);   // (its launcher colour)
     p.Button("Restart the game (applies the settings)", kGameRestart, true);
     p.Header("SETTINGS - ON RESTART");
     p.Choice("Volume", "grios_volume", {"0.25", "0.5", "0.75", "1"}, {"25%", "50%", "75%", "100%"})->def_value = "1";
@@ -627,6 +714,7 @@ int main(int argc, char** argv) {
       for (int k = 0; k < int(games[i].editions.size()); ++k)   // a program's edition: <game>/<edition>
         if (autostart == std::string(games[i].id) + "/" + games[i].editions[k].id) start_program(i, k);
       if (games[i].kind == Kind::Program && games[i].editions.empty() && autostart == games[i].id) start_program(i, -1);
+      if (games[i].kind == Kind::Steam && autostart == games[i].id) start_steam(i);   // (its helpers first)
     }
   }
 
@@ -637,6 +725,9 @@ int main(int argc, char** argv) {
     reclaim_until = SDL_GetTicksNS() + 6000000000ull;
     reclaim_last = front_since = 0;
   };
+  // Back from a game: the pad is ignored until every button is let go (+ 0.3 s) - a press that ended the game (its
+  // menu's "Return to launcher") or one made while it was closing would start it again here (owner's test).
+  bool wait_release = false;
   auto back_from_game = [&] {
     starting.clear();
     reload_games();
@@ -644,10 +735,23 @@ int main(int argc, char** argv) {
     lwin::ForceForeground(me);
     reclaim_front();
     ignore_until = SDL_GetTicksNS() + 400000000ull;
+    wait_release = true;
+  };
+  auto any_button_held = [] {
+    int n = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&n);
+    bool held = false;
+    for (int k = 0; k < n && !held; ++k)
+      if (SDL_Gamepad* p = SDL_GetGamepadFromID(ids[k]))
+        for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && !held; ++b) held = SDL_GetGamepadButton(p, SDL_GamepadButton(b));
+    SDL_free(ids);
+    return held;
   };
 
   // ---- a hosted game's menu (Game::host_menu) ----
   bool game_menu = false, back_pressed = false, game_menu_tested = false, hotkey_on = false;
+  SDL_JoystickID menu_pad = 0;   // the controller Back came from: the menu reads it (0: the first)
+  HWND game_hwnd = nullptr;       // the game's window when its menu opened (FindGameWindow)
   int game_menu_frames = 0, game_restart = -1;
   uint64_t game_closing_until = 0;
   SDL_Texture* game_menu_tex = nullptr;
@@ -659,7 +763,17 @@ int main(int argc, char** argv) {
   };
   // Freezes the game (every thread: no frames, no sound), keeps its picture, and brings our window up with its menu.
   auto open_game_menu = [&](const Game& g) {
-    const HWND gw = lwin::FindProcessWindow(GetProcessId(child));
+    game_hwnd = lwin::FindGameWindow(GetProcessId(child));
+    const HWND gw = game_hwnd;
+    {
+      wchar_t cls[64] = {};
+      RECT r{};
+      if (gw) GetClassNameW(gw, cls, 64), GetWindowRect(gw, &r);
+      char c8[64] = {};
+      for (int k = 0; k < 63 && cls[k]; ++k) c8[k] = char(cls[k] < 128 ? cls[k] : '?');
+      Note("its window: %s %ldx%ld at %ld,%ld%s\n", gw ? c8 : "(none)", r.right - r.left, r.bottom - r.top, r.left,
+           r.top, gw && GetForegroundWindow() == gw ? " (in front)" : "");
+    }
     std::vector<uint32_t> px;
     int pw = 0, ph = 0;
     if (gw && lwin::CaptureWindow(gw, &px, &pw, &ph)) {
@@ -678,14 +792,26 @@ int main(int argc, char** argv) {
       SDL_PumpEvents();
       SDL_Delay(5);
     }
-    if (GetForegroundWindow() != me) std::fprintf(stderr, "launcher: didn't get the front before pausing the game\n");
-    if (!lwin::SuspendProcess(child)) std::fprintf(stderr, "launcher: couldn't pause the game\n");
+    if (GetForegroundWindow() != me) Note("didn't get the front before pausing the game\n");
+    // A game in exclusive fullscreen (Gridrunner 2018: the GL beta's "Start FullScreen") keeps the display until it
+    // has handled losing the front - it minimises and gives the desktop mode back. Frozen before that, its picture
+    // stayed over our menu (owner's test: "the picture would pause but no menu"). So: wait for it to minimise.
+    if (std::strcmp(g.id, "gr2018") == 0 && gw) {
+      const uint64_t t0 = SDL_GetTicksNS();
+      while (!IsIconic(gw) && SDL_GetTicksNS() - t0 < 1500000000ull) {
+        SDL_PumpEvents();
+        SDL_Delay(10);
+      }
+      Note("the game %s after %.2f s\n", IsIconic(gw) ? "minimised" : "did not minimise",
+                   (SDL_GetTicksNS() - t0) / 1e9);
+    }
+    if (!lwin::SuspendProcess(child)) Note("couldn't pause the game\n");
     set_hotkey(false);
     install_game_menu(g);
     menu::Open();
     game_menu = true;
     game_menu_frames = 0;
-    std::fprintf(stderr, "launcher: %s's menu opened\n", g.id);
+    Note("%s's menu opened\n", g.id);
   };
   // 0 resume, 1 restart (closed, then started again with the settings now), 2 return to the launcher. Closing is the
   // game's window closed (touchHLE quits as iOS would: applicationWillTerminate - it saves), ended after 5 s if not.
@@ -697,16 +823,18 @@ int main(int argc, char** argv) {
     if (how == 0)   // the button that chose Resume let go first (else the game sees it pressed: a touch)
       for (uint64_t until = SDL_GetTicksNS() + 500000000ull; SDL_GetTicksNS() < until;) {
         SDL_UpdateGamepads();
-        SDL_Gamepad* p = FirstPad();
+        SDL_Gamepad* p = menu_pad ? SDL_GetGamepadFromID(menu_pad) : nullptr;
+        if (!p) p = FirstPad();
         bool held = false;
         for (int b = 0; p && b < SDL_GAMEPAD_BUTTON_COUNT; ++b) held |= SDL_GetGamepadButton(p, SDL_GamepadButton(b));
         if (!held) break;
         SDL_Delay(5);
       }
     lwin::ResumeProcess(child);
-    const HWND gw = lwin::FindProcessWindow(GetProcessId(child));
+    const HWND gw = game_hwnd && IsWindow(game_hwnd) ? game_hwnd : lwin::FindProcessWindow(GetProcessId(child));
     if (how == 0) {
       AllowSetForegroundWindow(GetProcessId(child));
+      if (gw && IsIconic(gw)) ShowWindow(gw, SW_RESTORE);   // (a fullscreen game minimised when it lost the front)
       if (gw) SetForegroundWindow(gw);
       child_started = SDL_GetTicksNS(), child_pushed = 0;   // (pushed to the front again, as at its start)
       back_pressed = g_hotkey = false;
@@ -716,7 +844,7 @@ int main(int argc, char** argv) {
     starting = how == 1 ? "RESTARTING " + std::string(games[starting_i].title) + "..." : "RETURNING TO THE LAUNCHER...";
     if (gw) PostMessageW(gw, WM_CLOSE, 0, 0);
     game_closing_until = SDL_GetTicksNS() + 5000000000ull;
-    std::fprintf(stderr, "launcher: closing the game (%s)\n", how == 1 ? "restart" : "back to the launcher");
+    Note("closing the game (%s)\n", how == 1 ? "restart" : "back to the launcher");
   };
   while (running) {
     if (reclaim_until && !child && !steam_wait) {   // after a game: take the front back for a few seconds
@@ -742,6 +870,7 @@ int main(int argc, char** argv) {
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE) give_up = true;
       }
       if (HANDLE h = lwin::FindProcess(steam_wait)) {
+        Note("Steam started it - process %lu\n", GetProcessId(h));
         child = h;
         child_started = SDL_GetTicksNS();
         child_pushed = 0;
@@ -760,7 +889,8 @@ int main(int argc, char** argv) {
       while (SDL_PollEvent(&e))
         if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
       const uint64_t now = SDL_GetTicksNS();
-      int act = menu::Update(menu::ReadNav(FirstPad(), SDL_GetKeyboardState(nullptr)), now);
+      SDL_Gamepad* mp = menu_pad ? SDL_GetGamepadFromID(menu_pad) : nullptr;
+      int act = menu::Update(menu::ReadNav(mp ? mp : FirstPad(), SDL_GetKeyboardState(nullptr)), now);
       ++game_menu_frames;
       int ow = 0, oh = 0;
       SDL_GetRenderOutputSize(ren, &ow, &oh);
@@ -797,6 +927,7 @@ int main(int argc, char** argv) {
     }
     if (child) {   // a game is running on top: give it the front, wait for it, then come back
       if (WaitForSingleObject(child, 50) == WAIT_OBJECT_0) {
+        Note("the game ended (process %lu)\n", GetProcessId(child));
         CloseHandle(child);
         child = nullptr;
         set_hotkey(false);
@@ -812,17 +943,17 @@ int main(int argc, char** argv) {
       } else if (game_closing_until) {   // asked to close (the menu): keep the front; force it after 5 s
         draw_starting();
         if (SDL_GetTicksNS() > game_closing_until) {
-          std::fprintf(stderr, "launcher: the game didn't close - ended\n");
+          Note("the game didn't close - ended\n");
           TerminateProcess(child, 0);
           game_closing_until = 0;
         }
       } else {
         const Game& hosted = games[std::clamp(starting_i, 0, int(games.size()) - 1)];
         if (hosted.host_menu) {
-          set_hotkey(true);
+          set_hotkey(std::strcmp(hosted.id, "grios") == 0);   // (Esc: the Steam game's own)
           const double secs = (SDL_GetTicksNS() - child_started) / 1e9;
           if (g_hotkey || back_pressed || (game_menu_at >= 0 && secs >= game_menu_at && !game_menu_tested)) {
-            std::fprintf(stderr, "launcher: menu asked for by %s\n",
+            Note("menu asked for by %s\n",
                          g_hotkey ? "Esc" : back_pressed ? "Back" : "the test");
             game_menu_tested |= game_menu_at >= 0 && secs >= game_menu_at;
             g_hotkey = back_pressed = false;
@@ -834,8 +965,7 @@ int main(int argc, char** argv) {
         if (child_pushed < 2 && t < 20000000000ull && (child_pushed == 0 || t > child_first_push + 1000000000ull)) {
           if (HWND h = lwin::FindProcessWindow(GetProcessId(child))) {
             const BOOL ok = SetForegroundWindow(h);
-            if (!autostart.empty())
-              std::fprintf(stderr, "launcher: game window to the front at %.2f s: %s\n", t / 1e9, ok ? "ok" : "refused");
+            Note("game window to the front at %.2f s: %s\n", t / 1e9, ok ? "ok" : "refused");
             if (child_pushed++ == 0) child_first_push = t;
           }
         }
@@ -852,8 +982,9 @@ int main(int argc, char** argv) {
         if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
         if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
           back_pressed = true;
+          menu_pad = e.gbutton.which;
           SDL_Gamepad* gp = SDL_GetGamepadFromID(e.gbutton.which);
-          std::fprintf(stderr, "launcher: Back on %s (id %u) at %.2f s\n", gp ? SDL_GetGamepadName(gp) : "?",
+          Note("Back on %s (id %u) at %.2f s\n", gp ? SDL_GetGamepadName(gp) : "?",
                        unsigned(e.gbutton.which), (SDL_GetTicksNS() - child_started) / 1e9);
         }
       }
@@ -871,6 +1002,14 @@ int main(int argc, char** argv) {
         back_from_game();
       } else if (!deck_seen && SDL_GetTicksNS() - deck_start > 90000000000ull) {
         deck_exe = nullptr;
+      }
+    }
+    if (wait_release) {   // (see back_from_game)
+      if (any_button_held()) {
+        ignore_until = std::max(ignore_until, SDL_GetTicksNS() + 300000000ull);
+      } else {
+        wait_release = false;
+        ignore_until = std::max(ignore_until, SDL_GetTicksNS() + 300000000ull);
       }
     }
     const bool focused = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;

@@ -91,3 +91,19 @@ add_executable(sgr WIN32 src/sgr/sgr_main.cpp src/sgr/machine.cpp src/sgr/cpu_mu
                src/sgr/remaster.cpp src/sgr/remaster_grid.cpp src/sgr/rumble.cpp src/sgr/sgr_pad.cpp)
 target_include_directories(sgr PRIVATE src/sgr)
 target_link_libraries(sgr PRIVATE common musashi dbghelp winmm)
+# Minotaur Arcade Volume 1 (Gridrunner 2018, Steam): the owner's two fixes, copied next to MinotaurArcade.exe by the
+# launcher before Steam starts it (as the Tempest Collection's Steam helpers). Sources from C:\Completed
+# Projects\MinotaurArcade4K (src/ma/README.txt): d3d11.dll (DirectX 11 version: every display mode listed - 4K -, the
+# launcher skipped, fullscreen) and opengl32.dll (the OpenGL beta: its shaders fixed, 60 fps at 120 Hz). Each forwards
+# every export of the real DLL (stubs.s + the .def). Out: build\ma\.
+enable_language(ASM)
+foreach(ma d3d11 opengl32)
+  add_library(ma_${ma} SHARED src/ma/${ma}/stubs.s src/ma/${ma}/${ma}.def)
+  set_target_properties(ma_${ma} PROPERTIES OUTPUT_NAME ${ma} RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ma
+                        PREFIX "")
+  target_compile_definitions(ma_${ma} PRIVATE _CRT_SECURE_NO_WARNINGS)
+endforeach()
+target_sources(ma_d3d11 PRIVATE src/ma/d3d11/mod.cpp)
+target_link_libraries(ma_d3d11 PRIVATE user32 dxgi)
+target_sources(ma_opengl32 PRIVATE src/ma/opengl32/glfix.cpp)
+target_link_libraries(ma_opengl32 PRIVATE user32 gdi32 dwmapi)

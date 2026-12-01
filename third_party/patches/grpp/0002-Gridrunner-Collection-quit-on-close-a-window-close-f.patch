@@ -1,0 +1,56 @@
+From 32aebc6414368f132e4274866807b70d4c127a03 Mon Sep 17 00:00:00 2001
+From: build <build@localhost>
+Date: Tue, 1 Dec 2026 20:20:44 +0000
+Subject: [PATCH] Gridrunner Collection: --quit-on-close (a window close
+ finishes the run, saves and quits - no replay prompt)
+
+---
+ src/main.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/main.cpp b/src/main.cpp
+index 0609af0..4fab947 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -44,6 +44,7 @@ struct Options {
+     bool arse = false, endurance = false;
+     int edition = -1; // Gridrunner Collection: --edition standard / aof (the front end's edition)
+     bool defaultFullscreen = false; // Gridrunner Collection: fullscreen until a display mode is saved
++    bool quitOnClose = false; // Gridrunner Collection: a window close quits at once (saved, no replay prompt)
+     int view = -1, windowWidth = 720, windowHeight = 960, presentationHz = 0;
+     bool windowed = false, hidden = false, startPaused = false, noSave = false, audio = true,
+          reference = false, help = false;
+@@ -106,6 +107,8 @@ Options options(int argc, char **argv) {
+             o.edition = e == "aof" ? 1 : 0;
+         } else if (arg == "--default-fullscreen")
+             o.defaultFullscreen = true;
++        else if (arg == "--quit-on-close")
++            o.quitOnClose = true;
+         else if (arg == "--aof") {
+             o.arse = true;
+             o.mode = SessionMode::DirectPlay;
+@@ -228,6 +231,7 @@ int run(const Options &opt) {
+                   "--endurance         Start an endurance run\n"
+                   "--edition E         Open the menus in edition E: standard or aof\n"
+                   "--default-fullscreen  Start fullscreen until a display mode is saved\n"
++                  "--quit-on-close     A window close quits at once: the run finished and saved, no replay prompt\n"
+                   "--paused            Start a direct run paused\n"
+                   "--hidden --frames N --capture PATH --no-save: headless capture controls");
+         return 0;
+@@ -755,6 +759,13 @@ int run(const Options &opt) {
+                 nextRefreshCheck = 0;
+                 break;
+             case SDL_EVENT_QUIT:
++                // Gridrunner Collection: its launcher's menu ("Return to launcher") closes the window and can't show
++                // the replay prompt - the run is finished and the records saved (as the pause menu's Exit), then out.
++                if (opt.quitOnClose && s.mode == SessionMode::Frontend) {
++                    s.frontend->close();
++                    running = false;
++                    break;
++                }
+                 if (s.mode == SessionMode::Frontend && !opt.noSave) {
+                     if (s.paused)
+                         togglePause();
+-- 
+2.55.0.windows.5
+

@@ -251,7 +251,7 @@ std::vector<Game> MakeGames(const fs::path& base) {
       }
     } else if (x.kind == Kind::Program) {
       if (std::strcmp(x.id, "grpp") == 0) x.editions.assign(std::begin(kGrppEditions), std::end(kGrppEditions));
-      x.host_menu = std::strcmp(x.id, "grios") == 0;
+      x.host_menu = std::strcmp(x.id, "grios") == 0 || std::strcmp(x.id, "grpp") == 0;
       if (!fs::exists(base / x.target, ec)) {
         x.status = std::string(x.target) + " not found";
         if (std::strcmp(x.id, "grpp") == 0) x.help = {"Build it: tools\\build_grpp.bat (after tools/get_third_party.sh)."};
@@ -515,7 +515,9 @@ int main(int argc, char** argv) {
       std::error_code ec;
       const fs::path saves = base / "userdata" / g.id;
       fs::create_directories(saves, ec);
-      args += L" --default-fullscreen --save-dir \"" + saves.wstring() + L"\"";
+      // (--quit-on-close, our patch: our menu's "Return to launcher" closes its window - it saves and quits at once,
+      // no replay prompt we couldn't show)
+      args += L" --default-fullscreen --quit-on-close --save-dir \"" + saves.wstring() + L"\"";
     }
     if (std::strcmp(g.id, "grios") == 0) args += GriosArgs();
     starting = "STARTING " + name + "...";
@@ -671,8 +673,9 @@ int main(int argc, char** argv) {
     menu::SetPausedNote(true);
     menu::Page p;
     p.Button("Resume", menu::kClose, true);
-    if (g.kind == Kind::Steam) {   // Gridrunner 2018 (Minotaur Arcade), Gridrunner Revolution: a way out
+    if (std::strcmp(g.id, "grios") != 0) {   // Gridrunner 2018, Revolution, Gridrunner++: a way out (their own options)
       if (std::strcmp(g.id, "grrev") == 0) menu::SetAccent(80 / 255.f, 200 / 255.f, 1.f);   // (their launcher colours)
+      else if (std::strcmp(g.id, "grpp") == 0) menu::SetAccent(1.f, 90 / 255.f, 170 / 255.f);
       else menu::SetAccent(1.f, 80 / 255.f, 80 / 255.f);
       p.Header("");
       p.Button("Return to launcher", menu::kQuit, true);

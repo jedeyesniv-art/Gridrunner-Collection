@@ -573,3 +573,8 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   Mix gave it in 2010). Measured after: rms 3-27%, peaks to full scale. The readme: "there isn't a lot of
   audioreactivity in this game" - subtle by design (Jukebox Mode shows most). dsound imports by ordinal: HookImport
   takes one (DirectSoundCaptureCreate8 = 12). Build links ole32.
+- Our menu over Gridrunner++ too (2026-12-01): host_menu, Back (it never reads the pad's Back: Start / A / B / X /
+  d-pad only) -> Resume / Return to launcher, its accent. Patch 0002 (third_party/patches/grpp): --quit-on-close - on
+  a window close (our Return) Frontend::close() (the run finished, records flushed) and out, no "Save Replay?" prompt
+  (it would sit hidden behind the launcher until the 5 s kill). Tested (scratch folder, --autostart=grpp/standard
+  --game-menu-at=8): return 0.13 s after Return; resume runs on. Borderless (--default-fullscreen): no minimise wait.

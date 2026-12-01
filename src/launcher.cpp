@@ -932,6 +932,7 @@ int main(int argc, char** argv) {
         child = nullptr;
         set_hotkey(false);
         game_closing_until = 0;
+        back_pressed = g_hotkey = false;   // (nothing carried over to the next game)
         if (game_restart >= 0) {   // (the menu's Restart: again, with the settings as they are now)
           const int i = game_restart;
           game_restart = -1;
@@ -980,12 +981,15 @@ int main(int argc, char** argv) {
       SDL_Event e;
       while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
-        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
+        // Back: our menu - only over a game we host it for (others have their own on Back; a press noted then would
+        // open ours at once over the next hosted game).
+        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK && starting_i >= 0 &&
+            starting_i < int(games.size()) && games[starting_i].host_menu && !game_closing_until) {
           back_pressed = true;
           menu_pad = e.gbutton.which;
           SDL_Gamepad* gp = SDL_GetGamepadFromID(e.gbutton.which);
-          Note("Back on %s (id %u) at %.2f s\n", gp ? SDL_GetGamepadName(gp) : "?",
-                       unsigned(e.gbutton.which), (SDL_GetTicksNS() - child_started) / 1e9);
+          Note("Back on %s (id %u) at %.2f s\n", gp ? SDL_GetGamepadName(gp) : "?", unsigned(e.gbutton.which),
+               (SDL_GetTicksNS() - child_started) / 1e9);
         }
       }
       continue;

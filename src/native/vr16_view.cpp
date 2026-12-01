@@ -1,0 +1,428 @@
+// vr16_view.cpp - see vr16_view.h (vr64_view.cpp at the C16's addresses).
+#include "vr16_view.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <iterator>
+
+#include "c16lite.h"
+#include "glide.h"
+
+namespace vr16view {
+namespace {
+
+constexpr int kCols = 40, kRows = 24, kCells = kCols * kRows;
+constexpr uint16_t kScreen = 0x0C00, kColors = 0x0800, kMainLoop = 0x3310;
+constexpr int kShips = 4, kShots = 4, kEnemies = 32;
+constexpr int kFirstShot = kShips, kFirstEnemy = kShips + kShots, kObjects = kFirstEnemy + kEnemies;
+enum Kind { kShip, kShot, kEnemy };
+Kind KindOf(int i) { return i < kFirstShot ? kShip : i < kFirstEnemy ? kShot : kEnemy; }
+const double kFirstStep[] = {1.6, 0.55, 0.8};   // frames a step (then: as measured)
+
+// The laser ($2096, every $C0 passes): a background-colour band one entry of the raster table ($2C65: 4 lines, half
+// a character row) tall, stepping down entry $2086 (0..47, wrapping) in colour $2088[entry & 7], the entry's own
+// value kept in $2094 ($FF: none yet). Every few steps it drops a zap at $2087: that entry flashes (luminance $2093,
+// hue $2088[$2093 & 7])
+// for 7 steps ($2093 7..1; its value kept in $2095) and kills a ship on its row. Smooth look: the laser glides
+// (leading - it's a hazard: drawn arriving where the game puts it), its colour fading from step to step; the zap
+// flashes as the game flashes it (a warning: faded, it read as appearing late - owner). The track after the
+// objects' (so in the snapshots).
+constexpr int kLaser = kObjects;
+glide::Track g_tracks[kObjects + 1];
+glide::Shown g_shown[kObjects];
+glide::Track g_ship_from[kShips];
+bool g_ship_from_on = false;
+double g_ship_back = 0;
+double g_shown_clock = -1;
+
+// Direct ship control (see vr64_view.h): the pilot's state, plain data (in the snapshots with the tracks).
+constexpr uint16_t kJoyRead = 0x3751;   // the mover's LDA $2F81 (AD 81 2F) -> LDA #dirs (A9 xx EA)
+constexpr int kMovePasses = 96;          // the mover runs every 96 passes ($373B)
+constexpr int kHist = 256;              // passes of position history (drawn at any moment of the last frames)
+struct Pilot {
+  bool valid = false;
+  int gx = 0, gy = 0;                   // the lead's cell at the last pass
+  int sdx = 0, sdy = 0;                 // the step we asked for at the last pass
+  int bx = 0, by = 0;                   // refused one way on an axis (held at the cell while pushed that way)
+  float px = 0, py = 0;                 // the lead's position (cells)
+  int n = 0, at = 0;                    // history: count, next slot
+  // (dt: since the pass before, 0 = after a gap; vx, vy: the velocity from it on, cells a frame - a settling axis
+  // (sx / sy) stops on its cell)
+  struct Sample { double clock; float x, y, dt, vx, vy; bool sx, sy; } hist[kHist];
+  double dt_sum = 0;                    // the history's dts: passes a frame = counted / dt_sum
+  int dt_n = 0;
+};
+Pilot g_pilot, g_ship_pilot;
+bool g_pilot_on = false;
+float g_vx = 0, g_vy = 0;
+
+int Sign(int v) { return (v > 0) - (v < 0); }
+
+void PilotPass(double clock) {
+  uint8_t* m = c16lite::RamW();
+  const bool patched = m[kJoyRead] == 0xA9 && m[kJoyRead + 2] == 0xEA;
+  const bool orig = m[kJoyRead] == 0xAD && m[kJoyRead + 1] == 0x81 && m[kJoyRead + 2] == 0x2F;
+  Pilot& p = g_pilot;
+  if (!g_pilot_on || (!patched && !orig)) {   // (off, or not the game's code there)
+    if (patched) m[kJoyRead] = 0xAD, m[kJoyRead + 1] = 0x81, m[kJoyRead + 2] = 0x2F;
+    p.valid = false;
+    return;
+  }
+  if (orig) m[kJoyRead] = 0xA9, m[kJoyRead + 2] = 0xEA;
+  const int gx = m[0x3558], gy = m[0x355C];
+  if (!p.valid) {
+    p = Pilot{};
+    p.valid = true;
+    p.px = float(gx);
+    p.py = float(gy);
+  } else if (gx != p.gx + p.sdx || gy != p.gy + p.sdy) {
+    if (gx == p.gx && gy == p.gy) {   // the step refused: stay on the cell, pushing that way does nothing
+      if (p.sdx) p.px = float(gx), p.bx = p.sdx;
+      if (p.sdy) p.py = float(gy), p.by = p.sdy;
+    } else {                          // the game put the ship somewhere itself (a new life, a new wave)
+      p.px = float(gx);
+      p.py = float(gy);
+      p.bx = p.by = 0;
+    }
+  }
+  if (gx != p.gx) p.bx = 0;
+  if (gy != p.gy) p.by = 0;
+  // The time since the last pass, and the game's passes a frame lately (its speed: a full push is a cell every 96
+  // passes). The move goes by time at that rate, not by passes: passes bunch (none while the frame's raster IRQ does
+  // its half-a-frame of work), and moving by them made the drawn ship lurch through each frame.
+  const Pilot::Sample& last = p.hist[(p.at - 1 + kHist) % kHist];
+  float dt = p.n ? float(clock - last.clock) : 0.f;
+  if (dt < 0 || dt > 0.5f) dt = 0;   // (out of the loop a while: a new life, a level)
+  const Pilot::Sample& gone = p.hist[p.at];   // (the slot this pass takes)
+  if (p.n == kHist && gone.dt > 0) p.dt_sum -= gone.dt, --p.dt_n;
+  if (dt > 0) p.dt_sum += dt, ++p.dt_n;
+  const float rate = p.dt_n >= 16 && p.dt_sum > 0 ? float(p.dt_n / p.dt_sum) : 50.f;   // passes a frame
+  const float top = rate / kMovePasses * dt;   // cells at full push in this pass's time
+  // this pass's move (a refusal lifts when the stick turns away); an axis let go settles onto its cell (half the top
+  // speed: the ship rests on the game's grid, where its shots start)
+  const float vx = std::clamp(g_vx, -1.f, 1.f), vy = std::clamp(g_vy, -1.f, 1.f);
+  if (p.bx && !(vx * float(p.bx) > 0)) p.bx = 0;
+  if (p.by && !(vy * float(p.by) > 0)) p.by = 0;
+  auto settle = [&](float& v) {
+    const float to = std::round(v), d = std::clamp(to - v, -top / 2, top / 2);
+    v += d;
+  };
+  if (p.bx) {
+  } else if (vx != 0) {
+    p.px += vx * top;
+  } else {
+    settle(p.px);
+  }
+  if (p.by) {
+  } else if (vy != 0) {
+    p.py += vy * top;
+  } else {
+    settle(p.py);
+  }
+  // the velocity on from here (drawn past the last pass: none run while the frame's IRQ works)
+  const float full = rate / kMovePasses;
+  const bool sx = !p.bx && vx == 0, sy = !p.by && vy == 0;
+  const float ux = p.bx ? 0 : sx ? full / 2 : vx * full, uy = p.by ? 0 : sy ? full / 2 : vy * full;
+  // the game keeps the lead on the screen (columns 0..39, rows 0..23: it refuses the whole step otherwise), and the
+  // position never more than a cell from the game's
+  p.px = std::clamp(p.px, std::max(0.f, float(gx) - 1), std::min(39.f, float(gx) + 1));
+  p.py = std::clamp(p.py, std::max(0.f, float(gy) - 1), std::min(23.f, float(gy) + 1));
+  const int dx = Sign(int(std::lround(p.px)) - gx), dy = Sign(int(std::lround(p.py)) - gy);
+  // the mover's joystick (active low: up 1, down 2, left 4, right 8); a step now: its count run out this pass
+  const int dirs = (dy < 0 ? 1 : 0) | (dy > 0 ? 2 : 0) | (dx < 0 ? 4 : 0) | (dx > 0 ? 8 : 0);
+  m[kJoyRead + 1] = uint8_t(~dirs);
+  if (dirs) m[0x373B] = 1, m[0x373C] = 1;
+  p.gx = gx;
+  p.gy = gy;
+  p.sdx = dx;
+  p.sdy = dy;
+  p.hist[p.at] = {clock, p.px, p.py, dt, ux, uy, sx, sy};
+  p.at = (p.at + 1) % kHist;
+  p.n = std::min(p.n + 1, kHist);
+}
+
+// The pilot's position at `clock` (between the passes either side; before the history: its first).
+bool PilotAt(const Pilot& p, double clock, float* x, float* y) {
+  if (!p.valid || !p.n) return false;
+  const Pilot::Sample* prev = nullptr;
+  for (int k = 0; k < p.n; ++k) {   // newest first
+    const Pilot::Sample& s = p.hist[(p.at - 1 - k + kHist) % kHist];
+    if (s.clock <= clock) {
+      if (!prev) {   // past the last pass: on at its velocity (a settling axis up to its cell), up to a frame
+        const float t = float(std::min(clock - s.clock, 1.0));
+        auto on = [&](float v, float u, bool settling) {
+          if (!settling) return v + u * t;
+          const float to = std::round(v);
+          return v + std::clamp(to - v, -u * t, u * t);
+        };
+        *x = std::clamp(on(s.x, s.vx, s.sx), 0.f, 39.f);   // (the lead's limits, as PilotPass)
+        *y = std::clamp(on(s.y, s.vy, s.sy), 0.f, 23.f);
+        return true;
+      }
+      const double span = prev->clock - s.clock;
+      const float f = span > 0 ? float((clock - s.clock) / span) : 1.f;
+      *x = s.x + (prev->x - s.x) * f;
+      *y = s.y + (prev->y - s.y) * f;
+      return true;
+    }
+    prev = &s;
+  }
+  *x = prev->x;
+  *y = prev->y;
+  return true;
+}
+
+bool CellOf(int i, int* x, int* y) {
+  const uint8_t* m = c16lite::RamW();
+  int cx = 0, cy = 0;
+  switch (KindOf(i)) {
+    case kShip:
+      if (m[0x3560 + i] & 0x80) return false;
+      cx = m[0x3558 + i];
+      cy = m[0x355C + i];
+      break;
+    case kShot: {
+      const int k = i - kFirstShot;
+      cx = m[0x388A + k];
+      cy = m[0x388E + k];
+      if (cx == 0xFF) return false;
+      break;
+    }
+    case kEnemy: {
+      const int k = i - kFirstEnemy;
+      cx = m[0x13A2 + k];
+      cy = m[0x13C2 + k];
+      if (cx & 0x80) return false;
+      break;
+    }
+  }
+  if (cx >= kCols || cy >= kRows) return false;
+  *x = cx;
+  *y = cy;
+  return true;
+}
+
+void Observe(double clock) {
+  PilotPass(clock);
+  for (int i = 0; i < kObjects; ++i) {
+    int x = 0, y = 0;
+    const bool live = CellOf(i, &x, &y);
+    glide::Observe(g_tracks[i], live, x, y, clock, kFirstStep[KindOf(i)]);
+  }
+  const uint8_t* m = c16lite::RamW();
+  static const glide::Lead kLaserLane{0, 47, 0, 0};
+  glide::Observe(g_tracks[kLaser], m[0x2094] != 0xFF && m[0x2086] < 48, m[0x2086], 0, clock, 3.3, &kLaserLane);
+}
+
+// The picture's background by raster line (c16lite::BgFn), set up by Render: the table's entries start at the
+// frame's $FF15 writes (the chain's 51), each in its table colour - the laser's and the zap's entries
+// in the colours they hide - then the zap and the gliding laser on top (edges blended by how much of a line they
+// cover).
+struct Band { float y0, y1; uint32_t rgb; };
+uint16_t g_entry_line[64];
+int g_entries = 0;
+uint32_t g_entry_rgb[64];
+Band g_bands[2];
+int g_nbands = 0;
+
+uint32_t Mix(uint32_t a, uint32_t b, float f) {
+  auto ch = [&](int sh) {
+    const float va = float(a >> sh & 255), vb = float(b >> sh & 255);
+    return uint32_t(std::lround(va + (vb - va) * f)) << sh;
+  };
+  return ch(16) | ch(8) | ch(0);
+}
+float EntryY(float e) {   // a fractional entry's raster line
+  const int k = std::clamp(int(e), 0, g_entries - 2);
+  return g_entry_line[k] + (g_entry_line[k + 1] - g_entry_line[k]) * (e - float(k));
+}
+void LineBg(int line, uint32_t* rgb) {
+  if (line < g_entry_line[0] || line >= g_entry_line[g_entries - 1]) return;
+  int k = 0;
+  while (k + 1 < g_entries && g_entry_line[k + 1] <= line) ++k;
+  uint32_t c = g_entry_rgb[k];
+  for (int b = 0; b < g_nbands; ++b) {
+    const Band& d = g_bands[b];
+    const float cover = std::clamp(std::min(float(line + 1), d.y1) - std::max(float(line), d.y0), 0.f, 1.f);
+    if (cover > 0) c = Mix(c, d.rgb, cover);
+  }
+  *rgb = c;
+}
+
+// Set up LineBg for the picture at `clock`; false: the table isn't showing (no chain this frame).
+bool SetUpLaser(double clock) {
+  const uint16_t* w = nullptr;
+  const uint8_t* wv = nullptr;
+  const int n = c16lite::BgWriteLines(&w, &wv);
+  g_entries = 0;   // (the chain's: an IRQ every 4 lines from line 2, entries 0..49, then black at the 51st)
+  for (int i = 0; i < n && g_entries < 51; ++i) g_entry_line[g_entries++] = w[i];
+  if (g_entries < 51) return false;
+  const uint8_t* m = c16lite::RamW();
+  auto rgb = [&](int k) { return c16lite::Rgb(m[0x2088 + (k & 7)]); };
+  // (the colours as written: the table in RAM has been rotated for the next frame by now)
+  for (int k = 0; k < g_entries; ++k) g_entry_rgb[k] = c16lite::Rgb(wv[k]);
+  g_nbands = 0;
+  const glide::Track& t = g_tracks[kLaser];
+  if (t.live && t.cx < 48) {
+    g_entry_rgb[t.cx] = c16lite::Rgb(m[0x2094]);
+    float x = 0, y = 0;
+    glide::PosAt(t, clock, &x, &y);
+    const float e = std::clamp(x / 8, 0.f, 47.f);
+    const int k = int(e);
+    const float f = e - float(k);
+    g_bands[g_nbands++] = {EntryY(e), EntryY(e + 1), Mix(rgb(k), rgb(k + 1), f)};
+  }
+  const int zap = m[0x2087], flash = m[0x2093];
+  if (flash && zap < 48) {
+    g_entry_rgb[zap] = c16lite::Rgb(m[0x2095]);
+    // (shown: the colour of $2093 + 1 - the count is taken down after the write: its luminance x 16 + $2088[it & 7])
+    const int f = flash + 1;
+    const Band z{float(g_entry_line[zap]), float(g_entry_line[zap + 1]),
+                 c16lite::Rgb(((f << 4) & 0x70) | m[0x2088 + (f & 7)])};
+    if (g_nbands) {   // (under the laser)
+      g_bands[1] = g_bands[0];
+      g_bands[0] = z;
+      g_nbands = 2;
+    } else {
+      g_bands[g_nbands++] = z;
+    }
+  }
+  return true;
+}
+
+// The background the game puts back where a thing was: its star pattern.
+uint8_t StarChar(int x, int y) { return uint8_t(c16lite::RamW()[0x3411 + (y & 3)] + (x & 3)); }
+uint8_t ScreenChar(int cell) { return c16lite::RamW()[kScreen + cell]; }
+uint8_t ScreenColor(int cell) { return c16lite::RamW()[kColors + cell]; }
+
+bool g_swap[40 * 25];
+bool SwapCell(int cell, uint8_t* ch, uint8_t* col) {
+  if (cell >= kCells || !g_swap[cell]) return false;
+  *ch = StarChar(cell % kCols, cell / kCols);
+  *col = 8;
+  return true;
+}
+
+}  // namespace
+
+void Install() {
+  Reset();
+  c16lite::SetObserver(Observe, kMainLoop);
+}
+
+void SetPilot(bool on, float vx, float vy) {
+  g_pilot_on = on;
+  g_vx = vx;
+  g_vy = vy;
+}
+
+void Reset() {
+  g_pilot = Pilot{};
+  for (glide::Track& t : g_tracks) t = glide::Track{};
+  for (glide::Shown& s : g_shown) s = glide::Shown{};
+  g_shown_clock = -1;
+}
+
+// (the tracks, then the pilot)
+constexpr size_t kSnap = sizeof g_tracks + sizeof(Pilot);
+void Snapshot(std::vector<uint8_t>& out) {
+  out.resize(kSnap);
+  std::memcpy(out.data(), g_tracks, sizeof g_tracks);
+  std::memcpy(out.data() + sizeof g_tracks, &g_pilot, sizeof(Pilot));
+}
+void Restore(const std::vector<uint8_t>& in) {
+  if (in.size() != kSnap) return;
+  std::memcpy(g_tracks, in.data(), sizeof g_tracks);
+  std::memcpy(&g_pilot, in.data() + sizeof g_tracks, sizeof(Pilot));
+}
+
+void SetShipFrom(const std::vector<uint8_t>* tracks, double frames_back) {
+  g_ship_from_on = tracks && tracks->size() == kSnap;
+  if (!g_ship_from_on) return;
+  std::memcpy(g_ship_from, tracks->data(), sizeof g_ship_from);   // (the ships are the first tracks)
+  std::memcpy(&g_ship_pilot, tracks->data() + sizeof g_tracks, sizeof(Pilot));
+  g_ship_back = frames_back;
+}
+
+void Reconcile(const std::vector<uint8_t>& old_tracks) {
+  if (old_tracks.size() != kSnap || g_shown_clock < 0) return;
+  const glide::Track* old_t = reinterpret_cast<const glide::Track*>(old_tracks.data());
+  for (int i = 0; i < kObjects; ++i) glide::Correct(g_shown[i], old_t[i], g_tracks[i], g_shown_clock);
+}
+
+void Render(lr::Frame& out, double clock) {
+  if (g_shown_clock >= 0) {
+    const double dt = clock - g_shown_clock;
+    for (glide::Shown& s : g_shown) glide::Decay(s, dt);
+  }
+  g_shown_clock = clock;
+  struct Draw { int i; uint8_t ch, col; };
+  Draw draws[kObjects];
+  int nd = 0;
+  std::fill(std::begin(g_swap), std::end(g_swap), false);
+  static bool tracked[40 * 25];
+  std::fill(std::begin(tracked), std::end(tracked), false);
+  for (int i = 0; i < kObjects; ++i)
+    if (g_tracks[i].live) tracked[g_tracks[i].cy * kCols + g_tracks[i].cx] = true;
+  // The ships: drawn as the game draws them (character $E0 + state, colour $382E + k: the lead green, the rest red) - the
+  // formation's cells are side by side, and mid-move a slot's last cell shows the next ship along - and every ship
+  // character on screen hidden.
+  for (int c = 0; c < kCells; ++c)
+    if ((ScreenChar(c) & 0xF8) == 0xE0) g_swap[c] = true;
+  for (int i = 0; i < kShips; ++i)
+    if (g_tracks[i].live && !(c16lite::RamW()[0x3560 + i] & 0x80))
+      draws[nd++] = {i, uint8_t(0xE0 + c16lite::RamW()[0x3560 + i]), c16lite::RamW()[0x382E + i]};
+  for (int i = kFirstShot; i < kObjects; ++i) {
+    const glide::Track& t = g_tracks[i];
+    if (!t.live) continue;
+    const int cell = t.cy * kCols + t.cx;
+    const uint8_t ch = ScreenChar(cell);
+    if (ch == StarChar(t.cx, t.cy) || g_swap[cell]) continue;   // (nothing there as itself: hit, not drawn yet)
+    g_swap[cell] = true;
+    draws[nd++] = {i, ch, ScreenColor(cell)};
+    // The game moves a thing and draws it in its next cell mid-pass; its position is read at the next pass - at a
+    // frame's end the screen may show it a step ahead of its track: the same character next to it, in a cell no
+    // tracked thing has, is that (hidden: the glide brings it there)
+    for (int dy = -1; dy <= 1; ++dy)
+      for (int dx = -1; dx <= 1; ++dx) {
+        const int nx = t.cx + dx, ny = t.cy + dy;
+        if ((!dx && !dy) || nx < 0 || nx >= kCols || ny < 0 || ny >= kRows) continue;
+        const int c = ny * kCols + nx;
+        if (!tracked[c] && ScreenChar(c) == ch) g_swap[c] = true;
+      }
+  }
+  c16lite::RenderScreen(out, SwapCell, SetUpLaser(clock) ? LineBg : nullptr);
+  // Direct control: the ships at the pilot's position - the lead there, each other ship its cell plus the lead's
+  // offset from the lead's cell, turned as the mover turns its steps ($372F + k: low bits flip up / down and left /
+  // right, high bits swap the axes)
+  const Pilot& pilot = g_ship_from_on ? g_ship_pilot : g_pilot;
+  float lead_x = 0, lead_y = 0;
+  const bool piloted = g_pilot_on && PilotAt(pilot, g_ship_from_on ? clock - g_ship_back : clock, &lead_x, &lead_y);
+  // enemies first, then shots, the ships last (on top)
+  for (int n = nd - 1; n >= 0; --n) {
+    const Draw& d = draws[n];
+    float x = 0, y = 0;
+    if (KindOf(d.i) == kShip && piloted) {
+      const uint8_t* m = c16lite::RamW();
+      float ox = lead_x - float(m[0x3558]), oy = lead_y - float(m[0x355C]);
+      const uint8_t mode = m[0x372F + d.i];
+      if (mode & 0x0F) {
+        if (mode & 0x03) oy = -oy;
+        if (mode & 0x0C) ox = -ox;
+      }
+      if (mode & 0xF0) std::swap(ox, oy);
+      x = (float(m[0x3558 + d.i]) + ox) * 8;
+      y = (float(m[0x355C + d.i]) + oy) * 8;
+    } else if (KindOf(d.i) == kShip && g_ship_from_on && g_ship_from[d.i].live) {
+      glide::PosAt(g_ship_from[d.i], clock - g_ship_back, &x, &y);
+    } else {
+      glide::PosAt(g_tracks[d.i], clock, &x, &y);
+      x += g_shown[d.i].ox;
+      y += g_shown[d.i].oy;
+    }
+    c16lite::DrawGlyph(out, int(std::lround(x)), int(std::lround(y)), d.ch, d.col);
+  }
+}
+
+}  // namespace vr16view

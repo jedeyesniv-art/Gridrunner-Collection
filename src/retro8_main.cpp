@@ -52,10 +52,12 @@
 #include "games8.h"
 #include "libretro.h"
 #include "lr_host.h"
+#include "native/c16lite.h"
 #include "native/c64lite.h"
 #include "native/gr64_view.h"
 #include "native/gr20_view.h"
 #include "native/mx_view.h"
+#include "native/vr16_view.h"
 #include "native/vr64_view.h"
 #include "native/vic20lite.h"
 #include "menu.h"
@@ -138,7 +140,25 @@ void ApplyCartFixes();       // (games8::CartFixes, below with the core options)
 // 6502 running the game's code in a minimal C64 (src/native/c64lite). Everything else - menu, CRT, save states, pad -
 // is the same for both.
 namespace emu {
-// A native machine (src/native): c64lite or vic20lite, behind one set of calls.
+// A native machine's own calls that the views don't need: the pass clock and free routine (pace, laser slowdown), the
+// main loop's pass count (skips), the sound put back after quiet frames, RAM written (tests' pokes), the pass log.
+struct Ops {
+  void (*set_pass_clock)(uint16_t pc, int cycles, bool follow);
+  void (*set_free_routine)(uint16_t pc);
+  uint32_t (*sync_count)();
+  void (*sync_sound)();
+  uint8_t* (*ram_w)();   // (nullptr: no pokes)
+  uint16_t ram_mask;
+  void (*set_pass_log)(uint16_t pc, void (*log)(uint32_t, uint32_t));
+};
+const Ops kOpsC64{c64lite::SetPassClock, c64lite::SetFreeRoutine, c64lite::SyncCount, c64lite::SyncSid,
+                  c64lite::RamW, 0xFFFF, c64lite::SetPassLog};
+const Ops kOpsVic20{[](uint16_t pc, int cycles, bool) { vic20lite::SetPassClock(pc, cycles); },
+                    vic20lite::SetFreeRoutine, [] { return uint32_t(0); }, [] {}, nullptr, 0,
+                    vic20lite::SetPassLog};
+const Ops kOpsC16{c16lite::SetPassClock, c16lite::SetFreeRoutine, c16lite::SyncCount, c16lite::SyncSound,
+                  c16lite::RamW, 0x3FFF, c16lite::SetPassLog};
+// A native machine (src/native): c64lite, vic20lite or c16lite, behind one set of calls.
 struct Native {
   void (*set_ntsc)(bool);
   bool (*load)(const std::string& image, std::string* err);
@@ -167,6 +187,7 @@ struct Native {
   void (*view_restore)(const std::vector<uint8_t>&);
   void (*view_reconcile)(const std::vector<uint8_t>& old_tracks);
   void (*view_ship_from)(const std::vector<uint8_t>* tracks, double frames_back);
+  const Ops* ops;
 };
 const Native kC64{
     c64lite::SetNtsc, [](const std::string& i, std::string* e) { return c64lite::Load(i, 0, e); },
@@ -175,14 +196,14 @@ const Native kC64{
     c64lite::Audio, c64lite::LastFrame, c64lite::SaveState, c64lite::LoadState, c64lite::Peek, c64lite::Clock,
     c64lite::kPicW, c64lite::kPicH, {c64lite::kScreenX, c64lite::kScreenY, 320, 200},
     gr64view::Install, gr64view::Reset, gr64view::Render, c64lite::Snapshot, c64lite::Restore, c64lite::SetQuiet,
-    gr64view::Snapshot, gr64view::Restore, gr64view::Reconcile, gr64view::SetShipFrom};
+    gr64view::Snapshot, gr64view::Restore, gr64view::Reconcile, gr64view::SetShipFrom, &kOpsC64};
 const Native kVic20{
     vic20lite::SetNtsc, vic20lite::Load, [] { return vic20lite::Time().Fps(); }, vic20lite::AspectRatio(),
     vic20lite::SetJoystick, vic20lite::SetKeyboard, vic20lite::RunFrame, vic20lite::Audio, vic20lite::LastFrame,
     vic20lite::SaveState, vic20lite::LoadState, vic20lite::Peek, vic20lite::Clock, vic20lite::kPicW,
     vic20lite::kPicH, {vic20lite::kScreenX, vic20lite::kScreenY, vic20lite::kScreenW, vic20lite::kScreenH},
     gr20view::Install, gr20view::Reset, gr20view::Render, vic20lite::Snapshot, vic20lite::Restore, vic20lite::SetQuiet,
-    gr20view::Snapshot, gr20view::Restore, gr20view::Reconcile, gr20view::SetShipFrom};
+    gr20view::Snapshot, gr20view::Restore, gr20view::Reconcile, gr20view::SetShipFrom, &kOpsVic20};
 // (the same machine, Matrix's renderer)
 const Native kVic20Matrix{
     vic20lite::SetNtsc, vic20lite::Load, [] { return vic20lite::Time().Fps(); }, vic20lite::AspectRatio(),
@@ -190,7 +211,7 @@ const Native kVic20Matrix{
     vic20lite::SaveState, vic20lite::LoadState, vic20lite::Peek, vic20lite::Clock, vic20lite::kPicW,
     vic20lite::kPicH, {vic20lite::kScreenX, vic20lite::kScreenY, vic20lite::kScreenW, vic20lite::kScreenH},
     mx20view::Install, mxview::Reset, mxview::Render, vic20lite::Snapshot, vic20lite::Restore, vic20lite::SetQuiet,
-    mxview::Snapshot, mxview::Restore, mxview::Reconcile, mxview::SetShipFrom};
+    mxview::Snapshot, mxview::Restore, mxview::Reconcile, mxview::SetShipFrom, &kOpsVic20};
 const Native kC64Matrix{
     c64lite::SetNtsc, [](const std::string& i, std::string* e) { return c64lite::Load(i, 0, e); },
     [] { return c64lite::Time().Fps(); }, 384.0 * 0.936 / 272.0,
@@ -198,7 +219,7 @@ const Native kC64Matrix{
     c64lite::Audio, c64lite::LastFrame, c64lite::SaveState, c64lite::LoadState, c64lite::Peek, c64lite::Clock,
     c64lite::kPicW, c64lite::kPicH, {c64lite::kScreenX, c64lite::kScreenY, 320, 200},
     mx64view::Install, mxview::Reset, mxview::Render, c64lite::Snapshot, c64lite::Restore, c64lite::SetQuiet,
-    mxview::Snapshot, mxview::Restore, mxview::Reconcile, mxview::SetShipFrom};
+    mxview::Snapshot, mxview::Restore, mxview::Reconcile, mxview::SetShipFrom, &kOpsC64};
 const Native kC64Voidrunner{
     c64lite::SetNtsc, [](const std::string& i, std::string* e) { return c64lite::Load(i, 0, e); },
     [] { return c64lite::Time().Fps(); }, 384.0 * 0.936 / 272.0,
@@ -206,7 +227,14 @@ const Native kC64Voidrunner{
     c64lite::Audio, c64lite::LastFrame, c64lite::SaveState, c64lite::LoadState, c64lite::Peek, c64lite::Clock,
     c64lite::kPicW, c64lite::kPicH, {c64lite::kScreenX, c64lite::kScreenY, 320, 200},
     vr64view::Install, vr64view::Reset, vr64view::Render, c64lite::Snapshot, c64lite::Restore, c64lite::SetQuiet,
-    vr64view::Snapshot, vr64view::Restore, vr64view::Reconcile, vr64view::SetShipFrom};
+    vr64view::Snapshot, vr64view::Restore, vr64view::Reconcile, vr64view::SetShipFrom, &kOpsC64};
+const Native kC16Voidrunner{
+    c16lite::SetNtsc, c16lite::Load, [] { return c16lite::Time().Fps(); }, 384.0 * 0.936 / 272.0,
+    [](uint16_t b) { c16lite::SetJoystick(g_ver->joy_port, b); }, c16lite::SetKeyboard, c16lite::RunFrame,
+    c16lite::Audio, c16lite::LastFrame, c16lite::SaveState, c16lite::LoadState, c16lite::Peek, c16lite::Clock,
+    c16lite::kPicW, c16lite::kPicH, {c16lite::kScreenX, c16lite::kScreenY, 320, 200},
+    vr16view::Install, vr16view::Reset, vr16view::Render, c16lite::Snapshot, c16lite::Restore, c16lite::SetQuiet,
+    vr16view::Snapshot, vr16view::Restore, vr16view::Reconcile, vr16view::SetShipFrom, &kOpsC16};
 const Native* g_m = nullptr;   // the native machine, else null (a libretro core)
 bool IsVic20() { return g_m == &kVic20 || g_m == &kVic20Matrix; }
 bool g_native = false;
@@ -221,7 +249,7 @@ void SetButtons(uint16_t b) {
 // Direct ship control (games8::NativePilot, setting ship_control): the stick's speeds this frame (ReadPad), the
 // digital directions (d-pad, scripted presses) full speed on top.
 bool Piloted() {
-  return g_native && g_m == &kC64Voidrunner && games8::NativePilot(*g_ver) &&
+  return g_native && (g_m == &kC64Voidrunner || g_m == &kC16Voidrunner) && games8::NativePilot(*g_ver) &&
          settings::Str("ship_control", "direct") != "original";
 }
 float g_pilot_sx = 0, g_pilot_sy = 0;
@@ -240,9 +268,9 @@ bool CanSkip() {
   if (!g_native || g_m == &kVic20 || g_m == &kVic20Matrix || settings::Str("skip_intros", "on") == "off" ||
       !games8::Skip(*g_ver, &r))
     return false;
-  const int lives = c64lite::Peek(r.lives);
-  if (c64lite::Peek(r.level_end)) return true;
-  return c64lite::Peek(r.busy) == 0 && lives != r.game_over && !(g_play_lives >= 0 && lives < g_play_lives);
+  const int lives = g_m->peek(r.lives);
+  if (g_m->peek(r.level_end)) return true;
+  return g_m->peek(r.busy) == 0 && lives != r.game_over && !(g_play_lives >= 0 && lives < g_play_lives);
 }
 void WatchSkip() {   // once a frame, before it runs: fire let go outside play starts a skip
   const bool fire = g_buttons >> lr::B & 1;
@@ -253,13 +281,14 @@ void WatchSkip() {   // once a frame, before it runs: fire let go outside play s
   g_fire_was = fire;
 }
 void SetPilot() {
-  if (g_m != &kC64Voidrunner) return;
+  if (g_m != &kC64Voidrunner && g_m != &kC16Voidrunner) return;
   const bool on = Piloted();
   const uint16_t b = g_buttons;
   auto bit = [&](int k) { return (b >> k & 1) ? 1.f : 0.f; };
   const float vx = std::clamp(g_pilot_sx + bit(lr::RIGHT) - bit(lr::LEFT), -1.f, 1.f);
   const float vy = std::clamp(g_pilot_sy + bit(lr::DOWN) - bit(lr::UP), -1.f, 1.f);
-  vr64view::SetPilot(on, on ? vx : 0, on ? vy : 0);
+  if (g_m == &kC16Voidrunner) vr16view::SetPilot(on, on ? vx : 0, on ? vy : 0);
+  else vr64view::SetPilot(on, on ? vx : 0, on ? vy : 0);
 }
 // Run-ahead (native versions, setting run_ahead 0..5 frames): after the real frames, a copy of the machine runs that
 // many more with the controls as they are now (no sound), and the picture is that copy's - what the game will show
@@ -285,33 +314,28 @@ void RunFrame() {
     // (the even pace always keeps the laser's redraw free: a pass that long would leave the clock)
     const uint16_t free_pc = !even && settings::Str("laser_slowdown", "removed") == "original"
                                  ? 0 : games8::NativeFreeRoutine(*g_ver);
-    if (IsVic20()) {
-      vic20lite::SetPassClock(even ? pc : 0, cycles);
-      vic20lite::SetFreeRoutine(free_pc);
-    } else {
-      c64lite::SetPassClock(even ? pc : 0, cycles, follow);
-      c64lite::SetFreeRoutine(free_pc);
-    }
+    g_m->ops->set_pass_clock(even ? pc : 0, cycles, follow);
+    g_m->ops->set_free_routine(free_pc);
   }
   if (g_native) {
     SetPilot();
     WatchSkip();
-    const uint32_t passes = c64lite::SyncCount();
+    const uint32_t passes = g_m->ops->sync_count();
     g_m->run_frame();
     g_ahead_due = true;
-    bool played = c64lite::SyncCount() != passes;
+    bool played = g_m->ops->sync_count() != passes;
     if (g_skip_left > 0 && !played) {   // fast-forward (the frame above ran as usual)
       const uint64_t t0 = SDL_GetTicksNS();
       g_m->set_joystick(0);
       g_m->set_quiet(true);
       for (; g_skip_left > 0 && !played; --g_skip_left) {
-        const uint32_t before = c64lite::SyncCount();
+        const uint32_t before = g_m->ops->sync_count();
         g_m->run_frame();
-        played = c64lite::SyncCount() != before;
+        played = g_m->ops->sync_count() != before;
         if (g_skip_ms > 0 && double(SDL_GetTicksNS() - t0) / 1e6 >= g_skip_ms) break;
       }
       g_m->set_quiet(false);
-      c64lite::SyncSid();
+      g_m->ops->sync_sound();
       g_m->set_joystick(g_buttons);
       if (played) g_m->view_reset();   // (no glides from where things were before the jump)
       if (played) std::fprintf(stderr, "skip: in play (%d frames skipped)\n", kSkipCap - g_skip_left);
@@ -319,7 +343,7 @@ void RunFrame() {
     if (played) g_skip_left = 0;
     g_out_of_play = played ? 0 : g_out_of_play + 1;
     games8::SkipRule r;
-    if (played && games8::Skip(*g_ver, &r)) g_play_lives = c64lite::Peek(r.lives);
+    if (played && games8::Skip(*g_ver, &r)) g_play_lives = g_m->peek(r.lives);
   } else {
     lr::RunFrame();
   }
@@ -1114,11 +1138,14 @@ int main(int argc, char** argv) {
     emu::g_native_image = image;
     const bool vic20 = g_ver->system == games8::System::Vic20, matrix = std::string(g_ver->game) == "matrix";
     const bool voidrunner = std::string(g_ver->game) == "voidrunner";
-    emu::g_m = vic20       ? (matrix ? &emu::kVic20Matrix : &emu::kVic20)
+    const bool c16 = g_ver->system == games8::System::C16;
+    emu::g_m = c16          ? &emu::kC16Voidrunner
+               : vic20      ? (matrix ? &emu::kVic20Matrix : &emu::kVic20)
                : voidrunner ? &emu::kC64Voidrunner
                             : (matrix ? &emu::kC64Matrix : &emu::kC64);
     vic20lite::SetRomDir((base / "roms" / "vic20").string());
     c64lite::SetRomDir((base / "roms" / "c64").string());
+    c16lite::SetRomDir((base / "roms" / "c16").string());
     emu::g_m->set_keyboard(KeyHeld);
     emu::g_m->set_ntsc(UseNtsc());
     emu::g_m->view_install();
@@ -1132,8 +1159,7 @@ int main(int argc, char** argv) {
   ApplyCartFixes();
   if (passlog) {
     auto log = [](uint32_t cyc, uint32_t fr) { std::fprintf(passlog, "%u,%u\n", fr, cyc); };
-    if (emu::IsVic20()) vic20lite::SetPassLog(passlog_pc, log);
-    else c64lite::SetPassLog(passlog_pc, log);
+    emu::g_m->ops->set_pass_log(passlog_pc, log);
   }
   std::fprintf(stderr, "%s: %s - %.3f fps, %.0f Hz audio, aspect %.3f\n", g_ver->id, image.c_str(), emu::Fps(),
                emu::SampleRate(), emu::AspectRatio());
@@ -1147,7 +1173,8 @@ int main(int argc, char** argv) {
       g_frame_now = f;
       emu::SetButtons(ReadPad(nullptr, nullptr) | Scripted(f));
       for (const Poke& pk : pokes)
-        if (pk.frame == f && emu::g_native && !emu::IsVic20()) c64lite::RamW()[pk.addr] = pk.value;
+        if (pk.frame == f && emu::g_native && emu::g_m->ops->ram_w)
+          emu::g_m->ops->ram_w()[pk.addr & emu::g_m->ops->ram_mask] = pk.value;
       for (auto& s : loadstates)
         if (s.frame == f && !LoadStateFile(s.path)) std::fprintf(stderr, "loadstate %s failed\n", s.path.c_str());
       const uint64_t t_emu = SDL_GetTicksNS();

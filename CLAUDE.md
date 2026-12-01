@@ -602,3 +602,32 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   games run but have no menu of ours on the Deck (Steam's own Exit game).
 - Owner (2026-12-01): Super Gridrunner plays well on the pad (checked). Starting Gridrunner 2018 straight into
   Gridrunner: not wanted - dropped.
+## Native Voidrunner C16 (2026-12-01, owner: reviews say the C16 one "looks better but runs worse")
+- Measured in VICE (busy play, $373B = the ship mover's pass count): the free-running main loop ($3310) gets 1 to 95
+  passes a PAL frame (median 57; neighbours 16 / 92), 1 to 67 NTSC - a pass's cost follows its work (enemies every
+  48 passes, ships 96, shots 32; the enemy batch up to ~16,000 cycles) and the C16 has little CPU to spare (the TED's
+  steals + 51 raster IRQs a frame through the KERNAL's entry). Everything steps by passes: the game lurches.
+- c16lite (src/native/c16lite): a C16 (16K mirrored; SetRam64K = Plus/4) with the real ROMs (VICE's kernal-318004-05
+  PAL / 318005-05 NTSC, basic-318006-01 -> build/roms/c16, ship it), $FF3E/$FF3F banking, the TED: timers (single
+  clock, 1 reloads, 2/3 run on), raster IRQ (passes the compare, as c64lite), keyboard latch $FD30 + $FF08 (joystick 1
+  fire bit 6), 128-colour text (reverse / 256 chars, multicolour), per-line $FF15-$FF19 / $FF07, sound = VICE's
+  ted-sound.c (GPL-2) x0.414 (VICE's level: peak 8270 vs 8271, RMS within 4%). Timing: 114 double-clock cycles a
+  line (PAL 312 lines, NTSC 262); the CPU gets 65 on the screen's fetch lines (0..$CB), 109 elsewhere, 40 less on DMA
+  lines - VICE's rule: attributes (line & 7) == yscroll, codes the line after (a first guess, the line BEFORE, made
+  Voidrunner's 4-line bands 6 / 2). Palettes measured off VICE (a colour-test .prg). Boot: BASIC's IMAIN ($0302)
+  reached -> program in, RUN in the keyboard buffer ($0527 / $EF); warped until the game's code runs.
+- Checked: idle game passes a frame PAL 58.48 vs VICE 58.51, NTSC 39.76 vs 39.12 (+1.6%); pictures match VICE's;
+  save states exact (load at F + 1 of a save at F - the headless save is after the frame), with smooth look, direct
+  control and run-ahead 3 too.
+- retro8: emu::Ops (pass clock, free routine, sync count, sound sync, RAM writes, pass log) per machine in Native.
+- voidrunner_c16_native ("Voidrunner (C16, enhanced)", first in the launcher's list) - the C64 treatment:
+  vr16_view = vr64_view at the C16 addresses (mwenge's labels are addresses): ships col $3558 / row $355C / state
+  $3560 (+k), colours $382E + k, turned by $372F + k; mover every $60 passes ($373B/$373C), joystick read LDA $2F81 at
+  $3751 (the pilot's patch); shots $388A / $388E (+k, $FF none); enemies $13A2 / $13C2 (32); background char
+  $3411[row & 3] + (col & 3) colour $08; laser entry $2086, zap $2087, colours $2088, flash $2093, saved $2094 /
+  $2095, raster table $2C65 (rotated once a frame by the chain's last IRQ: the bands drawn from the VALUES written,
+  c16lite BgWriteLines). Pass clock {$3310, 205, follow} (pass log: mean 209 PAL / 199 NTSC, median 98): passes a
+  frame in play p1 6 -> 40 (PAL), 3 -> 21 (NTSC); neighbours 69, 72, 77, 77 ... (original 16 / 92); the slow drift
+  with the game's load kept (as the C64's). Skip rule {busy $1F29, lives $34EE, $2F, level end $15CC}. Direct
+  control: full push = the original's top speed (col 20 -> 39 by the same frame), first step a frame sooner. Smooth
+  look: lead ship 2-3 px a picture (120 Hz picdump) vs 8 px jumps.

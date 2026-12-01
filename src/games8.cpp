@@ -45,6 +45,10 @@ const std::vector<Version>& All() {
        {{"vice_plus4_model", "PLUS4 PAL"}, {"vice_joyport", "1"}}, true, {}, false, 1, /*pal_only*/ true},
       {"voidrunner_c16", "voidrunner", "Voidrunner (C16)", System::C16, {"voidrunner-c16.zip"},
        {{"vice_plus4_model", "C16 PAL"}, {"vice_joyport", "1"}}},
+      // Native (emulation++): the same program (= mwenge's original) on our 6502 in c16lite (a C16: 16K, the real
+      // ROMs); joystick port 1.
+      {"voidrunner_c16_native", "voidrunner", "Voidrunner (C16, enhanced)", System::C16, {"voidrunner-c16.zip"}, {},
+       false, {}, true, 1},
       // Voidrunner C64 reads joystick port 2 (the C16 one port 1). PAL only: on an NTSC C64 its raster IRQ's once-a-frame
       // work (colour bars, sound, joystick read) runs every other frame - the bars blink at 30 Hz.
       {"voidrunner_c64", "voidrunner", "Voidrunner (Commodore 64)", System::C64, {"Voidrunner_C64_EN.zip"},
@@ -139,6 +143,7 @@ uint16_t NativeFreeRoutine(const Version& v) {
   return 0;
 }
 
+constexpr int kVr16Pass = 205;   // (the pass log: 209 cycles a pass on average over busy PAL play, 199 NTSC; median 98)
 bool NativePassClock(const Version& v, uint16_t* pc, int* cycles, bool* follow) {
   if (follow) *follow = false;
   // Gridrunner VIC-20 (the HES cart): the main loop at $A208 (9 JSRs, JMP $AF57 -> JSR $AF2C, JMP $A208). Measured
@@ -173,6 +178,14 @@ bool NativePassClock(const Version& v, uint16_t* pc, int* cycles, bool* follow) 
   if (std::string(v.id) == "voidrunner_c64_native") {
     *pc = 0x6350;
     *cycles = 222;
+    if (follow) *follow = true;
+    return true;
+  }
+  // Voidrunner C16 (the original the C64 one converts): its main loop $3310 (the same 4 JSRs - ships every 96 passes,
+  // shots 32, enemies 48), as uneven; the share follows the game as the C64's (starting at kVr16Pass).
+  if (std::string(v.id) == "voidrunner_c16_native") {
+    *pc = 0x3310;
+    *cycles = kVr16Pass;
     if (follow) *follow = true;
     return true;
   }
@@ -227,7 +240,9 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr) {
   return false;
 }
 
-bool NativePilot(const Version& v) { return std::string(v.id) == "voidrunner_c64_native"; }
+bool NativePilot(const Version& v) {
+  return std::string(v.id) == "voidrunner_c64_native" || std::string(v.id) == "voidrunner_c16_native";
+}
 
 // Voidrunner C64: out of the main loop ($6350) for the title, the start of a game and each level (~24 s: "ENTER
 // <name> LEVEL", the wipe, the field, the formation flying in - delay loops and IRQ countdowns), a death
@@ -236,9 +251,18 @@ bool NativePilot(const Version& v) { return std::string(v.id) == "voidrunner_c64
 // After the explosion the death path takes the lives digit down (DEC $6534 at $6390) and replays the formation's
 // arrival (~2 s: not skipped - measured 60-100 frames out of play); the level-complete path leaves it alone.
 bool Skip(const Version& v, SkipRule* rule) {
-  if (std::string(v.id) != "voidrunner_c64_native") return false;
-  *rule = {0x4F02, 0x6534, 0x2F, 0x45C0};   // ($45C0: set with $4F02 = 2 by the level's end, $45AC; cleared at $63A8)
-  return true;
+  if (std::string(v.id) == "voidrunner_c64_native") {
+    *rule = {0x4F02, 0x6534, 0x2F, 0x45C0};   // ($45C0: set with $4F02 = 2 by the level's end, $45AC; cleared at $63A8)
+    return true;
+  }
+  // Voidrunner C16 (mwenge's names): playerIsAlive $1F29 (non-zero: this life is over - killed, or the level done),
+  // LivesLeftText $34EE (the digit: $2F after the last), levelIsComplete $15CC; the death path DECs the digit at
+  // $335E and replays the formation's arrival (RestartLevel).
+  if (std::string(v.id) == "voidrunner_c16_native") {
+    *rule = {0x1F29, 0x34EE, 0x2F, 0x15CC};
+    return true;
+  }
+  return false;
 }
 
 const char* SystemName(System s) {

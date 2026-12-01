@@ -578,3 +578,11 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   a window close (our Return) Frontend::close() (the run finished, records flushed) and out, no "Save Replay?" prompt
   (it would sit hidden behind the launcher until the 5 s kill). Tested (scratch folder, --autostart=grpp/standard
   --game-menu-at=8): return 0.13 s after Return; resume runs on. Borderless (--default-fullscreen): no minimise wait.
+## Play folder (2026-12-01)
+- OWNER'S PLAY FOLDER: C:\JohnGames\GridrunnerCollection (the owner copies it to the Steam Deck). Made / refreshed by
+  powershell -ExecutionPolicy Bypass -File tools\package_collection.ps1 [-SkipBuild] [-Dest <folder>]: build.bat, then
+  GridrunnerCollection.exe (= gridrunner.exe), retro8 / sgr, cores\, system\, roms\, grpp\, grios\ (exe only), ma\ +
+  grrev\ (the Steam helpers), art\ (art\panels\*.png), game\ (hard links to the repo's images), README.txt (Deck steps,
+  the Proton launch options). Its userdata\ is its OWN: set aside and put back on every refresh; only files it lacks
+  come from build\userdata (not cache\ / logs\; settings start fullscreen). ~96 MB, never publish. Test from it with
+  --userdata=logs\... and Windows paths (Git Bash /c/... reaches retro8 as C:\c\...).

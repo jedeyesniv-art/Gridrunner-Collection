@@ -198,4 +198,44 @@ bool ForceForeground(HWND me) {
   return GetForegroundWindow() == me;
 }
 
+// A process frozen / thawed whole (every thread: its game loop, sound, input): ntdll's NtSuspendProcess /
+// NtResumeProcess. The launcher's in-game menu for programs that have none of ours (Gridrunner iOS).
+static bool CallProcessFn(HANDLE process, const char* name) {
+  using Fn = LONG(NTAPI*)(HANDLE);
+  static HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+  const Fn fn = nt ? reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(nt, name))) : nullptr;
+  return fn && process && fn(process) >= 0;
+}
+bool SuspendProcess(HANDLE process) { return CallProcessFn(process, "NtSuspendProcess"); }
+bool ResumeProcess(HANDLE process) { return CallProcessFn(process, "NtResumeProcess"); }
+
+// The screen under a window (its rectangle as shown, 32-bit BGRA rows top down): what the game showed when its
+// menu opened, for the menu's backdrop.
+bool CaptureWindow(HWND w, std::vector<uint32_t>* px, int* width, int* height) {
+  RECT r{};
+  if (!w || !GetWindowRect(w, &r)) return false;
+  const int cw = r.right - r.left, ch = r.bottom - r.top;
+  if (cw <= 0 || ch <= 0) return false;
+  HDC screen = GetDC(nullptr);
+  HDC mem = CreateCompatibleDC(screen);
+  HBITMAP bmp = CreateCompatibleBitmap(screen, cw, ch);
+  HGDIOBJ old = SelectObject(mem, bmp);
+  const bool ok = BitBlt(mem, 0, 0, cw, ch, screen, r.left, r.top, SRCCOPY) != 0;
+  SelectObject(mem, old);
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+  bi.bmiHeader.biWidth = cw;
+  bi.bmiHeader.biHeight = -ch;   // top down
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  px->assign(size_t(cw) * size_t(ch), 0);
+  const bool got = ok && GetDIBits(mem, bmp, 0, UINT(ch), px->data(), &bi, DIB_RGB_COLORS) == ch;
+  DeleteObject(bmp);
+  DeleteDC(mem);
+  ReleaseDC(nullptr, screen);
+  *width = cw, *height = ch;
+  return got;
+}
+
 }  // namespace lwin

@@ -21,5 +21,9 @@ std::filesystem::path SteamExePath();
 bool RunDetached(const std::filesystem::path& exe, const std::wstring& args);
 HWND FindProcessWindow(DWORD pid);
 bool ForceForeground(HWND me);
+bool SuspendProcess(HANDLE process);   // every thread frozen (ntdll NtSuspendProcess)
+bool ResumeProcess(HANDLE process);
+// The screen under window w (BGRA, top down, its size).
+bool CaptureWindow(HWND w, std::vector<uint32_t>* px, int* width, int* height);
 
 }  // namespace lwin

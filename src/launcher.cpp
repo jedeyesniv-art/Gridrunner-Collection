@@ -2,19 +2,25 @@
 // Tempest Collection's launcher (C:\Tempest2k src/launcher.cpp): the same look, process hand-over and Steam handling.
 //
 // The series in order of release, one panel each. The 8-bit games (Gridrunner, Matrix, Voidrunner) run in retro8.exe;
-// a game with several versions opens its version list on A (the last one played is selected; setting ver_<game>), a
-// game with one version starts at once. Each game is its own process: the launcher stays underneath it (fullscreen,
-// "Starting ..."), hands it the front when its window appears and takes the front back when it quits. Steam games
-// (Gridrunner Revolution; Gridrunner 2018 in Minotaur Arcade Volume 1) start through Steam (A on one not installed
-// opens its store page). Super Gridrunner, Gridrunner++ and Gridrunner iOS: coming (PLAN.md phase 3).
+// a game with several versions shows one under its panel, Up / Down cycle them (remembered: setting ver_<game>), A
+// starts the one shown. Our remasters first (VIC-20, then C64), then the emulated versions. Each game is its own
+// process: the launcher stays underneath it (fullscreen, "Starting ..."), hands it the front when its window appears
+// and takes the front back when it quits. Steam games (Gridrunner Revolution; Gridrunner 2018 in Minotaur Arcade
+// Volume 1) start through Steam (A on one not installed opens its store page). Gridrunner++: Frogacuda's Enhanced
+// Edition (grpp\grpp_enhanced.exe, tools/build_grpp.bat), its two editions on Up / Down, each with its own cover.
+// Super Gridrunner: sgr.exe (src/sgr). Gridrunner iOS: Minotaur Project Remastered's touchHLE exe in grios/
+// (tools/get_grios.sh; its source in third_party/touchhle).
 //
 // userdata\launcher_settings.txt: fullscreen, volumes, motion, hide_missing, ver_<game>.
 // Art: art\ next to the program (the play folder), else the repo's art\panels (<id>.png 3:4 cover, <id>_logo.png);
 // missing art is drawn as the title. Sounds: sounds\ or art\sounds (<id>_move.wav, <id>_launch.wav); missing = silent.
-// Tests: --shot=<file.bmp> saves the 90th frame and exits; --select=N; --versions (the selected game's list open);
-// --more=N (the MORE LLAMASOFT list, row N); --menu[=all]; --autostart=<version id> starts it at once (logs the
-// focus hand-over). LAUNCHER_DRY_URL=1: print steam:// links instead of opening them.
-// Keys: Left / Right choose, Enter / A start (or the version list), F11 fullscreen, Esc / Back settings, B quit.
+// Tests: --shot=<file.bmp> saves the 90th frame and exits; --select=N; --version=K (the selected game's version K
+// shown, not saved); --more=N (the MORE LLAMASOFT list, row N); --menu[=all]; --autostart=<version id> starts it at
+// once (logs the focus hand-over; a program's edition: <game>/<edition>, e.g. grpp/aof). LAUNCHER_DRY_URL=1: print
+// steam:// links instead of opening them. --game-menu-at=S: a hosted game's menu (Gridrunner iOS) opens S seconds
+// after it starts; with --shot the menu is saved after 60 frames and "Return to launcher" chosen (environment
+// LAUNCHER_GAME_MENU_ACTION=resume / restart: that instead).
+// Keys: Left / Right choose, Up / Down the version, Enter / A start, F11 fullscreen, Esc / Back settings, B quit.
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
@@ -68,11 +74,41 @@ struct Game {
   std::vector<std::string> help;
   bool store = false;                   // Steam, not installed: A opens the store page
   std::vector<const games8::Version*> versions;   // Versions: the 8-bit versions (games8.cpp)
+  struct Edition {
+    const char* id;     // the ver_<game> setting's value
+    const char* name;   // shown: "ARSE ON FIRE SPECIAL EDITION"
+    const char* args;   // given to the program
+    const char* art;    // its cover (art\<art>.png)
+  };
+  std::vector<Edition> editions;   // Program: its editions (Up / Down), when it has several
+  // Program without our menu inside (Gridrunner iOS: touchHLE): the launcher hosts it - Back (or Esc) freezes the
+  // program and shows our menu over its last picture (resume, settings for its next start, restart, return here).
+  bool host_menu = false;
+};
+
+// Gridrunner iOS's command line from the launcher's settings (its menu here; applied when it starts): touchHLE's
+// options after its built-in ones. Its exit button (the pause screen's Exit, quit on the title) moves from Back -
+// ours now - to LB, the one button the game doesn't use; B still quits from the title.
+std::wstring GriosArgs() {
+  char buf[256];
+  const double vol = std::clamp(settings::Num("grios_volume", 1) * settings::Num("master_volume", 1), 0.0, 1.0);
+  std::snprintf(buf, sizeof buf, "--exit-button=LeftShoulder --volume=%.2f --deadzone=%.2f%s%s%s", vol,
+                std::clamp(settings::Num("grios_deadzone", 0.18), 0.0, 0.9),
+                settings::Str("grios_bezel", "art") == "plain" ? " --plain-bars" : "",
+                settings::Num("grios_detail", 1) == 0 ? " --no-enhancements" : "",
+                settings::Num("grios_fullscreen", 1) == 0 ? " --windowed" : "");
+  return std::wstring(buf, buf + std::strlen(buf));
+}
+
+// Gridrunner++ (Frogacuda's Enhanced Edition, our patch's --edition): the front end opens in that edition.
+const Game::Edition kGrppEditions[] = {
+    {"standard", "STANDARD", "--edition standard", "grpp"},
+    {"aof", "ARSE ON FIRE SPECIAL EDITION", "--edition aof", "grpp_aof"},
 };
 
 // The MORE LLAMASOFT list: Jeff's other games on Steam, then the free ones on GitHub.
 struct MoreGame {
-  const char* key;   // its picture: art\more_<key>.png
+  const char* key;   // its picture: art\more_<key>.png (tools/more_art.py)
   const char* title;
   const char* line;
   const char* app;   // Steam app ID, or nullptr
@@ -86,12 +122,14 @@ const MoreGame kMore[] = {
     {"jeff_minter_story", "LLAMASOFT: THE JEFF MINTER STORY", "2024 - STEAM", "2236680",
      "https://store.steampowered.com/app/2236680/Llamasoft_The_Jeff_Minter_Story/"},
     {"i_robot", "I, ROBOT", "2025 - STEAM", "2932910", "https://store.steampowered.com/app/2932910/I_Robot/"},
-    {"tempest_collection", "TEMPEST COLLECTION", "TEMPEST, TEMPEST 2000, 3000, TxK AND MORE ON PC", nullptr,
+    {"tempest", "THE TEMPEST COLLECTION", "TEMPEST 1981 TO TEMPEST 4000, REMASTERED FOR PC", nullptr,
      "https://github.com/jedeyesniv-art/Tempest-Collection"},
-    {"llamasoft_atari", "LLAMASOFT ON THE ATARI", "JEFF MINTER'S ATARI ST, FALCON AND JAGUAR GAMES, REMASTERED", nullptr,
+    {"llamasoft_st", "LLAMASOFT ON THE ST REMASTERED", "JEFF MINTER'S ATARI ST GAMES, REMASTERED", nullptr,
      "https://github.com/jedeyesniv-art/Llamasoft-on-the-Atari"},
     {"minotaur_project", "MINOTAUR PROJECT REMASTERED", "JEFF MINTER'S MINOTAUR PROJECT iOS GAMES ON PC", nullptr,
      "https://github.com/jedeyesniv-art/MinotaurProjectRemastered"},
+    {"lightsynth", "THE LIGHTSYNTH COLLECTION", "JEFF MINTER'S LIGHT SYNTHS ON PC, AND A LIVE LIGHTSHOW", nullptr,
+     "https://github.com/jedeyesniv-art/Lightsynth-Collection"},
     {"openminotaur", "OPENMINOTAUR - BY FROGACUDA", "MINOTAUR PROJECT iOS GAMES: WINDOWS, ANDROID, ARM", nullptr,
      "https://github.com/Frogacuda/OpenMinotaur"},
 };
@@ -115,15 +153,29 @@ std::string Machine(const games8::Version& v) {
   return n;
 }
 
+// Super Gridrunner's disk (sgr.exe looks for the .msa / .st holding GRIDRUNR.PRG): an ST disk image where it looks.
+bool HaveStDisk(const fs::path& base) {
+  std::error_code ec;
+  for (const fs::path& d : {base / "game", base, base.parent_path().parent_path()})
+    for (const auto& e : fs::directory_iterator(d, ec)) {
+      std::string ext = e.path().extension().string();
+      for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+      if (ext == ".msa" || ext == ".st") return true;
+    }
+  return false;
+}
+
 std::vector<Game> MakeGames(const fs::path& base) {
   std::vector<Game> g = {
       {"gridrunner", "GRIDRUNNER", "1982 - C64 - VIC-20 - ATARI 8-BIT", "LLAMASOFT", Kind::Versions},
       {"matrix", "MATRIX", "1983 - C64 - VIC-20 - C16 / PLUS/4", "LLAMASOFT", Kind::Versions},
       {"voidrunner", "VOIDRUNNER", "1987 - C16 - C64 - ZX SPECTRUM", "LLAMASOFT", Kind::Versions},
-      {"sgr", "SUPER GRIDRUNNER", "1989 - ATARI ST", "LLAMASOFT", Kind::NotYet},
-      {"grpp", "GRIDRUNNER++", "2002 - PC", "LLAMASOFT - PC PORT BY FROGACUDA", Kind::NotYet},
+      {"sgr", "SUPER GRIDRUNNER", "1989 - ATARI ST", "LLAMASOFT", Kind::Program, "sgr.exe"},
+      {"grpp", "GRIDRUNNER++", "2002 - PC", "LLAMASOFT - ENHANCED EDITION BY FROGACUDA", Kind::Program,
+       "grpp\\grpp_enhanced.exe"},
       {"grrev", "GRIDRUNNER REVOLUTION", "2010 - PC - STEAM", "LLAMASOFT", Kind::Steam, "27810"},
-      {"grios", "GRIDRUNNER iOS", "2012 - iOS", "LLAMASOFT", Kind::NotYet},
+      {"grios", "GRIDRUNNER iOS", "2012 - iOS", "LLAMASOFT - MINOTAUR PROJECT REMASTERED (touchHLE)", Kind::Program,
+       "grios\\Gridrunner.exe"},
       {"gr2018", "GRIDRUNNER 2018", "2018 - PC - STEAM - MINOTAUR ARCADE VOLUME 1", "LLAMASOFT", Kind::Steam, "906110",
        L"MinotaurArcade.exe"},
       {"more", "MORE LLAMASOFT", "JEFF MINTER'S GAMES ON STEAM", "AND OUR OTHER COLLECTIONS", Kind::Promo},
@@ -135,6 +187,10 @@ std::vector<Game> MakeGames(const fs::path& base) {
     } else if (x.kind == Kind::Versions) {
       for (const games8::Version& v : games8::All())
         if (std::strcmp(v.game, x.id) == 0) x.versions.push_back(&v);
+      // our remasters first (VIC-20, then C64), then the emulated ones in the table's order
+      auto rank = [](const games8::Version* v) { return !v->native ? 2 : v->system == games8::System::Vic20 ? 0 : 1; };
+      std::stable_sort(x.versions.begin(), x.versions.end(),
+                       [&](const games8::Version* a, const games8::Version* b) { return rank(a) < rank(b); });
       int have = 0;
       for (const auto* v : x.versions)
         if (!FindImage(*v, base).empty()) ++have;
@@ -144,6 +200,19 @@ std::vector<Game> MakeGames(const fs::path& base) {
         x.status = "game files needed";
         x.help = {"Put the game files in the game folder next to the launcher:"};
         for (const auto* v : x.versions) x.help.push_back(std::string("    ") + v->files[0]);
+      }
+    } else if (x.kind == Kind::Program) {
+      if (std::strcmp(x.id, "grpp") == 0) x.editions.assign(std::begin(kGrppEditions), std::end(kGrppEditions));
+      x.host_menu = std::strcmp(x.id, "grios") == 0;
+      if (!fs::exists(base / x.target, ec)) {
+        x.status = std::string(x.target) + " not found";
+        if (std::strcmp(x.id, "grpp") == 0) x.help = {"Build it: tools\\build_grpp.bat (after tools/get_third_party.sh)."};
+        if (std::strcmp(x.id, "grios") == 0)
+          x.help = {"Copy Minotaur Project Remastered's Gridrunner.exe there: bash tools/get_grios.sh."};
+      } else if (std::strcmp(x.id, "sgr") == 0 && !HaveStDisk(base)) {
+        x.status = "game files needed";
+        x.help = {"Put the Llamatron disk (Llamatron ST.msa - Super Gridrunner is on it) in the game folder next",
+                  "to the launcher."};
       }
     } else if (x.kind == Kind::Steam) {
       if (lwin::SteamGameDir(x.target).empty()) {
@@ -157,15 +226,24 @@ std::vector<Game> MakeGames(const fs::path& base) {
   return g;
 }
 
-// The version a game's list starts on: the last one played, else the first.
-int LastVersion(const Game& g) {
+// A game's choices on Up / Down: its 8-bit versions, or its program's editions.
+int Choices(const Game& g) { return g.kind == Kind::Versions ? int(g.versions.size()) : int(g.editions.size()); }
+std::string ChoiceId(const Game& g, int k) { return g.kind == Kind::Versions ? g.versions[k]->id : g.editions[k].id; }
+
+// The choice shown under a game's panel: the last one chosen (setting ver_<game>), else the first. (--version=K
+// overrides it in tests.)
+int g_version_test = -1;
+int LastChoice(const Game& g) {
+  const int n = Choices(g);
+  if (n == 0) return 0;
+  if (g_version_test >= 0) return std::min(g_version_test, n - 1);
   const std::string want = settings::Str(std::string("ver_") + g.id, "");
-  for (int k = 0; k < int(g.versions.size()); ++k)
-    if (want == g.versions[k]->id) return k;
+  for (int k = 0; k < n; ++k)
+    if (want == ChoiceId(g, k)) return k;
   return 0;
 }
 
-std::vector<lview::Entry> ViewEntries(const std::vector<Game>& games) {
+std::vector<lview::Entry> ViewEntries(const std::vector<Game>& games, const fs::path& base) {
   std::vector<lview::Entry> out;
   for (const Game& g : games) {
     lview::Entry e;
@@ -178,11 +256,19 @@ std::vector<lview::Entry> ViewEntries(const std::vector<Game>& games) {
     e.ready = g.status.empty() || g.store;
     if (g.kind == Kind::Promo) e.action = "SEE THE LIST";
     if (g.store) e.action = "OPEN THE STORE PAGE";
-    if (g.kind == Kind::Versions && g.status.empty() && g.versions.size() > 1) {
-      e.action = "CHOOSE A VERSION";
-      e.variant = std::to_string(g.versions.size()) + " VERSIONS";
-      if (!settings::Str(std::string("ver_") + g.id, "").empty())
-        e.variant += " - LAST PLAYED: " + Machine(*g.versions[LastVersion(g)]);
+    if (g.kind == Kind::Program && !g.editions.empty()) e.art = g.editions[LastChoice(g)].art;
+    if (g.status.empty() && Choices(g) > 1) {
+      const int k = LastChoice(g);
+      std::string name;
+      if (g.kind == Kind::Versions) {
+        const games8::Version& v = *g.versions[k];
+        name = Machine(v);
+        if (FindImage(v, base).empty()) e.status = std::string("game file missing: ") + v.files[0];
+      } else {
+        name = g.editions[k].name;
+      }
+      e.variant = "^  " + name + "  v";
+      e.variant_count = std::to_string(k + 1) + " OF " + std::to_string(Choices(g));
     }
     out.push_back(e);
   }
@@ -201,12 +287,13 @@ SDL_Gamepad* FirstPad() {
 }
 
 // Starts a program next to the launcher with arguments; its process handle, or nullptr.
-HANDLE StartProgram(const fs::path& exe, const std::wstring& args) {
+// ours = one of our programs (they take --from-launcher; others reject arguments they don't know).
+HANDLE StartProgram(const fs::path& exe, const std::wstring& args, bool ours = true) {
   AllowSetForegroundWindow(ASFW_ANY);   // we have the foreground, so the game may take it
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
-  std::wstring cmd = L"\"" + exe.wstring() + L"\" " + args + L" --from-launcher";
+  std::wstring cmd = L"\"" + exe.wstring() + L"\" " + args + (ours ? L" --from-launcher" : L"");
   if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, exe.parent_path().c_str(), &si, &pi))
     return nullptr;
   CloseHandle(pi.hThread);
@@ -215,12 +302,20 @@ HANDLE StartProgram(const fs::path& exe, const std::wstring& args) {
 
 std::wstring Widen(const std::string& s) { return std::wstring(s.begin(), s.end()); }
 
+// Esc over a hosted game: a global hotkey while it runs (its window has the keyboard), seen here as WM_HOTKEY.
+constexpr int kEscHotkey = 1;
+bool g_hotkey = false;
+bool SDLCALL MessageHook(void*, MSG* msg) {
+  if (msg->message == WM_HOTKEY && msg->wParam == kEscHotkey) g_hotkey = true;
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   std::string shot, autostart;
   int select_arg = -1, menu_test = 0, more_test = -1;
-  bool versions_test = false;
+  double game_menu_at = -1;   // tests: the hosted game's menu opens this many seconds after it starts
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a.rfind("--shot=", 0) == 0) shot = a.substr(7);
@@ -229,10 +324,13 @@ int main(int argc, char** argv) {
     else if (a == "--menu") menu_test = 1;
     else if (a == "--menu=all") menu_test = 2;
     else if (a.rfind("--more=", 0) == 0) more_test = std::atoi(a.c_str() + 7);
-    else if (a == "--versions") versions_test = true;
+    else if (a.rfind("--version=", 0) == 0) g_version_test = std::atoi(a.c_str() + 10);
+    else if (a.rfind("--game-menu-at=", 0) == 0) game_menu_at = std::atof(a.c_str() + 15);
   }
   SetProcessDPIAware();
-  if (lwin::UnderWine()) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  // The pad in the background too: Back over a game with our menu hosted here (Gridrunner iOS); the Deck's Steam
+  // games. (The launcher's own controls still need the focus on Windows: pad_ours.)
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
@@ -267,7 +365,7 @@ int main(int argc, char** argv) {
     sel = 0;
     for (int k = 0; k < int(games.size()); ++k)
       if (was == games[k].id) sel = k;
-    lview::SetEntries(ViewEntries(games));
+    lview::SetEntries(ViewEntries(games, base));
   };
   reload_games();
   {
@@ -308,13 +406,47 @@ int main(int argc, char** argv) {
       return;
     }
     settings::Save(std::string("ver_") + games[i].id, v.id);
-    lview::SetEntries(ViewEntries(games));
+    lview::SetEntries(ViewEntries(games, base));
     starting = std::string("STARTING ") + games[i].title + " - " + Machine(v) + "...";
     draw_starting();
     child = StartProgram(base / "retro8.exe", L"--game=" + Widen(v.id));
     if (!child) {
       starting.clear();
       message = "could not start retro8.exe";
+      return;
+    }
+    child_started = SDL_GetTicksNS();
+    child_pushed = 0;
+  };
+  // Runs a program, in edition k if it has editions: Super Gridrunner (sgr.exe: ours, --from-launcher), Gridrunner++
+  // (grpp\grpp_enhanced.exe: its saves in userdata\grpp, fullscreen until its own display setting is saved),
+  // Gridrunner iOS (grios\Gridrunner.exe: its options, log and saves next to it).
+  auto start_program = [&](int i, int k) {
+    const Game& g = games[i];
+    starting_i = i;
+    message.clear();
+    std::wstring args;
+    std::string name = g.title;
+    if (k >= 0 && k < int(g.editions.size())) {
+      args = Widen(g.editions[k].args);
+      if (g.editions.size() > 1) name += std::string(" - ") + g.editions[k].name;
+    }
+    // Ours take --from-launcher; Frogacuda's Gridrunner++ and touchHLE (Gridrunner iOS, its options built in:
+    // fullscreen, Back quits) only their own arguments.
+    const bool ours = std::strcmp(g.id, "grpp") != 0 && std::strcmp(g.id, "grios") != 0;
+    if (std::strcmp(g.id, "grpp") == 0) {
+      std::error_code ec;
+      const fs::path saves = base / "userdata" / g.id;
+      fs::create_directories(saves, ec);
+      args += L" --default-fullscreen --save-dir \"" + saves.wstring() + L"\"";
+    }
+    if (std::strcmp(g.id, "grios") == 0) args += GriosArgs();
+    starting = "STARTING " + name + "...";
+    draw_starting();
+    child = StartProgram(base / g.target, args, ours);
+    if (!child) {
+      starting.clear();
+      message = std::string("could not start ") + g.target;
       return;
     }
     child_started = SDL_GetTicksNS();
@@ -355,10 +487,10 @@ int main(int argc, char** argv) {
     }
   };
 
-  // ---- the lists over the picker: MORE LLAMASOFT, a game's versions ----
-  bool more_open = false, vers_open = false;
-  int more_sel = 0, vers_sel = 0, vers_game = -1;
-  std::string more_msg, vers_msg;
+  // ---- the MORE LLAMASOFT list over the picker ----
+  bool more_open = false;
+  int more_sel = 0;
+  std::string more_msg;
   {
     std::vector<lview::MoreItem> items;
     for (const MoreGame& m : kMore)
@@ -373,22 +505,6 @@ int main(int argc, char** argv) {
     if (std::getenv("LAUNCHER_DRY_URL")) std::fprintf(stderr, "launcher: would open %s\n", url.c_str());
     else if (!SDL_OpenURL(url.c_str())) { more_msg = "could not open " + url; return; }
     more_msg = m.app ? "opening the Steam page..." : "opening the project page...";
-  };
-  auto open_versions = [&](int i) {
-    const Game& g = games[i];
-    std::vector<lview::MoreItem> rows;
-    for (const auto* v : g.versions) {
-      const fs::path img = FindImage(*v, base);
-      rows.push_back({v->id, Machine(*v),
-                      img.empty() ? std::string("GAME FILE MISSING: ") + v->files[0]
-                                  : img.filename().string(),
-                      "PLAY"});
-    }
-    lview::SetVersions(rows);
-    vers_game = i;
-    vers_sel = LastVersion(g);
-    vers_msg.clear();
-    vers_open = true;
   };
 
   int pending = -1, pending_version = -1;   // started once the start warp has played
@@ -405,6 +521,19 @@ int main(int argc, char** argv) {
     if (sel != was) lsound::Move(games[sel].id);
     message.clear();
   };
+  // Up / Down on a game with several versions / editions: the next / previous one (round), remembered at once.
+  auto cycle_version = [&](int d) {
+    if (pending >= 0) return;
+    const Game& g = games[sel];
+    const int n = Choices(g);
+    if (!g.status.empty() || n < 2) return;
+    const int k = (LastChoice(g) + d + n) % n;
+    g_version_test = -1;
+    settings::Save(std::string("ver_") + g.id, ChoiceId(g, k));
+    lview::SetEntries(ViewEntries(games, base));
+    lsound::Move(g.id);
+    message.clear();
+  };
   auto request_start = [&](int i) {
     if (pending >= 0) return;
     const Game& g = games[i];
@@ -418,12 +547,18 @@ int main(int argc, char** argv) {
       return;
     }
     if (g.store) { start_steam(i); return; }
-    if (g.kind == Kind::Versions && g.versions.size() > 1) { open_versions(i); return; }
-    go(i, 0);
+    if (g.kind == Kind::Versions) {
+      const games8::Version& v = *g.versions[LastChoice(g)];
+      if (FindImage(v, base).empty()) {
+        message = std::string("put ") + v.files[0] + " in the game folder";
+        return;
+      }
+    }
+    go(i, LastChoice(g));
   };
 
   // ---- the settings menu (Back / Esc) ----
-  {
+  auto install_launcher_menu = [&] {
     menu::SetAccent(90 / 255.f, 1.f, 120 / 255.f);
     menu::SetPausedNote(false);
     menu::Page p;
@@ -443,7 +578,27 @@ int main(int argc, char** argv) {
     p.Header("");
     p.Button("Quit the collection", menu::kQuit, true);
     menu::SetPage("GRIDRUNNER COLLECTION - SETTINGS", std::move(p));
-  }
+  };
+  install_launcher_menu();
+  // A hosted game's menu (Game::host_menu: Gridrunner iOS), over its frozen picture.
+  enum { kGameRestart = menu::kGameAction };
+  auto install_game_menu = [&](const Game& g) {
+    menu::SetAccent(120 / 255.f, 1.f, 230 / 255.f);   // (its launcher colour)
+    menu::SetPausedNote(true);
+    menu::Page p;
+    p.Button("Resume", menu::kClose, true);
+    p.Button("Restart the game (applies the settings)", kGameRestart, true);
+    p.Header("SETTINGS - ON RESTART");
+    p.Choice("Volume", "grios_volume", {"0.25", "0.5", "0.75", "1"}, {"25%", "50%", "75%", "100%"})->def_value = "1";
+    p.Choice("Bezel", "grios_bezel", {"art", "plain"}, {"Gridrunner art", "Black bars"});
+    p.Choice("High detail", "grios_detail", {"1", "0"}, {"On (sharp)", "Off (as the iPad drew it)"});
+    p.Number("Stick dead zone", "grios_deadzone", 0.05, 0.5, 0.01, "%.2f", 0.18);
+    p.Choice("Fullscreen", "grios_fullscreen", {"1", "0"}, {"On", "Off (a window)"});
+    p.Header("");
+    p.Button("Return to launcher", menu::kQuit, true);
+    std::string title = g.title;
+    menu::SetPage(title + " - SETTINGS", std::move(p));
+  };
   std::string hide_was = settings::Str("hide_missing", "0");
   auto apply_settings = [&] {
     lsound::SetVolume(float(settings::Num("sting_volume", 1) * settings::Num("master_volume", 1)));
@@ -465,11 +620,14 @@ int main(int argc, char** argv) {
     more_open = true;
     more_sel = std::min(more_test, int(std::size(kMore)) - 1);
   }
-  if (versions_test && games[sel].kind == Kind::Versions) open_versions(sel);
   if (!autostart.empty()) {
-    for (int i = 0; i < int(games.size()); ++i)
+    for (int i = 0; i < int(games.size()); ++i) {
       for (const auto* v : games[i].versions)
         if (autostart == v->id) start_version(i, *v);
+      for (int k = 0; k < int(games[i].editions.size()); ++k)   // a program's edition: <game>/<edition>
+        if (autostart == std::string(games[i].id) + "/" + games[i].editions[k].id) start_program(i, k);
+      if (games[i].kind == Kind::Program && games[i].editions.empty() && autostart == games[i].id) start_program(i, -1);
+    }
   }
 
   HWND me = static_cast<HWND>(
@@ -486,6 +644,79 @@ int main(int argc, char** argv) {
     lwin::ForceForeground(me);
     reclaim_front();
     ignore_until = SDL_GetTicksNS() + 400000000ull;
+  };
+
+  // ---- a hosted game's menu (Game::host_menu) ----
+  bool game_menu = false, back_pressed = false, game_menu_tested = false, hotkey_on = false;
+  int game_menu_frames = 0, game_restart = -1;
+  uint64_t game_closing_until = 0;
+  SDL_Texture* game_menu_tex = nullptr;
+  SDL_SetWindowsMessageHook(MessageHook, nullptr);
+  auto set_hotkey = [&](bool on) {   // Esc: ours while the hosted game runs (not while our menu is up)
+    if (on == hotkey_on) return;
+    if (on) hotkey_on = RegisterHotKey(me, kEscHotkey, MOD_NOREPEAT, VK_ESCAPE) != 0;
+    else UnregisterHotKey(me, kEscHotkey), hotkey_on = false;
+  };
+  // Freezes the game (every thread: no frames, no sound), keeps its picture, and brings our window up with its menu.
+  auto open_game_menu = [&](const Game& g) {
+    const HWND gw = lwin::FindProcessWindow(GetProcessId(child));
+    std::vector<uint32_t> px;
+    int pw = 0, ph = 0;
+    if (gw && lwin::CaptureWindow(gw, &px, &pw, &ph)) {
+      game_menu_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STATIC, pw, ph);
+      if (game_menu_tex) {
+        SDL_UpdateTexture(game_menu_tex, nullptr, px.data(), pw * 4);
+        SDL_SetTextureScaleMode(game_menu_tex, SDL_SCALEMODE_LINEAR);
+      }
+    }
+    // Our window to the front BEFORE the game is frozen: taking the front sends the game's window activation messages
+    // (synchronously - ForceForeground even joins its input queue), which a frozen thread never answers: the
+    // launcher hung there (owner's test, 2026-12-01). So: the front first, waited for, then the freeze.
+    SDL_RaiseWindow(win);
+    lwin::ForceForeground(me);
+    for (uint64_t until = SDL_GetTicksNS() + 500000000ull; GetForegroundWindow() != me && SDL_GetTicksNS() < until;) {
+      SDL_PumpEvents();
+      SDL_Delay(5);
+    }
+    if (GetForegroundWindow() != me) std::fprintf(stderr, "launcher: didn't get the front before pausing the game\n");
+    if (!lwin::SuspendProcess(child)) std::fprintf(stderr, "launcher: couldn't pause the game\n");
+    set_hotkey(false);
+    install_game_menu(g);
+    menu::Open();
+    game_menu = true;
+    game_menu_frames = 0;
+    std::fprintf(stderr, "launcher: %s's menu opened\n", g.id);
+  };
+  // 0 resume, 1 restart (closed, then started again with the settings now), 2 return to the launcher. Closing is the
+  // game's window closed (touchHLE quits as iOS would: applicationWillTerminate - it saves), ended after 5 s if not.
+  auto close_game_menu = [&](int how) {
+    menu::Close();
+    install_launcher_menu();
+    game_menu = false;
+    if (game_menu_tex) SDL_DestroyTexture(game_menu_tex), game_menu_tex = nullptr;
+    if (how == 0)   // the button that chose Resume let go first (else the game sees it pressed: a touch)
+      for (uint64_t until = SDL_GetTicksNS() + 500000000ull; SDL_GetTicksNS() < until;) {
+        SDL_UpdateGamepads();
+        SDL_Gamepad* p = FirstPad();
+        bool held = false;
+        for (int b = 0; p && b < SDL_GAMEPAD_BUTTON_COUNT; ++b) held |= SDL_GetGamepadButton(p, SDL_GamepadButton(b));
+        if (!held) break;
+        SDL_Delay(5);
+      }
+    lwin::ResumeProcess(child);
+    const HWND gw = lwin::FindProcessWindow(GetProcessId(child));
+    if (how == 0) {
+      AllowSetForegroundWindow(GetProcessId(child));
+      if (gw) SetForegroundWindow(gw);
+      child_started = SDL_GetTicksNS(), child_pushed = 0;   // (pushed to the front again, as at its start)
+      back_pressed = g_hotkey = false;
+      return;
+    }
+    game_restart = how == 1 ? starting_i : -1;
+    starting = how == 1 ? "RESTARTING " + std::string(games[starting_i].title) + "..." : "RETURNING TO THE LAUNCHER...";
+    if (gw) PostMessageW(gw, WM_CLOSE, 0, 0);
+    game_closing_until = SDL_GetTicksNS() + 5000000000ull;
+    std::fprintf(stderr, "launcher: closing the game (%s)\n", how == 1 ? "restart" : "back to the launcher");
   };
   while (running) {
     if (reclaim_until && !child && !steam_wait) {   // after a game: take the front back for a few seconds
@@ -524,13 +755,81 @@ int main(int argc, char** argv) {
       }
       continue;
     }
+    if (child && game_menu) {   // our menu over the hosted game, frozen (its last picture behind, dimmed)
+      SDL_Event e;
+      while (SDL_PollEvent(&e))
+        if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
+      const uint64_t now = SDL_GetTicksNS();
+      int act = menu::Update(menu::ReadNav(FirstPad(), SDL_GetKeyboardState(nullptr)), now);
+      ++game_menu_frames;
+      int ow = 0, oh = 0;
+      SDL_GetRenderOutputSize(ren, &ow, &oh);
+      SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+      SDL_RenderClear(ren);
+      if (game_menu_tex) {
+        float tw = 0, th = 0;
+        SDL_GetTextureSize(game_menu_tex, &tw, &th);
+        const float k = std::min(ow / tw, oh / th);
+        const SDL_FRect dst{(ow - tw * k) / 2, (oh - th * k) / 2, tw * k, th * k};
+        SDL_RenderTexture(ren, game_menu_tex, nullptr, &dst);
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(ren, 0, 0, 0, 150);   // dimmed: paused
+        SDL_RenderFillRect(ren, nullptr);
+      }
+      if (menu::Shown()) menu::Draw(ren, ow, oh);
+      menu::DrawToast(ren, ow, oh, now);
+      if (!shot.empty() && game_menu_at >= 0 && game_menu_frames == 60) {   // (tests: the menu, then leave)
+        if (SDL_Surface* img = SDL_RenderReadPixels(ren, nullptr)) {
+          SDL_SaveBMP(img, shot.c_str());
+          SDL_DestroySurface(img);
+        }
+        const char* how = std::getenv("LAUNCHER_GAME_MENU_ACTION");   // resume / restart (else return)
+        act = how && std::strcmp(how, "resume") == 0    ? int(menu::kClose)
+              : how && std::strcmp(how, "restart") == 0 ? int(kGameRestart)
+                                                        : int(menu::kQuit);
+        game_menu_at = -1;   // (once)
+      }
+      SDL_RenderPresent(ren);
+      if (act == menu::kQuit) close_game_menu(2);
+      else if (act == kGameRestart) close_game_menu(1);
+      else if (act == menu::kClose || !menu::IsOpen()) close_game_menu(0);
+      continue;
+    }
     if (child) {   // a game is running on top: give it the front, wait for it, then come back
       if (WaitForSingleObject(child, 50) == WAIT_OBJECT_0) {
         CloseHandle(child);
         child = nullptr;
+        set_hotkey(false);
+        game_closing_until = 0;
+        if (game_restart >= 0) {   // (the menu's Restart: again, with the settings as they are now)
+          const int i = game_restart;
+          game_restart = -1;
+          start_program(i, -1);
+          continue;
+        }
         back_from_game();
         if (!autostart.empty()) running = false;   // (tests: one game, then out)
+      } else if (game_closing_until) {   // asked to close (the menu): keep the front; force it after 5 s
+        draw_starting();
+        if (SDL_GetTicksNS() > game_closing_until) {
+          std::fprintf(stderr, "launcher: the game didn't close - ended\n");
+          TerminateProcess(child, 0);
+          game_closing_until = 0;
+        }
       } else {
+        const Game& hosted = games[std::clamp(starting_i, 0, int(games.size()) - 1)];
+        if (hosted.host_menu) {
+          set_hotkey(true);
+          const double secs = (SDL_GetTicksNS() - child_started) / 1e9;
+          if (g_hotkey || back_pressed || (game_menu_at >= 0 && secs >= game_menu_at && !game_menu_tested)) {
+            std::fprintf(stderr, "launcher: menu asked for by %s\n",
+                         g_hotkey ? "Esc" : back_pressed ? "Back" : "the test");
+            game_menu_tested |= game_menu_at >= 0 && secs >= game_menu_at;
+            g_hotkey = back_pressed = false;
+            open_game_menu(hosted);
+            continue;
+          }
+        }
         const uint64_t t = SDL_GetTicksNS() - child_started;
         if (child_pushed < 2 && t < 20000000000ull && (child_pushed == 0 || t > child_first_push + 1000000000ull)) {
           if (HWND h = lwin::FindProcessWindow(GetProcessId(child))) {
@@ -549,8 +848,15 @@ int main(int argc, char** argv) {
         }
       }
       SDL_Event e;
-      while (SDL_PollEvent(&e))
+      while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
+        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
+          back_pressed = true;
+          SDL_Gamepad* gp = SDL_GetGamepadFromID(e.gbutton.which);
+          std::fprintf(stderr, "launcher: Back on %s (id %u) at %.2f s\n", gp ? SDL_GetGamepadName(gp) : "?",
+                       unsigned(e.gbutton.which), (SDL_GetTicksNS() - child_started) / 1e9);
+        }
+      }
       continue;
     }
     if (deck_exe && SDL_GetTicksNS() - deck_check > 1000000000ull) {   // the Deck: is the Steam game still running?
@@ -568,7 +874,7 @@ int main(int argc, char** argv) {
       }
     }
     const bool focused = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
-    const bool pad_ours = !(deck_exe && deck_seen) && (focused || bg_ok);
+    const bool pad_ours = !(deck_exe && deck_seen) && (focused || (bg_ok && lwin::UnderWine()));
     // one step per stick push past half way (x: the picker; y: the lists)
     auto stick_step = [](float v, float& was) {
       int d = 0;
@@ -600,19 +906,6 @@ int main(int argc, char** argv) {
       if (e.type == SDL_EVENT_QUIT) running = false;
       else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
       else if (menu::IsOpen()) {   // the menu reads the held state itself (below)
-      } else if (vers_open) {      // a game's versions: up / down, A plays, B / Back closes
-        const int n = int(games[vers_game].versions.size());
-        if (up || sy < 0) { vers_sel = std::max(0, vers_sel - 1); vers_msg.clear(); }
-        if (down || sy > 0) { vers_sel = std::min(n - 1, vers_sel + 1); vers_msg.clear(); }
-        if (ok) {
-          if (FindImage(*games[vers_game].versions[vers_sel], base).empty()) {
-            vers_msg = std::string("put ") + games[vers_game].versions[vers_sel]->files[0] + " in the game folder";
-          } else {
-            vers_open = false;
-            go(vers_game, vers_sel);
-          }
-        }
-        if (cancel || b == SDL_GAMEPAD_BUTTON_BACK) vers_open = false;
       } else if (more_open) {
         if (up || sy < 0) { more_sel = std::max(0, more_sel - 1); more_msg.clear(); }
         if (down || sy > 0) { more_sel = std::min(int(std::size(kMore)) - 1, more_sel + 1); more_msg.clear(); }
@@ -621,6 +914,8 @@ int main(int argc, char** argv) {
       } else {
         if (left || sx < 0) move(-1);
         if (right || sx > 0) move(1);
+        if (up || sy < 0) cycle_version(-1);
+        if (down || sy > 0) cycle_version(1);
         if (ok) request_start(sel);
         if (sc == SDL_SCANCODE_ESCAPE && !e.key.repeat && pending < 0) menu::Open();
         if (b == SDL_GAMEPAD_BUTTON_BACK && pending < 0) menu::Open();
@@ -645,6 +940,7 @@ int main(int argc, char** argv) {
       pending = -1;
       const Game& g = games[i];
       if (g.kind == Kind::Versions) start_version(i, *g.versions[std::max(0, pending_version)]);
+      else if (g.kind == Kind::Program) start_program(i, pending_version);
       else if (g.kind == Kind::Steam) start_steam(i);
       continue;
     }
@@ -653,7 +949,6 @@ int main(int argc, char** argv) {
     last_frame = now_ns;
     lview::Draw(ren, sel, shot.empty() ? dt : 1.0 / 60, message);
     if (more_open) lview::DrawMore(ren, more_sel, shot.empty() ? dt : 1.0 / 60, more_msg);
-    if (vers_open) lview::DrawVersions(ren, vers_game, vers_sel, shot.empty() ? dt : 1.0 / 60, vers_msg);
     {
       int ow = 0, oh = 0;
       SDL_GetRenderOutputSize(ren, &ow, &oh);

@@ -1,6 +1,6 @@
 // launcher_view.h - the Gridrunner Collection launcher's look (from the Tempest Collection's): portrait cover panels
 // scrolled horizontally, each game's own logo and moving background (grids in its colours), system text in a glowing
-// pixel font, a warp on start; a version list for the games with several versions.
+// pixel font, a warp on start; Up / Down choose the version of a game with several.
 // Art: <art dir>\<id>.png (3:4 cover) and <id>_logo.png (tools/launcher_art.py; the play folder's art\).
 #pragma once
 
@@ -17,7 +17,9 @@ struct Entry {
   std::string title;               // shown when the logo is missing
   std::string line1;               // "1994 - ATARI JAGUAR"
   std::string line2;               // "LLAMASOFT"
-  std::string variant;             // "3 VERSIONS - LAST: COMMODORE 64", or empty
+  std::string variant;             // the version shown: "^  VIC-20, ENHANCED  v" (Up / Down change it), or empty
+  std::string variant_count;       // "1 OF 5"
+  std::string art;                 // the cover (<art dir>\<art>.png) when not <id>.png: one per version, crossfaded
   std::string status;              // "", "setup needed", "not installed" ...
   std::vector<std::string> help;   // what to do, shown under the info while selected
   bool ready = true;
@@ -59,10 +61,6 @@ void DrawPrompt(SDL_Renderer* ren, int i, const std::string& title, const std::v
 void SetMore(const std::vector<MoreItem>& items, int first_ours);
 // The list over the picker (after Draw): sel = the selected row (scrolled into view), message = a one-line note.
 void DrawMore(SDL_Renderer* ren, int sel, double dt, const std::string& message);
-
-// A game's version list (A on a game with several versions): rows of title + line, the game's colour.
-void SetVersions(const std::vector<MoreItem>& items);
-void DrawVersions(SDL_Renderer* ren, int game, int sel, double dt, const std::string& message);
 
 // The screen under a starting game: its logo and "STARTING ..." on black.
 void DrawStarting(SDL_Renderer* ren, int i, const std::string& text);

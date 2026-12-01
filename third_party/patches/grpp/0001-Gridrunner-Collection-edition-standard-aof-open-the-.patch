@@ -1,0 +1,103 @@
+From ce19adf70df443874913f6e7b2ad6cfe56db02bd Mon Sep 17 00:00:00 2001
+From: build <build@localhost>
+Date: Tue, 1 Dec 2026 17:11:15 +0000
+Subject: [PATCH] Gridrunner Collection: --edition standard/aof (open the menus
+ in that edition) and --default-fullscreen (fullscreen until a display mode is
+ saved)
+
+---
+ include/grpp/frontend.hpp |  2 ++
+ src/frontend.cpp          |  6 ++++++
+ src/main.cpp              | 16 ++++++++++++++++
+ 3 files changed, 24 insertions(+)
+
+diff --git a/include/grpp/frontend.hpp b/include/grpp/frontend.hpp
+index 62c0aeb..765a761 100644
+--- a/include/grpp/frontend.hpp
++++ b/include/grpp/frontend.hpp
+@@ -47,6 +47,8 @@ class Frontend {
+     Frontend(Assets &, std::filesystem::path saveFile);
+     void step(const FrontendInput &);
+     void editionMenu(bool enabled);
++    // Gridrunner Collection: start in this edition (as the menu's switch, without its sound).
++    void startEdition(bool arse);
+     void enableReplays(bool enabled) {
+         replaysEnabled_ = enabled;
+         if (!enabled)
+diff --git a/src/frontend.cpp b/src/frontend.cpp
+index b2d2bb6..a1fbe7d 100644
+--- a/src/frontend.cpp
++++ b/src/frontend.cpp
+@@ -627,6 +627,12 @@ void Frontend::switchEdition() {
+     flush();
+     rebuild();
+ }
++void Frontend::startEdition(bool arse) {
++    if (arse == aofActive_)
++        return;
++    switchEdition();
++    game_.sounds_.clear();
++}
+ void Frontend::startGameplay(bool resume, bool endurance) {
+     replayStartPending_ = replaysEnabled_;
+     auto &g = game_;
+diff --git a/src/main.cpp b/src/main.cpp
+index 645024f..0609af0 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -42,6 +42,8 @@ enum class SessionMode { Frontend, DirectPlay };
+ struct Options {
+     std::filesystem::path assets, capture, saveDirectory;
+     bool arse = false, endurance = false;
++    int edition = -1; // Gridrunner Collection: --edition standard / aof (the front end's edition)
++    bool defaultFullscreen = false; // Gridrunner Collection: fullscreen until a display mode is saved
+     int view = -1, windowWidth = 720, windowHeight = 960, presentationHz = 0;
+     bool windowed = false, hidden = false, startPaused = false, noSave = false, audio = true,
+          reference = false, help = false;
+@@ -97,6 +99,13 @@ Options options(int argc, char **argv) {
+             o.saveDirectory = value();
+         else if (arg == "--no-save")
+             o.noSave = true;
++        else if (arg == "--edition") {
++            const std::string e = value();
++            if (e != "standard" && e != "aof")
++                throw std::runtime_error("--edition expects standard or aof");
++            o.edition = e == "aof" ? 1 : 0;
++        } else if (arg == "--default-fullscreen")
++            o.defaultFullscreen = true;
+         else if (arg == "--aof") {
+             o.arse = true;
+             o.mode = SessionMode::DirectPlay;
+@@ -217,6 +226,8 @@ int run(const Options &opt) {
+                   "--fps N             Presentation cap (0 = automatic)\n"
+                   "--play / --aof      Start Standard / Arse on Fire directly\n"
+                   "--endurance         Start an endurance run\n"
++                  "--edition E         Open the menus in edition E: standard or aof\n"
++                  "--default-fullscreen  Start fullscreen until a display mode is saved\n"
+                   "--paused            Start a direct run paused\n"
+                   "--hidden --frames N --capture PATH --no-save: headless capture controls");
+         return 0;
+@@ -286,6 +297,8 @@ int run(const Options &opt) {
+     s.hasTouch = directTouchAvailable();
+     s.frontend = std::make_unique<Frontend>(s.assets, saveFile);
+     s.frontend->editionMenu(true);
++    if (opt.edition >= 0)
++        s.frontend->startEdition(opt.edition == 1);
+     s.game.arse(opt.arse);
+     s.game.endurance(opt.endurance);
+     s.game.stageBackgrounds(true);
+@@ -296,8 +309,11 @@ int run(const Options &opt) {
+     s.game.deferPresentation(true);
+     const auto optionsFile =
+         saveFile.empty() ? std::filesystem::path{} : saveFile.parent_path() / "options.txt";
++    const bool optionsSaved = !optionsFile.empty() && std::filesystem::exists(optionsFile);
+     if (!optionsFile.empty())
+         s.settings.load(optionsFile);
++    if (opt.defaultFullscreen && !optionsSaved)
++        s.settings.display = platformDisplay(DisplayMode::Borderless);
+     auto displayPendingFile = optionsFile;
+     if (!displayPendingFile.empty())
+         displayPendingFile += ".display-pending";
+-- 
+2.55.0.windows.5
+

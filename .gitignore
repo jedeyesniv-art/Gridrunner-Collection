@@ -13,6 +13,11 @@ third_party/atari800/
 third_party/SDL/
 third_party/strawberry/
 third_party/fuse-libretro/
+third_party/grpp/
+third_party/musashi/
+third_party/touchhle/
+*.msa
+*.st
 third_party/bluemsx-libretro/
 reference/
 *.tzx
@@ -25,3 +30,4 @@ reference/
 *.log
 *.rom
 *.dsk
+art/more_src/

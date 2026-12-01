@@ -1,7 +1,8 @@
 // launcher_view.cpp - the launcher's look; see launcher_view.h. From the Tempest Collection's launcher (C:\Tempest2k):
 // SDL's 2D renderer, glow = additive soft sprites (a gaussian dot, a beam profile for lines), blurred backdrops made
 // once on the CPU from the covers, feedback backgrounds (Gridrunner++, Revolution) in two render-target textures.
-// Gridrunner Collection: grid backgrounds in each game's colours, Voidrunner's starfield, a version list (sub-menu).
+// Gridrunner Collection: grid backgrounds in each game's colours, Voidrunner's starfield; Up / Down choose a game's
+// version.
 #include "launcher_view.h"
 
 #include "pixfont.h"
@@ -66,9 +67,16 @@ SDL_Texture* g_beam = nullptr;       // a line's cross profile (white, alpha by 
 SDL_Texture* g_vignette = nullptr;   // black, alpha rising to the edges
 SDL_Texture* g_radial = nullptr;     // white, alpha 1 in the middle -> 0
 
-struct Art {
+// A cover (<art dir>\<key>.png), loaded when first shown: an entry's cover can change with its version (Entry::art).
+struct Cover {
   SDL_Texture* cover = nullptr;
   SDL_Texture* blur = nullptr;   // the cover, tiny and blurred: the backdrop
+};
+std::map<std::string, Cover> g_covers;
+
+struct Art {
+  std::string shown, from;   // the cover keys: the one shown, the one it crossfades from
+  float mix = 1.f;           // 0 -> 1: from -> shown
   SDL_Texture* logo = nullptr;
   SDL_Texture* logo_glow = nullptr;   // the logo's alpha, blurred, white
   float logo_w = 0, logo_h = 0;
@@ -161,18 +169,28 @@ SDL_Surface* LoadRGBA(const fs::path& p) {
   return c;
 }
 
-void LoadArt(size_t i) {
-  Art& a = g_art[i];
-  const std::string& id = g_entries[i].id;
-  if (SDL_Surface* s = LoadRGBA(g_dir / (id + ".png"))) {
-    a.cover = MakeTexture(s, SDL_BLENDMODE_BLEND);
+const Cover& CoverOf(const std::string& key) {
+  auto it = g_covers.find(key);
+  if (it != g_covers.end()) return it->second;
+  Cover c;
+  if (SDL_Surface* s = LoadRGBA(g_dir / (key + ".png"))) {
+    c.cover = MakeTexture(s, SDL_BLENDMODE_BLEND);
     if (SDL_Surface* small = SDL_ScaleSurface(s, 45, 60, SDL_SCALEMODE_LINEAR)) {
       Blur(small, 3, 3);
-      a.blur = MakeTexture(small, SDL_BLENDMODE_BLEND);
+      c.blur = MakeTexture(small, SDL_BLENDMODE_BLEND);
       SDL_DestroySurface(small);
     }
     SDL_DestroySurface(s);
   }
+  return g_covers[key] = c;
+}
+std::string CoverKey(const Entry& e) { return e.art.empty() ? e.id : e.art; }
+
+void LoadArt(size_t i) {
+  Art& a = g_art[i];
+  const std::string& id = g_entries[i].id;
+  a.shown = CoverKey(g_entries[i]);
+  CoverOf(a.shown);
   if (SDL_Surface* s = LoadRGBA(g_dir / (id + "_logo.png"))) {
     a.logo = MakeTexture(s, SDL_BLENDMODE_BLEND);
     a.logo_w = float(s->w);
@@ -459,10 +477,14 @@ bool Init(SDL_Renderer* ren, const fs::path& art_dir) {
 
 void Shutdown() {
   for (Art& a : g_art) {
-    for (SDL_Texture* t : {a.cover, a.blur, a.logo, a.logo_glow, a.fb[0], a.fb[1]})
+    for (SDL_Texture* t : {a.logo, a.logo_glow, a.fb[0], a.fb[1]})
       if (t) SDL_DestroyTexture(t);
   }
   g_art.clear();
+  for (auto& [key, c] : g_covers)
+    for (SDL_Texture* t : {c.cover, c.blur})
+      if (t) SDL_DestroyTexture(t);
+  g_covers.clear();
   for (SDL_Texture* t : g_more_art)
     if (t) SDL_DestroyTexture(t);
   g_more_art.clear();
@@ -479,7 +501,7 @@ void SetEntries(const std::vector<Entry>& entries) {
   g_entries = entries;
   if (!reload) return;
   for (Art& a : g_art)
-    for (SDL_Texture* t : {a.cover, a.blur, a.logo, a.logo_glow, a.fb[0], a.fb[1]})
+    for (SDL_Texture* t : {a.logo, a.logo_glow, a.fb[0], a.fb[1]})
       if (t) SDL_DestroyTexture(t);
   g_art.assign(entries.size(), Art{});
   for (size_t i = 0; i < entries.size(); ++i) LoadArt(i);
@@ -511,6 +533,16 @@ void Draw(SDL_Renderer* ren, int sel, double dt_in, const std::string& message) 
   // eased scroll
   g_pos += (sel - g_pos) * (1 - std::pow(0.0005f, dt));
   for (int i = 0; i < n; ++i) g_fades[i] += ((i == sel ? 1.f : 0.f) - g_fades[i]) * (1 - std::pow(0.0001f, dt));
+  for (int i = 0; i < n; ++i) {   // a changed cover (another version) crossfades in over 0.3 s
+    Art& a = g_art[i];
+    const std::string key = CoverKey(g_entries[i]);
+    if (key != a.shown) {
+      a.from = a.shown;
+      a.shown = key;
+      a.mix = 0.f;
+    }
+    a.mix = std::min(1.f, a.mix + dt / 0.3f);
+  }
 
   SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
   SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
@@ -524,10 +556,13 @@ void Draw(SDL_Renderer* ren, int sel, double dt_in, const std::string& message) 
       g_art[i].fb_live = false;
       continue;
     }
-    if (g_art[i].blur) {
-      const float s = std::max(w / 45.f, h / 60.f);
-      Sprite(g_art[i].blur, (w - 45 * s) / 2, (h - 60 * s) / 2, 45 * s, 60 * s, {1, 1, 1}, a * 0.55f);
-    }
+    const Art& art = g_art[i];
+    const float s = std::max(w / 45.f, h / 60.f);
+    if (art.mix < 1.f)
+      if (SDL_Texture* b = CoverOf(art.from).blur)
+        Sprite(b, (w - 45 * s) / 2, (h - 60 * s) / 2, 45 * s, 60 * s, {1, 1, 1}, a * 0.55f * (1 - art.mix));
+    if (SDL_Texture* b = CoverOf(art.shown).blur)
+      Sprite(b, (w - 45 * s) / 2, (h - 60 * s) / 2, 45 * s, 60 * s, {1, 1, 1}, a * 0.55f * art.mix);
     const float m = StyleOf(g_entries[i].id).motion;
     Background(size_t(i), float(g_time) * (0.25f + m), a * (0.5f + 0.5f * m), dt * g_motion);
   }
@@ -548,9 +583,12 @@ void Draw(SDL_Renderer* ren, int sel, double dt_in, const std::string& message) 
     const float y = cy - phi / 2;
     if (x > w || x + pwi < 0) continue;
     const float focus = std::max(0.f, 1 - ad);
+    SDL_Texture* cover = CoverOf(art.shown).cover;
+    SDL_Texture* old = art.mix < 1.f ? CoverOf(art.from).cover : nullptr;
     Fill(x, y, pwi, phi, {0, 0, 0}, 1);
-    if (art.cover) Sprite(art.cover, x, y, pwi, phi, {1, 1, 1}, 1);
-    else Fill(x, y, pwi, phi, {0.13f, 0.13f, 0.13f}, 1);
+    if (!cover && !old) Fill(x, y, pwi, phi, {0.13f, 0.13f, 0.13f}, 1);
+    if (old) Sprite(old, x, y, pwi, phi, {1, 1, 1}, 1);
+    if (cover) Sprite(cover, x, y, pwi, phi, {1, 1, 1}, art.mix);
     if (!e.ready) Fill(x, y, pwi, phi, {0, 0, 0}, 0.45f);   // can't start: greyed
     Fill(x, y, pwi, phi, {0, 0, 0}, std::min(0.65f, ad * 0.45f));
     const float lw = std::max(1.f, h / 600) * (1 + focus);
@@ -560,16 +598,19 @@ void Draw(SDL_Renderer* ren, int sel, double dt_in, const std::string& message) 
     Glow(x + pwi, y + phi, x, y + phi, lw, ac, ea, 3 + 5 * focus);
     Glow(x, y + phi, x, y, lw, ac, ea, 3 + 5 * focus);
     // reflection: the cover's bottom third mirrored below it, fading out (vertex alpha: no dark box)
-    if (art.cover) {
-      const float ra = 0.2f * (0.4f + 0.6f * focus), rh = phi * 0.36f, v0 = 1.f - 0.36f;
+    auto reflect = [&](SDL_Texture* t, float k) {
+      if (!t || k <= 0.f) return;
+      const float ra = 0.2f * (0.4f + 0.6f * focus) * k, rh = phi * 0.36f, v0 = 1.f - 0.36f;
       const SDL_FColor top{1, 1, 1, ra}, bot{1, 1, 1, 0};
       const SDL_Vertex v[4] = {{{x, y + phi}, top, {0, 1}}, {{x + pwi, y + phi}, top, {1, 1}},
                                {{x, y + phi + rh}, bot, {0, v0}}, {{x + pwi, y + phi + rh}, bot, {1, v0}}};
       const int idx[6] = {0, 1, 2, 1, 3, 2};
-      SDL_SetTextureColorModFloat(art.cover, 1, 1, 1);
-      SDL_SetTextureAlphaModFloat(art.cover, 1);
-      SDL_RenderGeometry(g_ren, art.cover, v, 4, idx, 6);
-    }
+      SDL_SetTextureColorModFloat(t, 1, 1, 1);
+      SDL_SetTextureAlphaModFloat(t, 1);
+      SDL_RenderGeometry(g_ren, t, v, 4, idx, 6);
+    };
+    reflect(old, 1 - art.mix);
+    reflect(cover, art.mix);
   }
 
   // the title and the info of the game in focus (fades in as the scroll settles)
@@ -590,9 +631,11 @@ void Draw(SDL_Renderer* ren, int sel, double dt_in, const std::string& message) 
     Text(e.line2, w / 2, ty, u * 0.8f, {180 / 255.f, 180 / 255.f, 200 / 255.f}, show * 0.8f);
     ty += u * 10;
   }
-  if (!e.variant.empty()) {   // a game with several versions: how many, and the last one played
-    Text(e.variant, w / 2, ty, u * 0.85f, {1, 1, 1}, show * 0.9f);
+  if (!e.variant.empty()) {   // a game with several versions: the one A starts (Up / Down), and which of how many
+    Text(e.variant, w / 2, ty, u, {1, 1, 1}, show);
     ty += u * 10;
+    Text(e.variant_count, w / 2, ty, u * 0.7f, {180 / 255.f, 180 / 255.f, 200 / 255.f}, show * 0.8f);
+    ty += u * 9;
   }
   if (!e.status.empty()) {
     Text(e.status, w / 2, ty, u * 0.9f, {1, 160 / 255.f, 60 / 255.f}, show);
@@ -617,7 +660,8 @@ void Draw(SDL_Renderer* ren, int sel, double dt_in, const std::string& message) 
     Fill(w / 2 + (i - (n - 1) / 2.f) * u * 7 - s / 2, h * 0.085f - s / 2, s, s,
          i == sel ? StyleOf(g_entries[i].id).accent : Col{1, 1, 1}, i == sel ? 1.f : 0.25f);
   }
-  std::string hints = "< >  CHOOSE     A  " + e.action;
+  std::string hints = e.variant.empty() ? "< >  CHOOSE     A  " + e.action
+                                         : "< >  CHOOSE     ^ v  VERSION     A  " + e.action;
   if (!g_extra_hint.empty()) hints += "     " + g_extra_hint;
   hints += "     BACK  SETTINGS     B  QUIT";
   Text(hints,
@@ -689,16 +733,8 @@ void SetMore(const std::vector<MoreItem>& items, int first_ours) {
 
 namespace {
 
-std::vector<MoreItem> g_vers;
-float g_vers_scroll = 0.f;
-bool g_vers_snap = true;
-int g_vers_game = -1;   // whose background the version list shows
-void BgVersions(float t, float a) {
-  if (g_vers_game >= 0) Background(size_t(g_vers_game), t, a, 1.f / 60);
-}
-
-// A list of rows over the picker: MORE LLAMASOFT (wide pictures, a heading over our own) or a game's versions
-// (text only). heading: one or two lines; ac: the accent; art: pictures per row (empty = text rows).
+// A list of rows over the picker: MORE LLAMASOFT (wide pictures, a heading over our own; rows without art: text
+// only). heading: one or two lines; ac: the accent; art: pictures per row (empty = text rows).
 void DrawList(SDL_Renderer* ren, const std::vector<MoreItem>& rows, const std::vector<SDL_Texture*>& art, int first_ours,
               int sel, double dt_in, const std::string& message, const std::vector<std::string>& heading, Col ac,
               Col head_col, const std::string& hints, float& scroll, bool& snap, void (*bg)(float, float)) {
@@ -771,20 +807,6 @@ void DrawMore(SDL_Renderer* ren, int sel, double dt, const std::string& message)
   DrawList(ren, g_more, g_more_art, g_more_ours, sel, dt, message,
            {"IF YOU LIKE THIS, YOU SHOULD TRY THESE", "OTHER EXCELLENT LLAMASOFT GAMES:"}, StyleOf("more").accent,
            {1, 80 / 255.f, 1}, "^ v  CHOOSE     A  OPEN THE PAGE     B  BACK", g_more_scroll, g_more_snap, BgMore);
-}
-
-void SetVersions(const std::vector<MoreItem>& items) {
-  g_vers = items;
-  g_vers_snap = true;
-}
-
-void DrawVersions(SDL_Renderer* ren, int game, int sel, double dt, const std::string& message) {
-  if (game < 0 || game >= int(g_entries.size())) return;
-  const Entry& e = g_entries[game];
-  const Col ac = StyleOf(e.id).accent;
-  g_vers_game = game;
-  DrawList(ren, g_vers, {}, -1, sel, dt, message, {e.title, "CHOOSE A VERSION"}, ac, ac,
-           "^ v  CHOOSE     A  PLAY     B  BACK", g_vers_scroll, g_vers_snap, BgVersions);
 }
 
 void DrawStarting(SDL_Renderer* ren, int i, const std::string& text) {

@@ -25,7 +25,9 @@ program per game (separate processes). PLAN.md = the plan and to-do list. NOTES.
 - Analog stick: PROPORTIONAL (speed follows stick deflection), like modern twin-stick controls.
 - Enhanced-mode priorities: CRT looks. (Widescreen dropped 2026-11-29: Zoom fill already fills the screen - owner.)
 - Versions: get what we have running first; hunt more images later "once we have a production line".
-- Launcher: built from the Tempest Collection launcher; a game with several versions opens a SUB-MENU of versions.
+- Launcher: built from the Tempest Collection launcher; a game with several versions: UP / DOWN on its panel cycle them
+  (as Space Giraffe's flavours in Tempest), A starts the one shown - our remasters first (VIC-20, then C64), then the
+  emulated ones (owner 2026-12-01; replaced the first version sub-menu).
 - Art: real covers / scans where available.
 - iOS: ship the exe with the IPA, and include the source.
 - Name: Gridrunner Collection. Play-test folder later in C:\JohnGames.
@@ -48,10 +50,10 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   Cores: `bash tools/build_cores.sh` (MinGW from C:\Tempest2k\third_party\strawberry, LDFLAGS=-static: else VICE needs
   libwinpthread-1.dll, which only a MinGW shell has - LoadLibrary error 126 from the launcher) -> build\cores\*.dll.
   Unpatched so far (a fetch script + patches dir when we patch). Test exes from PowerShell too, not only Git Bash.
-- Launcher: src/launcher.cpp (games, version sub-menu, Steam, process hand-over), launcher_view.cpp (the look, from
-  Tempest's: grid backgrounds per game, DrawVersions / DrawMore share DrawList), launcher_win.cpp (Tempest's Windows /
-  Steam helpers, unchanged). Last version played per game: launcher_settings ver_<game>. Tests: --select=N --versions
-  --more=N --menu[=all] --shot=f.bmp, --autostart=<version id>. No art / sounds / icon / "add to Steam" yet.
+- Launcher: src/launcher.cpp (games, versions on Up / Down, Steam, process hand-over), launcher_view.cpp (the look, from
+  Tempest's: grid backgrounds per game, DrawMore's DrawList), launcher_win.cpp (Tempest's Windows /
+  Steam helpers, unchanged). Version shown per game (saved on each change): launcher_settings ver_<game>. Tests: --select=N --version=K
+  --more=N --menu[=all] --shot=f.bmp, --autostart=<version id>. Covers: art/panels/<id>.png (900x1200 = the 3:4 panel) made by tools/make_covers.py from the owner's picks in art/ (crop or fit with a blurred fill - never stretched); Gridrunner 2018 has none yet. MORE LLAMASOFT: art/panels/more.png + more_<key>.png by tools/more_art.py (from C:ightsynth's more_src, the steam headers; art/more_src not in git); list in launcher.cpp kmore, the lightsynth collection included. no sounds / icon / "add to Steam" yet.
 - src/: shared pieces copied from C:\Tempest2k (menu, pixfont, crt + shaders, crt_menu, controls, pads, settings, volume,
   runlog, lr_host - lr_host here also takes RGB565, a keyboard callback, and plugs a RetroPad into ports 1-2).
   games8.cpp = the version table; retro8_main.cpp = the 8-bit host; unzip.cpp (+ third_party/zlib inflate only).
@@ -424,3 +426,71 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   busy play). Measured: title -> play in ~1160 machine frames, ~0.2 s wall (window: ~19 presents); level end ->
   level 2 play (lives +1); sound normal after. retro8 --poke=F:addr:val (native C64, tests: $45C0 = $4F02 = 1 ends
   the level).
+## Gridrunner++ (2026-12-01)
+- Frogacuda's Gridrunner++ Enhanced Edition 1.2.0 (third_party/grpp, fetched at 5e7a8f98 by get_third_party.sh, branch
+  llamasoft-grpp + third_party/patches/grpp; not in our git): tools/build_grpp.bat (called by build.bat) builds it with
+  clang + Ninja and OUR SDL (3.4.16; forward-slash paths - SDL's CMake chokes on backslashes) and lays out
+  build\grpp\ = grpp_enhanced.exe + SDL3.dll + assets\ + LICENSE.txt / THIRD-PARTY-NOTICES.txt / LICENSES\ (code 0BSD,
+  Llamasoft's material reserved). Fresh saves need no setup (splash -> menu); the "setup" is only unzipping his release.
+- Our patch: --edition standard|aof opens the FRONT END in that edition (Frontend::startEdition = the menu's switch,
+  without its sound; profiles / records / replays kept - his own --aof skips the front end into a bare game), and
+  --default-fullscreen (borderless fullscreen until his options.txt exists: his display setting / F11 then rule).
+- Launcher: Kind::Program, editions on Up / Down (Game::Edition {id, name, args, art}; ver_grpp = standard / aof),
+  each with its cover (Entry::art: art/panels/grpp.png / grpp_aof.png - the view crossfades covers, loaded lazily).
+  Started as grpp\grpp_enhanced.exe --edition E --default-fullscreen --save-dir <base>\userdata\grpp (StartProgram
+  ours=false: no --from-launcher, which he rejects). Test: copy gridrunner.exe + grpp\ to logs\lt and
+  --autostart=grpp/aof (the launcher has no --userdata). His pause menu / controls, not our Back menu or CRT yet.
+## Super Gridrunner (2026-12-01) - sgr.exe, src/sgr
+- The ST game from Llamasoft on the Atari (C:\LlamatronRecomp, "Gridrunner" there: GRIDRUNR.PRG on the Llamatron disk),
+  its Super Gridrunner parts only, copied into src/sgr: machine.cpp (the ST at a high level; the Falcon / VIDEL / DSP /
+  blitter / Jaguar pad CUT - machine_falcon.inc gone, frame_bytes_ / cpu_mul_ constants, state version 2), cpu_musashi
+  (68000 only), ym2149, disk (MSA / ST; Llamatron's unpacker and STX cut), savestate, log, crash, gridrunner.cpp (its
+  docs-disk mode cut; STOCK ST via grid::SetStock), remaster + remaster_grid, rumble (Gridrunner's life-lost pulse
+  only). Musashi fetched (third_party/musashi @ 313ebf1b) and built as Llamatron builds it (m68kmake; our m68kconf.h
+  in src/sgr/musashi). The strip verified: the same scripted run (tools: --press / --shot, headless) gives
+  byte-identical frames at 3000 / 4000 / 5000 before and after; a state saved at 3500 and loaded in a new process
+  gives the identical frame 500 later.
+- sgr_main.cpp: Llamatron main.cpp's RunGame for this game (pacing: vsync-locked when refresh / 50 Hz is whole, else
+  the clock; the remaster's alpha between frames; x8 CPU in play / intro) with OUR Back menu (menu.cpp: GAME - volume,
+  restart, save slot / save / load, restart where you died, entry lane, STOCK ST; CONTROLS - controller, ship speed,
+  nosecone flick, rumble, Buttons; PICTURE - fullscreen, remaster, run-ahead 0..3, 50 / 25 fps, crt_menu with CRT++
+  default and the owner's Llamatron CRT++ tuning for Gridrunner in kDefaults), our crt, settings
+  (userdata\sgr_settings.txt), volume (sgr -17.7 LUFS, Llamatron's measurement), pads, runlog. Esc / F1 / Back open
+  the menu (Llamatron's Esc = the pause screen's quit: Q still does that). The mouse plays (relative mode; the
+  original's controller). Buttons: sgr_pad.cpp maps our controls:: bindings to the "logical" buttons gridrunner.cpp
+  reads (a button on its own function = itself, elsewhere = that function's own button, unbound = nothing; Llamatron
+  remap.cpp's rule). Saves: userdata\sgr\ (HISCORES.COW over the disk's), states userdata\states\sgr\slot<N>.state.
+- Disk: "Llamatron ST.msa" in the repo root (git-ignored *.msa / *.st; from C:\LlamatronRecomp\Private; Jeff Minter
+  distributes it). Launcher: Kind::Program "sgr.exe" (ours: --from-launcher), status "game files needed" without an
+  ST image; --autostart=sgr. Tests: sgr.exe --headless --userdata=logs\... --frames=N --press=600:mleft:4
+  --press=1500:mleft:4 --press=2000:mleft:4 --press=2400:mleft:4 --press=2600:mleft:2000 (play from ~2900)
+  --shot=N:f.bmp; --save-state=N / --load-state=N; windowed --window=1280x800 --rshot=<present>:f.bmp, --menu[=all].
+## Gridrunner iOS (2026-12-01)
+- Minotaur Project Remastered's build, unchanged (owner 2026-11-28: ship the exe with the IPA, include the source):
+  C:\Gridios's single-exe Gridrunner.exe (touchHLE MPR fork, MPL-2.0; the 1.2 IPA, every game's options line and the
+  bezel built in; window title "touchHLE mpr-1.2-16-gabd25100"). tools/get_grios.sh copies it to build\grios\ and
+  checks that describe string; its source = third_party/touchhle (get_third_party.sh: the PUBLIC mirror
+  jedeyesniv-art/MinotaurProjectRemastered-touchHLE @ 92fe9f2a = the private fork's abd25100, author email
+  rewritten; vendor/ submodules not fetched). Never push to / from C:\Gridios\touchHLE-src (its rules).
+- It needs nothing beside it: writes touchHLE_options.txt / OPTIONS_HELP.txt / touchHLE_log.txt / touchHLE_sandbox
+  (saves, scores) next to itself - its own saves, not MPR's play folder's. Its options: fullscreen, Back quits.
+- Launcher: Kind::Program "grios\Gridrunner.exe", ours = false (touchHLE takes only its own arguments: no
+  --from-launcher), no arguments; --autostart=grios (tested: window to the front, files written in grios\).
+- Our menu over it (2026-12-01, owner: settings + quit to the launcher from anywhere), hosted by the LAUNCHER, touchHLE
+  untouched (Game::host_menu): while it runs, Back on the pad (SDL background pad events, now always on; the
+  launcher's own controls still need focus on Windows) or Esc (a global hotkey only while it runs, WM_HOTKEY through
+  SDL_SetWindowsMessageHook) captures its window's picture (lwin::CaptureWindow, GDI), freezes the process
+  (lwin::SuspendProcess = NtSuspendProcess) and raises the launcher with the game's menu (menu.cpp, its accent) over
+  the dimmed picture: Resume (waits for the pad's buttons to be let go, thaws, gives it the front), Restart (applies
+  the settings), settings for its next start (launcher_settings grios_volume x master_volume -> --volume,
+  grios_bezel plain -> --plain-bars, grios_detail 0 -> --no-enhancements, grios_deadzone -> --deadzone,
+  grios_fullscreen 0 -> --windowed: touchHLE applies command-line options after its file), Return to launcher
+  (WM_CLOSE to its window = touchHLE's clean quit, "User requested quit" - applicationWillTerminate; terminated after
+  5 s). touchHLE's exit button moved Back -> LB (--exit-button=LeftShoulder: the pause screen's Exit / quit on the
+  title; LB was unused); B still quits from the title. Tests: gridrunner.exe --autostart=grios --game-menu-at=S
+  --shot=f.bmp [LAUNCHER_GAME_MENU_ACTION=resume|restart] - all three checked (resume: the game's CPU time runs on).
+- HANG FIXED (owner's first pad test): freezing the game BEFORE taking the front deadlocked the launcher - taking the
+  front (SDL_RaiseWindow, ForceForeground's AttachThreadInput / SetFocus) sends the old foreground window, the
+  frozen game's, synchronous activation messages that never return (both "Not Responding"; the game's 41 threads
+  Suspended; NtResumeProcess on the game freed both). Now: picture, front (waited for, <= 0.5 s), THEN freeze; never
+  message or attach to the frozen process (resume first, then SetForegroundWindow). Scripted tests hadn't hit it.

@@ -65,7 +65,7 @@ flash - owner). Next: enemies' own step rates (each has a timer); shots' 8 direc
 bars); Voidrunner keeps its own stick feel (pulse scheme - no PlayerPos yet).
 Direct ship control (2026-11-29, owner asked: "take over control of the ship"): built, see CLAUDE.md - owner pad
 test next (ship_curve; a short light flick settles back - no step; settle speed).
-Skip intros with A (2026-11-29, owner "very important"): built (CLAUDE.md) - owner test; other games' intros next?
+Skip intros with A (2026-11-29, owner "very important"): built (CLAUDE.md) - owner test. Owner: respawn not skipped, no skip for other versions ("they're fine").
 ### Matrix VIC-20 + C64 (native) - DONE 2026-11-29 (see CLAUDE.md; half slide added, owner). C64: owner test next.
 Then step 5 (per-game profile)
 ### Matrix VIC-20 (native) (owner 2026-11-29: GR VIC-20 enhanced is the template)
@@ -86,9 +86,12 @@ pass clock + free routines, the test kit (--trace, --picdump, --stick, --dpad). 
    the second instance of the pattern.
 
 ## Phase 3: reused games
-- Super Gridrunner: stripped llamatron.exe (SGR only, remaster + run-ahead kept), sources vendored here.
-- Gridrunner++: vendor Frogacuda's source, build with our SDL; credit + link in README and launcher.
-- Gridrunner iOS: the touchHLE exe + IPA; its source in the repo (MPL-2.0).
+- Super Gridrunner: DONE 2026-12-01 - sgr.exe (src/sgr): Llamasoft on the Atari's ST machine + Gridrunner parts only
+  (Falcon etc. cut, verified identical), our Back menu / CRT / settings / volume. Owner to test with a pad.
+- Gridrunner++: DONE 2026-12-01 - Frogacuda's source fetched + patched, built with our SDL, both editions in the
+  launcher (credit line on the panel). Left: the link to his repo in the README; our Back menu / CRT over it?
+- Gridrunner iOS: DONE 2026-12-01 - MPR's Gridrunner.exe in build\grios (tools/get_grios.sh), its source
+  third_party/touchhle (public mirror @ 92fe9f2a); the launcher starts it.
 
 ## Later
 - Hunt more images (other releases / platforms). Real cover scans for the launcher.

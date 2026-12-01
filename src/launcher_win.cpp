@@ -171,6 +171,15 @@ HWND FindProcessWindow(DWORD pid) {
   return want.hwnd;
 }
 
+// The window fills its monitor (fullscreen - exclusive or not).
+bool CoversMonitor(HWND w) {
+  RECT r;
+  MONITORINFO m{sizeof(m)};
+  if (!GetWindowRect(w, &r) || !GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &m)) return false;
+  return r.left <= m.rcMonitor.left && r.top <= m.rcMonitor.top && r.right >= m.rcMonitor.right &&
+         r.bottom >= m.rcMonitor.bottom;
+}
+
 // The game's own window (its menu's picture, what minimises): the one in front when it belongs to the process,
 // else its largest visible, not minimised top-level window (a program can have several: Minotaur Arcade's beta keeps
 // its launcher dialog), else any visible one.

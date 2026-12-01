@@ -20,7 +20,8 @@ std::filesystem::path SteamGameDir(const char* app);    // installed Steam game'
 std::filesystem::path SteamExePath();
 bool RunDetached(const std::filesystem::path& exe, const std::wstring& args);
 HWND FindProcessWindow(DWORD pid);
-HWND FindGameWindow(DWORD pid);   // its main window: the one in front if it is the process's, else the largest
+HWND FindGameWindow(DWORD pid);
+bool CoversMonitor(HWND w);       // fullscreen: the window fills its monitor   // its main window: the one in front if it is the process's, else the largest
 bool ForceForeground(HWND me);
 bool CopyIfDifferent(const std::filesystem::path& src, const std::filesystem::path& dst);
 std::string SteamLaunchOptions(const char* app);   // the player's launch options for app; "?" = Steam's unreadable

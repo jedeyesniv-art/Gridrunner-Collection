@@ -7,3 +7,5 @@ if not exist "%~dp0build\build.ninja" cmake -S "%~dp0." -B "%~dp0build" -G Ninja
 cmake --build "%~dp0build" %* || exit /b 1
 rem Gridrunner++ (Frogacuda's source, once fetched by tools\get_third_party.sh): build\grpp\
 if exist "%~dp0third_party\grpp\CMakeLists.txt" call "%~dp0tools\build_grpp.bat" || exit /b 1
+rem Gridrunner Revolution's helper (32-bit d3d9.dll, src\grrev): build\grrev\
+call "%~dp0tools\build_grrev_helper.bat" >nul || exit /b 1

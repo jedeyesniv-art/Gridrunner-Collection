@@ -186,6 +186,10 @@ const SteamHelper kSteamHelpers[] = {
     // shaders fixed; 60 fps at 120 Hz). Each does nothing in the other version: both go in.
     {"906110", "Minotaur Arcade Volume 1", "ma", {"d3d11.dll", "opengl32.dll"},
      "WINEDLLOVERRIDES=\"d3d11,opengl32=n,b\" %command%", "d3d11"},
+    // Gridrunner Revolution: src/grrev (the Tempest Collection's Space Giraffe helper for it) - a borderless window at
+    // the desktop's mode instead of its exclusive fullscreen (no TV re-sync around our menu; frames at the display's
+    // rate, not 60).
+    {"27810", "Gridrunner Revolution", "grrev", {"d3d9.dll"}, "WINEDLLOVERRIDES=\"d3d9=n,b\" %command%", "d3d9"},
 };
 const SteamHelper* HelperFor(const char* app) {
   for (const SteamHelper& h : kSteamHelpers)
@@ -216,7 +220,8 @@ std::vector<Game> MakeGames(const fs::path& base) {
       {"sgr", "SUPER GRIDRUNNER", "1989 - ATARI ST", "LLAMASOFT", Kind::Program, "sgr.exe"},
       {"grpp", "GRIDRUNNER++", "2002 - PC", "LLAMASOFT - ENHANCED EDITION BY FROGACUDA", Kind::Program,
        "grpp\\grpp_enhanced.exe"},
-      {"grrev", "GRIDRUNNER REVOLUTION", "2010 - PC - STEAM", "LLAMASOFT", Kind::Steam, "27810"},
+      {"grrev", "GRIDRUNNER REVOLUTION", "2010 - PC - STEAM", "LLAMASOFT", Kind::Steam, "27810",
+       L"GridRunnerRev_PC.exe"},
       {"grios", "GRIDRUNNER iOS", "2012 - iOS", "LLAMASOFT - MINOTAUR PROJECT REMASTERED (touchHLE)", Kind::Program,
        "grios\\Gridrunner.exe"},
       {"gr2018", "GRIDRUNNER 2018", "2018 - PC - STEAM - MINOTAUR ARCADE VOLUME 1", "LLAMASOFT", Kind::Steam, "906110",
@@ -258,7 +263,7 @@ std::vector<Game> MakeGames(const fs::path& base) {
                   "to the launcher."};
       }
     } else if (x.kind == Kind::Steam) {
-      x.host_menu = std::strcmp(x.id, "gr2018") == 0;   // (no way out of it on a pad: our menu over it)
+      x.host_menu = std::strcmp(x.id, "gr2018") == 0 || std::strcmp(x.id, "grrev") == 0;   // (our menu over them)
       const SteamHelper* h = HelperFor(x.target);
       if (lwin::SteamGameDir(x.target).empty()) {
         x.status = "not installed";
@@ -268,9 +273,9 @@ std::vector<Game> MakeGames(const fs::path& base) {
                     : "Then come back here: the launcher starts it through Steam."};
       } else if (h && !HaveHelpers(*h, base)) {
         x.status = "helper missing";
-        x.help = {std::string("Its fixes are missing from the launcher's folder: ") + h->folder + "\\" + h->dlls[0] +
-                      ", " + h->dlls[1],
-                  "(A starts it anyway, as it is)"};
+        std::string files;
+        for (const char* d : h->dlls) files += (files.empty() ? "" : ", ") + std::string(h->folder) + "\\" + d;
+        x.help = {"Its fixes are missing from the launcher's folder: " + files, "(A starts it anyway, as it is)"};
       } else if (h && lwin::UnderWine()) {
         const std::string opts = lwin::SteamLaunchOptions(x.target);
         if (opts != "?" && opts.find(h->needle) == std::string::npos) {
@@ -666,11 +671,12 @@ int main(int argc, char** argv) {
     menu::SetPausedNote(true);
     menu::Page p;
     p.Button("Resume", menu::kClose, true);
-    if (std::strcmp(g.id, "gr2018") == 0) {   // Minotaur Arcade: no settings here (its fixes are DLLs) - a way out
-      menu::SetAccent(1.f, 80 / 255.f, 80 / 255.f);   // (its launcher colour)
+    if (g.kind == Kind::Steam) {   // Gridrunner 2018 (Minotaur Arcade), Gridrunner Revolution: a way out
+      if (std::strcmp(g.id, "grrev") == 0) menu::SetAccent(80 / 255.f, 200 / 255.f, 1.f);   // (their launcher colours)
+      else menu::SetAccent(1.f, 80 / 255.f, 80 / 255.f);
       p.Header("");
       p.Button("Return to launcher", menu::kQuit, true);
-      menu::SetPage(std::string(g.title) + " - MINOTAUR ARCADE", std::move(p));
+      menu::SetPage(std::string(g.title) + (std::strcmp(g.id, "gr2018") == 0 ? " - MINOTAUR ARCADE" : ""), std::move(p));
       return;
     }
     menu::SetAccent(120 / 255.f, 1.f, 230 / 255.f);   // (its launcher colour)
@@ -795,8 +801,13 @@ int main(int argc, char** argv) {
     if (GetForegroundWindow() != me) Note("didn't get the front before pausing the game\n");
     // A game in exclusive fullscreen (Gridrunner 2018: the GL beta's "Start FullScreen") keeps the display until it
     // has handled losing the front - it minimises and gives the desktop mode back. Frozen before that, its picture
-    // stayed over our menu (owner's test: "the picture would pause but no menu"). So: wait for it to minimise.
-    if (std::strcmp(g.id, "gr2018") == 0 && gw) {
+    // stayed over our menu (owner's test: "the picture would pause but no menu"). So: a hosted Steam game filling the
+    // screen (Gridrunner 2018, Revolution) is waited for to minimise.
+    // (Revolution with its helper is a borderless window: it never minimises - no wait. Without it: exclusive.)
+    const SteamHelper* sh = g.kind == Kind::Steam ? HelperFor(g.target) : nullptr;
+    const bool exclusive =
+        std::strcmp(g.id, "gr2018") == 0 || (std::strcmp(g.id, "grrev") == 0 && !(sh && HaveHelpers(*sh, base)));
+    if (exclusive && gw && lwin::CoversMonitor(gw)) {
       const uint64_t t0 = SDL_GetTicksNS();
       while (!IsIconic(gw) && SDL_GetTicksNS() - t0 < 1500000000ull) {
         SDL_PumpEvents();

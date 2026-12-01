@@ -534,3 +534,32 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   OVRAppWindow, found by a thread) so WM_SETCURSOR over the picture sets no cursor while the mouse has been still 2 s
   (a move shows it; a 250 ms timer from the window's thread hides it again). Tested on a stand-in GLFW30 window in
   Python: hidden idle, shown just after a move, hidden 2.3 s later.
+## Gridrunner Revolution (2026-12-01): our menu over it
+- steam_exe GridRunnerRev_PC.exe (the launcher now waits for and watches it), host_menu as Gridrunner 2018: Back ->
+  Resume / Return to launcher (its accent). A hosted Steam game whose window fills its monitor (lwin::CoversMonitor)
+  is waited for to minimise before freezing (not just gr2018). Its input is DirectInput; its readme: "any gamepad
+  button will also act as confirm" in its menus - Back may confirm there too (owner to check). Owner to test.
+- Revolution helper (2026-12-01, owner: the menu took a second or two - exclusive fullscreen = a TV re-sync - and
+  "open up the framerate over 60"): src/grrev/d3d9_proxy.cpp, the Tempest Collection's Space Giraffe helper (same
+  Neon engine; Revolution is also 32-bit, SteamStub-wrapped, D3D9) without its dialog answers / DirectInput deadzone:
+  CreateDevice / Reset made windowed, WS_POPUP over the monitor, backbuffer = monitor, interval ONE; presents/s logged.
+  grrev_helper.txt next to the exe (optional): borderless, vsync (1 / 0 uncapped / -1 game's), max_fps, dpi_aware; log
+  grrev_helper.log there. Built 32-bit by tools/build_grrev_helper.bat (vcvars32 + cl, as Tempest's; from build.bat)
+  -> build\grrev\d3d9.dll; kSteamHelpers copies it in (Proton: WINEDLLOVERRIDES="d3d9=n,b" %command%). Measured with
+  the real game: it asks Reset(windowed 0, rate 60) -> borderless 3840x2160, 120.0 presents/s on the 120 Hz TV; our
+  menu opens in 0.08 s (no minimise wait: "exclusive" now = gr2018, or grrev without its helper). Speed at 120: Neon
+  moves by the clock (Space Giraffe checked by the owner) - owner to confirm for Revolution.
+- Speed (owner): at 120 fps Revolution ran FAST - its game logic steps per frame (unlike Space Giraffe's): the helper
+  caps at 60 by default (max_fps 60; vsync on a 120 Hz screen = each frame two refreshes). 120 at the right speed would
+  mean patching its timing in memory (the code is SteamStub-encrypted on disk) - not attempted.
+- Load time (owner: "preparing graphics" slow): the helper's 5 s log (textures made, render target switches, frame
+  work) showed ONE ~7.3 s frame of the game's own work, then the title at ~10 s - the same as the game as it was
+  (measured with grrev_helper.txt borderless 0 / vsync -1 / max_fps 0, then the file deleted). A minute-long load seen
+  once = a cold start.
+- Pad (owner: "any button will press OK in a menu"; wants B = Esc to back out): the helper hooks DirectInput8Create
+  (IAT, as the Space Giraffe helper) -> each device's GetDeviceState / SetDataFormat (vtable 9 / 11). For the game's
+  joysticks (DIJOYSTATE(2): buttons from byte 48): esc_button (default 1 = B) cleared and an Esc key sent instead
+  (SendInput, scan code 1, only while the game is in front); hide_button (default 6 = Back, the launcher's menu)
+  cleared. input_log logs every press with its index - DirectInput's numbering of the owner's Bluetooth Xbox pad is to
+  be confirmed from that log; settings in grrev_helper.txt (esc_button / hide_button / input_log). Owner tested: A 0,
+  B 1 (-> Esc, backs out of menus), Back 6 - the defaults; input_log now off by default.

@@ -598,3 +598,7 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   has neither. Patch 0003: when the ES window fails, desktop OpenGL 4.3 core (GL_ARB_ES3_compatibility compiles its
   "#version 300 es" shaders; it already used VAOs); --gl-desktop forces it. Checked on Windows: --play --hidden
   --frames 900 --capture, ES ("OpenGL ES 3.2 NVIDIA") vs desktop ("4.3.0 NVIDIA"): the same frame, GL errors none.
+- Deck test 3 (owner): Gridrunner++ runs on the Deck (desktop GL fallback). Everything ours works there; the Steam
+  games run but have no menu of ours on the Deck (Steam's own Exit game).
+- Owner (2026-12-01): Super Gridrunner plays well on the pad (checked). Starting Gridrunner 2018 straight into
+  Gridrunner: not wanted - dropped.

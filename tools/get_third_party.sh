@@ -16,7 +16,7 @@
 #                              llamasoft-fuse - ZX Spectrum
 #   third_party/grpp           Frogacuda/Gridrunner-Enhanced-Edition @ 5e7a8f98 (release 1.2.0; its code 0BSD, the
 #                              Llamasoft material and assets reserved - see its LICENSE.txt) + our patches (--edition,
-#                              --default-fullscreen, --quit-on-close), branch llamasoft-grpp - Gridrunner++ (tools/build_grpp.bat)
+#                              --default-fullscreen, --quit-on-close, desktop GL on Proton), branch llamasoft-grpp - Gridrunner++ (tools/build_grpp.bat)
 #   third_party/musashi        kstenerud/Musashi @ 313ebf1b (MIT-style), unmodified - the 68000 for sgr.exe (Super
 #                              Gridrunner; our m68kconf.h in src/sgr/musashi, as Llamasoft on the Atari's)
 #   third_party/touchhle       jedeyesniv-art/MinotaurProjectRemastered-touchHLE @ 92fe9f2a (MPL-2.0; its vendor/

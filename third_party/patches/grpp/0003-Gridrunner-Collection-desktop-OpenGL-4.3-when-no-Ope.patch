@@ -1,0 +1,107 @@
+From 689356075745837e941dea6838f55823fde4978c Mon Sep 17 00:00:00 2001
+From: John <326213404+jedeyesniv-art@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 21:06:53 +0000
+Subject: [PATCH 3/3] Gridrunner Collection: desktop OpenGL 4.3 when no OpenGL ES
+ 3.0 context is to be had (Proton), and --gl-desktop
+
+---
+ src/gles_renderer.cpp | 11 +++++++++--
+ src/main.cpp          | 38 ++++++++++++++++++++++++++++----------
+ 2 files changed, 37 insertions(+), 12 deletions(-)
+
+diff --git a/src/gles_renderer.cpp b/src/gles_renderer.cpp
+index ba5626b..9ba194e 100644
+--- a/src/gles_renderer.cpp
++++ b/src/gles_renderer.cpp
+@@ -147,8 +147,15 @@ GlesRenderer::GlesRenderer(SDL_Window *window, const Assets &assets) : window_(w
+             reinterpret_cast<PFNGLDELETESYNCPROC>(SDL_GL_GetProcAddress("glDeleteSync"));
+     syncAvailable_ = glad_glFenceSync && glad_glClientWaitSync && glad_glDeleteSync;
+     driver_ = reinterpret_cast<const char *>(glGetString(GL_VERSION));
+-    if (driver_.find("OpenGL ES 3.") == std::string::npos)
+-        throw std::runtime_error("A GLES 3.x context is required; got " + driver_);
++    // (Gridrunner Collection: or desktop OpenGL 4.3+, whose ES3 compatibility runs the same shaders - main.cpp's
++    // fallback where no ES context is to be had: Proton)
++    GLint major = 0, minor = 0;
++    if (driver_.find("OpenGL ES") == std::string::npos) {
++        glGetIntegerv(GL_MAJOR_VERSION, &major);
++        glGetIntegerv(GL_MINOR_VERSION, &minor);
++    }
++    if (driver_.find("OpenGL ES 3.") == std::string::npos && major * 10 + minor < 43)
++        throw std::runtime_error("A GLES 3.x or OpenGL 4.3 context is required; got " + driver_);
+     SDL_GL_SetSwapInterval(1);
+     plainProgram_ = spriteProgram(fragmentSource);
+     std::string encoded(fragmentSource);
+diff --git a/src/main.cpp b/src/main.cpp
+index 4fab947..5167b02 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -45,6 +45,7 @@ struct Options {
+     int edition = -1; // Gridrunner Collection: --edition standard / aof (the front end's edition)
+     bool defaultFullscreen = false; // Gridrunner Collection: fullscreen until a display mode is saved
+     bool quitOnClose = false; // Gridrunner Collection: a window close quits at once (saved, no replay prompt)
++    bool glDesktop = false;   // Gridrunner Collection: desktop OpenGL 4.3 (its ES 3.0 shaders) instead of an ES context
+     int view = -1, windowWidth = 720, windowHeight = 960, presentationHz = 0;
+     bool windowed = false, hidden = false, startPaused = false, noSave = false, audio = true,
+          reference = false, help = false;
+@@ -109,6 +110,8 @@ Options options(int argc, char **argv) {
+             o.defaultFullscreen = true;
+         else if (arg == "--quit-on-close")
+             o.quitOnClose = true;
++        else if (arg == "--gl-desktop")
++            o.glDesktop = true;
+         else if (arg == "--aof") {
+             o.arse = true;
+             o.mode = SessionMode::DirectPlay;
+@@ -232,6 +235,7 @@ int run(const Options &opt) {
+                   "--edition E         Open the menus in edition E: standard or aof\n"
+                   "--default-fullscreen  Start fullscreen until a display mode is saved\n"
+                   "--quit-on-close     A window close quits at once: the run finished and saved, no replay prompt\n"
++                  "--gl-desktop        Desktop OpenGL 4.3 instead of OpenGL ES 3.0 (also chosen when ES fails)\n"
+                   "--paused            Start a direct run paused\n"
+                   "--hidden --frames N --capture PATH --no-save: headless capture controls");
+         return 0;
+@@ -335,17 +339,31 @@ int run(const Options &opt) {
+     if (opt.reference)
+         s.settings.original = true;
+     s.reference = s.settings.original;
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+-    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
++    // Gridrunner Collection: an OpenGL ES 3.0 context on Windows needs the driver's WGL_EXT_create_context_es2_profile
++    // or ANGLE's libEGL.dll; Proton (the Steam Deck) has neither ("Could not initialize OpenGL / GLES library"). Then
++    // desktop OpenGL 4.3 core: its GL_ARB_ES3_compatibility compiles the same "#version 300 es" shaders.
++    auto glAttributes = [](bool desktop) {
++        SDL_GL_ResetAttributes();
++        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
++                            desktop ? SDL_GL_CONTEXT_PROFILE_CORE : SDL_GL_CONTEXT_PROFILE_ES);
++        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, desktop ? 4 : 3);
++        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, desktop ? 3 : 0);
++        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
++        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
++        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
++    };
++    const SDL_WindowFlags windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
++                                        (!DisplaySelectionAvailable ? SDL_WINDOW_FULLSCREEN : 0) |
++                                        (opt.hidden ? SDL_WINDOW_HIDDEN : 0);
++    glAttributes(opt.glDesktop);
+     SDL_Window *window =
+-        SDL_CreateWindow("Gridrunner++ Enhanced", opt.windowWidth, opt.windowHeight,
+-                         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+-                             (!DisplaySelectionAvailable ? SDL_WINDOW_FULLSCREEN : 0) |
+-                             (opt.hidden ? SDL_WINDOW_HIDDEN : 0));
++        SDL_CreateWindow("Gridrunner++ Enhanced", opt.windowWidth, opt.windowHeight, windowFlags);
++    if (!window && !opt.glDesktop) {
++        SDL_Log("OpenGL ES 3.0 unavailable (%s): desktop OpenGL 4.3", SDL_GetError());
++        SDL_GL_UnloadLibrary();
++        glAttributes(true);
++        window = SDL_CreateWindow("Gridrunner++ Enhanced", opt.windowWidth, opt.windowHeight, windowFlags);
++    }
+     if (!window)
+         throw std::runtime_error(SDL_GetError());
+     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> windowGuard(window,
+-- 
+2.55.0.windows.5
+

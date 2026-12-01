@@ -353,14 +353,29 @@ SDL_Gamepad* FirstPad() {
 
 // Starts a program next to the launcher with arguments; its process handle, or nullptr.
 // ours = one of our programs (they take --from-launcher; others reject arguments they don't know).
-HANDLE StartProgram(const fs::path& exe, const std::wstring& args, bool ours = true) {
+// log: a file for its stdout / stderr (the programs that aren't ours keep no log of their own: Gridrunner++ printed
+// why it wouldn't start on the Deck to nowhere), or empty (ours write their own).
+HANDLE StartProgram(const fs::path& exe, const std::wstring& args, bool ours = true, const fs::path& log = {}) {
   AllowSetForegroundWindow(ASFW_ANY);   // we have the foreground, so the game may take it
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
+  HANDLE out = INVALID_HANDLE_VALUE;
+  if (!log.empty()) {
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    out = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS,
+                      FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out != INVALID_HANDLE_VALUE) {
+      si.dwFlags = STARTF_USESTDHANDLES;
+      si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+      si.hStdOutput = si.hStdError = out;
+    }
+  }
   std::wstring cmd = L"\"" + exe.wstring() + L"\" " + args + (ours ? L" --from-launcher" : L"");
-  if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, exe.parent_path().c_str(), &si, &pi))
-    return nullptr;
+  const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, out != INVALID_HANDLE_VALUE, 0, nullptr,
+                                 exe.parent_path().c_str(), &si, &pi);
+  if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+  if (!ok) return nullptr;
   CloseHandle(pi.hThread);
   return pi.hProcess;
 }
@@ -487,6 +502,7 @@ int main(int argc, char** argv) {
     starting = std::string("STARTING ") + games[i].title + " - " + Machine(v) + "...";
     draw_starting();
     child = StartProgram(base / "retro8.exe", L"--game=" + Widen(v.id));
+    Note("started retro8.exe --game=%s: %s\n", v.id, child ? "ok" : "failed");
     if (!child) {
       starting.clear();
       message = "could not start retro8.exe";
@@ -522,7 +538,11 @@ int main(int argc, char** argv) {
     if (std::strcmp(g.id, "grios") == 0) args += GriosArgs();
     starting = "STARTING " + name + "...";
     draw_starting();
-    child = StartProgram(base / g.target, args, ours);
+    std::error_code lec;
+    fs::create_directories(base / "userdata" / "logs", lec);
+    child = StartProgram(base / g.target, args, ours,
+                         ours ? fs::path() : base / "userdata" / "logs" / (std::string(g.id) + ".log"));
+    Note("started %s: %s\n", g.target, child ? "ok" : "failed");
     if (!child) {
       starting.clear();
       message = std::string("could not start ") + g.target;
@@ -739,6 +759,7 @@ int main(int argc, char** argv) {
   bool wait_release = false;
   auto back_from_game = [&] {
     starting.clear();
+    SDL_ShowWindow(win);   // (unmapped on the Deck while a game ran after its menu)
     reload_games();
     SDL_RaiseWindow(win);
     lwin::ForceForeground(me);
@@ -785,7 +806,11 @@ int main(int argc, char** argv) {
     }
     std::vector<uint32_t> px;
     int pw = 0, ph = 0;
-    if (gw && lwin::CaptureWindow(gw, &px, &pw, &ph)) {
+    bool lit = false;   // (a capture that's all black - a GL window under Wine - is no picture)
+    if (gw && lwin::CaptureWindow(gw, &px, &pw, &ph))
+      for (size_t k = 0; k < px.size() && !lit; k += 97) lit = (px[k] & 0xFFFFFF) != 0;
+    if (!lit) Note("no picture of the game\n");
+    if (lit) {
       game_menu_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STATIC, pw, ph);
       if (game_menu_tex) {
         SDL_UpdateTexture(game_menu_tex, nullptr, px.data(), pw * 4);
@@ -795,13 +820,21 @@ int main(int argc, char** argv) {
     // Our window to the front BEFORE the game is frozen: taking the front sends the game's window activation messages
     // (synchronously - ForceForeground even joins its input queue), which a frozen thread never answers: the
     // launcher hung there (owner's test, 2026-12-01). So: the front first, waited for, then the freeze.
+    // Under Proton on the Deck, gamescope shows the app's most recently MAPPED window and ignores raises (owner's
+    // test: the menu worked, unseen, under the game): our window is unmapped and mapped again - the newest.
+    if (lwin::UnderWine()) {
+      SDL_HideWindow(win);
+      SDL_ShowWindow(win);
+      Note("our window mapped again (gamescope shows the newest)\n");
+    }
     SDL_RaiseWindow(win);
     lwin::ForceForeground(me);
-    for (uint64_t until = SDL_GetTicksNS() + 500000000ull; GetForegroundWindow() != me && SDL_GetTicksNS() < until;) {
+    for (uint64_t until = SDL_GetTicksNS() + (lwin::UnderWine() ? 0ull : 500000000ull);
+         GetForegroundWindow() != me && SDL_GetTicksNS() < until;) {
       SDL_PumpEvents();
       SDL_Delay(5);
     }
-    if (GetForegroundWindow() != me) Note("didn't get the front before pausing the game\n");
+    if (GetForegroundWindow() != me && !lwin::UnderWine()) Note("didn't get the front before pausing the game\n");
     // A game in exclusive fullscreen (Gridrunner 2018: the GL beta's "Start FullScreen") keeps the display until it
     // has handled losing the front - it minimises and gives the desktop mode back. Frozen before that, its picture
     // stayed over our menu (owner's test: "the picture would pause but no menu"). So: a hosted Steam game filling the
@@ -847,6 +880,8 @@ int main(int argc, char** argv) {
     lwin::ResumeProcess(child);
     const HWND gw = game_hwnd && IsWindow(game_hwnd) ? game_hwnd : lwin::FindProcessWindow(GetProcessId(child));
     if (how == 0) {
+      // (the Deck: our window unmapped, so gamescope shows the game's again; mapped back when the game ends)
+      if (lwin::UnderWine()) SDL_HideWindow(win), Note("our window unmapped: the game shown\n");
       AllowSetForegroundWindow(GetProcessId(child));
       if (gw && IsIconic(gw)) ShowWindow(gw, SW_RESTORE);   // (a fullscreen game minimised when it lost the front)
       if (gw) SetForegroundWindow(gw);
@@ -941,7 +976,9 @@ int main(int argc, char** argv) {
     }
     if (child) {   // a game is running on top: give it the front, wait for it, then come back
       if (WaitForSingleObject(child, 50) == WAIT_OBJECT_0) {
-        Note("the game ended (process %lu)\n", GetProcessId(child));
+        DWORD code = 0;
+        GetExitCodeProcess(child, &code);
+        Note("the game ended (process %lu, exit code %lu)\n", GetProcessId(child), code);
         CloseHandle(child);
         child = nullptr;
         set_hotkey(false);

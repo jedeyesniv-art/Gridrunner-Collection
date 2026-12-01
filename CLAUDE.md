@@ -586,3 +586,15 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   the Proton launch options). Its userdata\ is its OWN: set aside and put back on every refresh; only files it lacks
   come from build\userdata (not cache\ / logs\; settings start fullscreen). ~96 MB, never publish. Test from it with
   --userdata=logs\... and Windows paths (Git Bash /c/... reaches retro8 as C:\c\...).
+- Deck test 1 (2026-12-01): native games fine. Hosted menus: the iOS menu worked but was UNSEEN (gamescope shows the
+  app's most recently MAPPED window and ignores raises - "game window to the front: refused" throughout). Now under
+  Wine the launcher unmaps and maps its window when the menu opens (newest = shown) and unmaps it on Resume (the game
+  shown again), mapped back when the game ends; an all-black capture (GL under Wine) = no picture. Steam games on the
+  Deck run as their own Steam apps: the pad goes to them, never to us - no menu possible (Steam's own: Steam button >
+  Exit game). Gridrunner++ didn't start; nothing recorded why: programs that aren't ours now get stdout / stderr in
+  userdata\logs\<id>.log (its fatal error is fprintf'd there), and the launcher notes every start and exit code.
+- Deck test 2: the iOS menu is seen and works. Gridrunner++: "Could not initialize OpenGL / GLES library" - SDL on
+  Windows makes an OpenGL ES 3.0 context through WGL_EXT_create_context_es2_profile, else ANGLE's libEGL.dll; Proton
+  has neither. Patch 0003: when the ES window fails, desktop OpenGL 4.3 core (GL_ARB_ES3_compatibility compiles its
+  "#version 300 es" shaders; it already used VAOs); --gl-desktop forces it. Checked on Windows: --play --hidden
+  --frames 900 --capture, ES ("OpenGL ES 3.2 NVIDIA") vs desktop ("4.3.0 NVIDIA"): the same frame, GL errors none.

@@ -26,6 +26,10 @@ COVERS = {
     "grpp_aof": dict(src="gr++ arse.png", mode="crop", centre=(0.5, 0.5)),
     "grrev": dict(src="GR Rev.jpg", mode="crop", centre=(0.5, 0.35)),
     "grios": dict(src="grios.jpg", mode="crop", centre=(0.5, 0.5)),
+    # Gridrunner 2018 (Minotaur Arcade): no box art - composed from the owner's 4K capture of its title screen (Game
+    # Bar's PNG; the .jxr HDR original tone-maps wrong): its wide curved logo split into GRID / RUNNER and stacked, the
+    # subtitle, the minotaur scaled up as pixel art, on the screen's own starfield (compose_gr2018)
+    "gr2018": dict(src="gr2018 title.png", mode="compose_gr2018"),
 }
 
 
@@ -54,8 +58,40 @@ def flatten(im, quad, aspect):
     return im.transform((w, h), Image.PERSPECTIVE, tuple(coeffs), Image.BICUBIC)
 
 
+def compose_gr2018(src):
+    k = src.width / 1600   # (the boxes below in a 1600-wide view of the 16:9 capture)
+
+    def box(x0, y0, x1, y1):
+        return src.crop((int(x0 * k), int(y0 * k), int(x1 * k), int(y1 * k)))
+
+    def fit(im, w):
+        r = w / im.width
+        return im.resize((round(im.width * r), round(im.height * r)), Image.LANCZOS)
+
+    stars = box(1050, 780, 1600, 900)   # a stretch of starfield with nothing else in it, tiled
+    out = Image.new("RGB", (W, H))
+    for y in range(0, H, stars.height):
+        for x in range(0, W, stars.width):
+            out.paste(stars, (x, y))
+
+    def put(im, y):   # black is see-through (the stars show between the letters)
+        mask = im.convert("L").point(lambda v: 255 if v > 24 else 0)
+        out.paste(im, ((W - im.width) // 2, int(y)), mask)
+        return y + im.height
+
+    y = put(fit(box(115, 140, 605, 262), 780), 70) + 10        # GRID
+    y = put(fit(box(740, 140, 1505, 262), 820), y) + 50        # RUNNER
+    y = put(fit(box(475, 266, 1150, 300), 640), y) + 14        # SUPER SPACE BATTLE
+    y = put(fit(box(360, 312, 1265, 355), 780), y) + 60        # WITH THE POWER OF AN OX!
+    mino = box(710, 420, 880, 610)
+    put(fit(mino.resize((mino.width * 2, mino.height * 2), Image.NEAREST), 360), y)   # the minotaur, kept blocky
+    return out
+
+
 def make(c):
     im = Image.open(SRC / c["src"]).convert("RGB")
+    if c["mode"] == "compose_gr2018":
+        return compose_gr2018(im)
     if "quad" in c:
         im = flatten(im, c["quad"], c["quad_aspect"])
     if "box" in c:

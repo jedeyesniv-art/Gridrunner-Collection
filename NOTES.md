@@ -1,0 +1,577 @@
+# Gridrunner Collection - findings
+
+The detailed record: what each part does, what was measured, and why things are the way they are. Moved here from
+CLAUDE.md on 2026-12-01 (CLAUDE.md keeps the rules, layout and an index). Newest work at the end of each section;
+sections in the order the work was done.
+
+## 8-bit findings (2026-11-28) - all 7 versions boot, play, save and load states
+- Joystick: every Commodore game reads PORT 1 (vice_joyport=1; VIC-20 has only that). VICE reads no pad until the host
+  calls retro_set_controller_port_device (lr_host does).
+- Atari800's zip support fails ("Error opening"): retro8 unpacks every zip itself to userdata\cache\<id>\.
+- Matrix C64: the TOSEC `[a3]` t64 hangs after RUN; we use mwenge's original (reference/matrix/orig/matrix.prg ->
+  matrix-c64.prg in the root). Our Gridrunner C64 (4037 bytes) is a packed copy of his 8449-byte original; it plays.
+  GR VIC-20, Matrix VIC-20 and Voidrunner C16 are byte-identical to mwenge's originals.
+- Matrix C16 is Aaron Liddiment's 1986 Llamasoft conversion (our file has a 1988 "CST" crack header). It needs a
+  Plus/4 (64K) and a real LOAD: retro8 wraps the .prg in a T64 (games8 `tape`), since the libretro VICE injects .prg.
+- Voidrunner C64 (Voidrunner_C64_EN.zip, VOIDRUNN.T64) reads joystick PORT 2 (the only Commodore one that does).
+- ZX Spectrum (2026-11-28, new): Fuse core (third_party/fuse-libretro, ROMs built in, `build_cores.sh fuse`).
+  Fuse has need_fullpath = false: lr_host now passes the file's data too (else it boots to the Sinclair screen).
+  Ports: Kempston joystick on port 1 (setting zx_joystick: kempston / cursor / sinclair1 / sinclair2), keyboard on
+  port 3 (lr_host answers keyboard reads on any port); Fuse's fire is RetroPad A (B = up). TOSEC zip of zips: unzip
+  takes "<name>.TZX.zip" as a .tzx.
+- Voidrunner ZX boots to its own menu (1 keyboard, 2 Kempston, ... 0 start; KEYBOARD chosen again every time), and
+  fire doesn't leave GAME OVER (any key does). games8 pad_keys, read from the game's memory through our Fuse patch
+  (llama_fuse_peek, third_party/patches/fuse-libretro): on the release of fire / Start, $8278 == 0 (its menu) types
+  "20", $9C0F == $B0 (lives digit "0" = GAME OVER; $B1 on the last life) types Space. Found with retro8 --ramdump
+  diffs (menu vs play vs game over; dense samples - sparse ones mistook an animation counter, $A506, for a flag).
+  Test the pad's path headless with --fn=F:fire|start (--press bypasses it).
+- Speed (2026-11-28, before any 60 fps work): every disassembled game (GR C64 / VIC-20 / Atari, Matrix C64 / VIC-20,
+  Voidrunner C16) has a FREE-RUNNING main loop paced by countdown counters, not by vblank: game speed = free CPU
+  cycles, so the NTSC models (vice_c64_model "C64 NTSC auto", "VIC20 NTSC", "C16 NTSC" / "PLUS4 NTSC",
+  atari800_ntscpal NTSC) give a real 60 Hz picture (all but two versions play - see pal_only). Speed: C64 ~+3-5%
+  (GR C64 measured 51 passes/frame PAL vs 45 NTSC), VIC-20 -7.7% (clock 1.108 -> 1.023 MHz; xvic gives no peek),
+  C16 ~-5-8% (TED single-clocks more of the frame). GR C64 + VIC-20 are HES (US NTSC) releases. NTSC VICE pictures
+  have another aspect (C64 1.166). ZX: no 60 Hz model in Fuse. Tools: --framelog, logs/perf.
+- Setting `video` (ntsc default / pal, menu PICTURE, applies on Restart the game; native c64lite has NTSC timing too:
+  263 x 65 cycles, KERNAL IRQ 17046). games8 `pal_only`: Matrix C16 (fire never leaves the title on NTSC) and
+  Voidrunner C64 (its raster IRQ chain $5C14 - 51 IRQs 3 lines apart, then the frame's work: sound $6C09, colours,
+  joystick $DC00 -> $5FBA - runs every OTHER frame on NTSC: bars blink at 30 Hz). Voidrunner C16 works on NTSC but its
+  once-a-frame IRQ work (sound, colour cycling) runs 20% faster there.
+- Voidrunner C64 (our disassembly from a RAM dump, tools/dis6502.py): no sprites, no fine scroll - all character
+  cells, as the C16. Free-running main loop $6350 (JSR $677E ships every $40 passes, $68D8 bullets every $18, $47B6
+  enemies $30 / $FF, $506F colours $C0; $4F02 = the life is over); ~42-48 passes a PAL frame: the ships step a cell
+  every ~1.5 frames (uneven 1 / 2 frame gaps), bullets 1-2 cells a frame.
+## Native ports (emulation++, owner 2026-11-28) - Gridrunner C64 first
+- Route: the game's own 6502 code on OUR core (src/native/m6502: passes Klaus Dormann's functional test, build\
+  m6502_test.exe logs\m6502\6502_functional_test.bin) in a minimal machine (src/native/c64lite: 64K, KERNAL calls
+  as RTS stubs, joystick $DC00 / $DC01 (+ mirrors), $C5 key byte from our keyboard, SID writes recorded, picture drawn
+  from screen / colour RAM + the game's charset). A second backend inside retro8.exe (emu:: in retro8_main.cpp), so
+  menu / CRT / states / pad / launcher all apply; games8 Version::native. Version gridrunner_c64_native runs
+  gridrunner-c64.prg = mwenge's orig/gridrunner.prg (8449 bytes, relocator at $080D -> $8000; "(c) 1982 HES").
+- Timing = CPU time (Gridrunner runs flat out): 19656 cycles a PAL frame - 25 x 40 bad-line cycles - the KERNAL
+  timer IRQ's time (every 16421 cycles while I is clear; 281 cycles each - we don't run it, we charge it). Measured
+  with --trace against VICE x64sc running the same prg (fire at frame 1000 in both): the droid train's 443 moves line
+  up to a constant 1-2 frames (the fire press's latency), no drift over 1500 frames. Without the IRQ charge native
+  ran 1.8% fast.
+- Sound: reSID (third_party/resid, GPL-2, from VICE 3.10, unmodified; the classic filter.cc - filter8580new is the
+  alternative and both can't link) as a 6581, SAMPLE_RESAMPLE to 48 kHz. SID writes are stamped with the CPU cycle
+  and placed at their share of the frame's real 19656 cycles (the CPU only had ~18320 of them), so the rhythm is
+  real time. Output x0.74 = VICE's level (measured: the emulated version was 1.35x quieter). Save states re-write the
+  registers (envelopes restart). Checked: frame-by-frame loudness follows VICE's recording of the same inputs.
+- retro8 --trace=F0:F1:<hex addrs>:<csv> (headless): bytes every frame (native, Fuse peek, or the core's system RAM -
+  VICE exposes the 64K).
+
+- tools/get_third_party.sh pins every fetched source (and the references) and applies our patches.
+- reference/*/orig/ hold original game binaries (gridrunner.xex, Llamasoft1.d64, ...): keep them out of git.
+- Smooth look (2026-11-28): src/native/gr64_view - c64lite runs each frame's CPU time in 256-cycle slices and tells an
+  observer its clock (frames, fractional); gr64_view reads each moving thing's cell from the game's variables (ship
+  $0B/$0C, bullet $10/$11, zappers $15 / $16, laser head $1B/$1A while $18 = $FF, droids $1100/$1200 1..$24, bombs'
+  screen pointers $1000/$1020 1..$18), time-stamps each step, and draws at display time: the screen with those cells
+  given back grid ($00 orange) / space (zapper lanes), each thing's own screen character on top gliding over its last
+  step interval (jumps > 1 cell are placed at once). retro8 draws the moment `alpha` through the last frame run on
+  every present (emu::Picture). Setting look = smooth / original (menu PICTURE, native only). Test: --glide=F:N:prefix
+  (one per run), tools/strip.py to stack crops.
+- Fill the screen (2026-11-28): setting fill = zoom (default) / off (menu PICTURE; NEVER stretch - owner). Zoom takes the
+  core's borderless picture (vice_crop maximum, fuse border none) and cut the game's screen out of it where the
+  picture has more, shape kept - per version the game's own area (games8::FillBox, measured with tools/content_box.py
+  over boot-to-attract and played runs, PAL and NTSC: GR / Matrix C64 320x184 (the rows below the bottom zapper are
+  never used), native the same at 32,36, GR VIC-20 352x168 + 16 black on the right
+  (balancing the zapper lane) + 5 top and bottom = 368x178 at 0,-5 (owner), GR Atari 320x176 at 8,24; the rest use all). Measured (tools/content_box.py over gameplay): the borderless pictures are nearly all game - the dead
+  space was the border and the 4:3-ish shape.
+- FIXED (third_party/patches/vice-libretro): loading a VIC-20 state saved later in the run than the running machine
+  hung xvic. The snapshot's register restore ran the sound with the clock millions of cycles behind; vic20sound.c
+  filled the buffer, then carried the whole remainder in leftover_cycles, the next samples_to_do went negative and
+  vic_sound_clock() spun on it as a huge unsigned count (found with a DEBUG=1 core + gdb attach). Only a sub-sample
+  remainder is carried now. (A 10-frame fire press can miss Matrix VIC-20's title poll - use 30.)
+- Loads during VICE's autostart (from "AUTOSTART: Autodetecting" to "Done." / "Turned off.", lr::Starting()) are
+  refused ("The game is still starting"): xvic hangs, x64sc's game freezes (no IRQs). Tape versions (Voidrunner C64,
+  Matrix C16) autostart for 700+ frames. Scripted tests: --loadstate after that.
+- Shape: PAL pixel shape for every version whatever the video standard (owner 2026-11-28): vice_aspect_ratio = pal
+  (VICE's NTSC pixels would make the C64 picture 1.20 wide instead of 1.50). Atari800 is always 4:3; native is PAL.
+- Frame pacing (2026-11-28): retro8 --timing=<csv> (window: per present - interval, frames run, emulation and
+  SDL_RenderPresent time, alpha, audio queued ms; headless: emulation per frame) + tools/pacing.py. GR VIC-20 on the
+  owner's 120 Hz: emulation is ~0.13 ms a frame (no spikes); the timer pacing beat against vsync - a frame shown 1 or 3
+  refreshes instead of 2 every ~0.44 s (the "frametime spikes"); missed vsyncs were inside SDL_RenderPresent (the
+  compositor, windowed). Now display-locked when refresh / fps is within 1% of a whole N (NTSC 60.285 / 59.83 / 59.92
+  on 60 / 120 / 240 Hz): one frame per N refreshes counted from the presents (missed ones included), game at refresh/N
+  (0.5% slow), sound resampled to match (SDL_SetAudioStreamFrequencyRatio + a +-0.3% nudge toward 50 ms queued, and
+  a silence top-up when nearly dry). 60 s test: every frame exactly 2 refreshes. Otherwise (PAL on 60 / 120, 144 Hz)
+  the old timer: PAL 50 on 120 Hz is an unavoidable 2-3 cadence.
+- VIC-20 Gridrunner versions (2026-11-28): our tape GRIDRUNN.PRG ($1001, title "(C)1982JCM") = mwenge's original =
+  the owner's download "Gridrunner.prg". The owner's "Gridrunner (1).prg" is the HES CARTRIDGE (4 KB at $A000,
+  "A0CBM"; title "BY JEFF MINTER! (C) 1982 H.E.S. PRESS FIRE TO BEGIN"): the same program assembled at $A000 - 94%
+  identical once relocated, differing in start-up, the title, a dozen small patches and 512 more bytes. Version
+  gridrunner_vic20_cart (gridrunner-vic20-cart.prg; vice-libretro attaches a $A000 .prg as -cartA). The "BY YAK" VIC
+  mode in iOS Gridrunner and Gridrunner Revolution is Jeff's REMAKE inside those games (strings "^71982 YAK  PRESS
+  FIRE TO BEGIN", "[C] 1982 Y_A_K_", "The lovely VIC-20 Mode!"; original characters redrawn as PNG art, sampled
+  .wav effects), not an emulation: no 16-byte run of either VIC program (or the C64 / Atari ones) is in either game.
+  Owner: keep the cartridge, drop the tape version (it starts at once and feels better) - "Gridrunner (VIC-20)" is
+  now gridrunner_vic20_cart.
+- Stick curve (2026-11-28, owner: "apply to all games"): src/stick.{h,cpp}, shared. The 8-bit games read a digital
+  joystick, so speed is timing: push -> speed by a round dead zone (stick_inner 0.24 - owner) and (push past it)^curve
+  (stick_curve 3 - owner, adjustable 1..5 - full at 0.92); each axis pulsed on its own (square-mapped: full diagonals hold both) - a pulse
+  spends 1 budget a held frame, budget comes in at |speed| a frame, so full push holds throughout (the game's top
+  speed, unchanged) and a light push holds a matching share. A push from rest pulses at once, a started pulse finishes
+  after the stick is let go. games8::PlayerPos (the player's column / row bytes, where known): a pulse ends when the
+  game has moved on that axis (exactly one step a pulse, capped at 2 x StickPulse); else it runs StickPulse frames
+  (4 - a nudge is then 0-2 steps). GR C64 (VICE + native, $0B/$0C): nudge = 1 cell every time the ship is alive;
+  cells/s by push 0.25 0.4, 0.35 2.3, 0.5 ~6, 0.7 ~15, 1.0 18.6-19.6 (as before). The d-pad stays full speed.
+  Test: retro8 --stick=F:x,y[:len]. Other versions: add their PlayerPos as each is worked on.
+- Native VIC-20 (2026-11-29, owner: "a key game - the first version"): gridrunner_vic20_native runs the HES cartridge
+  (gridrunner-vic20-cart.prg) on m6502 in src/native/vic20lite - unlike c64lite, with the machine's REAL ROMs (VICE's
+  kernal 901486-06 NTSC / -07 PAL, basic, chargen; CMake copies them to build/roms/vic20 - ship that folder): the
+  KERNAL's reset starts the cart ("A0CBM") and its VIA 2 timer IRQ runs for real, so no IRQ cost to measure. VIC-I
+  steals no cycles: a frame is all CPU (PAL 71 x 312 = 22152 at 1108405 Hz, NTSC 65 x 261 = 16965 at 1022727). Two
+  6522s (ports, T1 free-run / one-shot, T2, IFR / IER; VIA 2 -> IRQ, VIA 1 -> NMI), keyboard matrix (PB columns, PA
+  rows; joystick right = PB7, the rest VIA 1 PA2-5). Picture: 22 x 23 text (multicolour, reverse) from $9005 / $9002,
+  VIC pixels 2 wide (352 x 184 as VICE's) in a 416 x 232 frame at 32,24; palette = xvic's, measured per standard.
+  Sound: src/native/vicsound = VICE's vic20sound.c model (GPL-2), clocked to each register write; level = VICE's
+  (RMS equal, x1). Checked against xvic with --trace (xvic exposes 32K RAM - CanPeek takes >= 8K now): zapper moves
+  on the same frames, ~1 frame per 2000 drift (native a hair fast), NTSC and PAL. Ship cell: $08 X / $07 Y (both VIC
+  versions' PlayerPos). retro8's emu:: picks the native machine by system (emu::Native table: kC64 / kVic20, each
+  with its renderer).
+- Smooth look for the VIC-20 (2026-11-29): src/native/gr20_view, the glide machinery shared with gr64_view in
+  src/native/glide.h (the C64's --glide pictures byte-identical after the move). Cells from the cart's RAM (= the tape
+  disassembly's layout): ship $08/$07, bullet pointer $0C/$0D while $0B, left zapper row $11 (column 0), bottom zapper
+  column $12 (row 20), laser head $18 on row $13 (while != 0), droids 3-byte records at $1000 + 3k (pointer lo / hi,
+  direction; k = 1..$28), bombs 8 pointers at $30 + 2k (hi 0: none). Screen $1E00, 22 columns; vacated cells drawn as
+  grid ($00, colour 2) or space in the lanes. Checked with --glide and --ramdump (a scripted player that dodges and
+  fires gets pods and bombs; one standing still dies to the laser).
+- Run-ahead (2026-11-29, owner: the glide lag "fairly pronounced"): native versions, setting run_ahead 0..5 (default 3 -
+  owner, menu PICTURE). After the real frames, emu::MakeAhead (lazily, on the next Picture) snapshots the machine raw
+  (c64lite / vic20lite Snapshot / Restore: state + clock, no sound reset) and the renderer's tracks, runs N quiet
+  frames (SetQuiet: no SID / VIC sound work) with the controls held, keeps that copy and puts the real one back; each
+  present swaps the copy in only to draw. Checked: game traces and sound byte-identical with run-ahead 4 vs 0 (both
+  machines); original look with run-ahead 3 at frame F == plain at F + 3; VIC-20 ship press -> a whole cell moved:
+  4 frames (0), 3 (1), 2 (2), 1 (3), 0 (4).
+- Grid stick (2026-11-29, owner: nudges took an extra step or wiggled diagonally; wants "click into a cell
+  accurately" and "fast 8-way, stop on a dime"). Cause: the two axes pulsed on their own - an off-axis nudge started a
+  pulse on both (a diagonal step; near the zapper lane the game rejects the whole diagonal, so nothing moved), and a
+  push of a few frames had budget for a second pulse; run-ahead held the pulse in its copy (a phantom step, then back).
+  Now stick::GridStick for versions with a PlayerPos (GR C64 + VIC-20): light push (stick_inner .. stick_fast 0.8) =
+  PRECISE: a flick from rest = exactly one cell (held until the cell changes, cap 8 frames), 8-way with narrow (15 deg)
+  diagonals + 8 deg hysteresis; held: repeat after 15 frames, every 16 .. 5 frames by (push share)^stick_curve. Hard
+  push = FAST: 8 equal sectors held, released = no more steps; letting go through the light zone (repeat pause) or a
+  bounce past centre (a step from rest needs 2 rest frames) starts nothing. D-pad press = a cell, held = full speed.
+  The run-ahead copy runs the same controller (CtrlSave / CtrlAheadButtons / CtrlRestore) on its own memory: the
+  preview after a nudge == the game 3 frames later. Tests: --stick, --dpad=F:dx,dy[:len] (through the controller);
+  VIC-20 ship can't go above row 13 (the game's own limit) - test mid-grid (up 12 frames first). run_ahead default 3
+  (owner).
+- Grid stick on every Gridrunner / Matrix version (2026-11-29, owner; Voidrunner keeps the pulse scheme - "a different
+  movement feel"). PlayerPos: GR Atari previousX/YPosition $81/$82; Matrix C64 + VIC-20 previousShipX/YPosition
+  $0A/$0B (same layout in both disassemblies; the ship steps a cell at a time from timed joystick reads - the
+  sideways half-cell is only drawn); Matrix C16 (no disassembly) $16 X / $17 Y, found by tracing $0000-$03FF while
+  pushing left then up (the bytes that only fall while their direction is held). Same test script on each (off-axis
+  nudges, hard push, light hold, d-pad taps): one straight step a nudge, top speed and stop, repeats, a cell a tap.
+  Matrix C16's play starts ~1000 frames after fire at 1200 (tape) - test from ~2200.
+- Run-ahead snaps eased (2026-11-29, owner: "everything snapping back every now and then ... uncanny"). Cause: a
+  prediction made with the controls held is replaced when they change (let go, reverse): the ship (and bullet) jumped
+  to the new prediction - measured with retro8 --picdump=F0:F1:N:<file> (every picture a 120 Hz display shows, raw
+  XRGB; logs/jump.py-style analysis): busy random input, run-ahead 3: 14% of pictures mispredicted (ship rows only;
+  zappers never), 12 ship jumps up to 14 px in 6.7 s, none at run-ahead 0. Now glide::Shown per object: when a new
+  prediction arrives (emu::MakeAhead -> view Reconcile(old tracks)) the old-minus-new place at the clock last drawn
+  becomes an offset decaying with tau 2 frames (kCorrectionTau); > 20 px (kMaxCorrection - a reversal differs by up to
+  2 cells) snaps. After: no jump > 4 px left but deaths / new lives (also at run-ahead 0); game traces identical.
+  A bullet that a prediction fired and the game didn't still just vanishes.
+- Smooth look sampled at the main loop (2026-11-29, owner: "my shots will sometimes move a grid over for a frame").
+  Cause (run-ahead or not): the renderers read the game's variables every 256 cycles - mid-routine. GR VIC-20 moves a
+  shot up a row with 22 DECs of its pointer (a sample mid-loop = the same row, some columns left: drawn there for one
+  picture); positions are written X then Y. Now c64lite / vic20lite SetObserver(fn, sync_pc): called only when the
+  CPU reaches the top of the game's main loop (VIC-20 cart $A208: 9 JSRs, JMP $AF57 -> JSR $AF2C, JMP $A208; C64
+  MainGameLoop $8393 - found by pattern in the relocated RAM; the $9393 copy is the loader's). Busy random input
+  (seed 7): shot sideways moves in flight 59 -> 0 at run-ahead 0. Left at run-ahead 3: a shot fired while the
+  prediction had the ship a column off is eased across (9 pictures) - run-ahead's own limit. Game traces unchanged.
+- Zappers lead (2026-11-29, owner: "a couple of frames of lag when the big laser fires"). Not the game: it fires the
+  vertical laser the moment the bottom zapper steps into a column, but the glide brought the zapper in over the next
+  step (14 frames on the VIC-20) - measured: laser in column 10 at frame 1027, zapper drawn a whole cell behind
+  (reached column 10 at ~1033). glide::Lead (the lane's cells): steady one-way movers glide from their cell toward
+  the next one, arriving as the game moves them (wraps placed at once, no lead past the lane's end). Used for both
+  zappers in gr20_view (left rows 2..19, bottom columns 1..21) and gr64_view (rows 3..21, columns 1..38). After: the
+  zapper is drawn exactly in the laser's column when it fires (run-ahead 0 and 3).
+- GR VIC-20 cart crop (2026-11-29, owner: "cropped incorrectly and shifted too far to the left"). The HES cart, on
+  fire at the title, runs LDA #$03 / STA $9000 ($AE01, then JMP $A100): the VIC's horizontal origin from the
+  KERNAL's 5 (NTSC) / 12 (PAL) to 3 - the play screen one column left (NTSC) of VICE's fixed borderless window: the
+  left zapper's lane was cut, border on the right. Now games8::FillBorder: VICE keeps a border for it (NTSC "small"
+  396 x 220, PAL "disabled" 448 x 284) and FillBox (now per picture size) boxes the play screen (found by matching the
+  banner + grid rows against the native picture): NTSC screen at 6,18 (title at 22,18 - a column right, as on a TV);
+  PAL: the $9000 value is patched to $0A (12 - 2, the NTSC shift; owner): games8::CartFixes {$AE02: NTSC $03, PAL
+  $0A}, written into VICE's attached cart ROM by our vice-libretro patch 0002 (llama_vic20_cart_poke, exported via
+  link.T llama_*) before every frame (idempotent; VICE may re-attach the cart after a restart / model change; 0 =
+  no cart yet). PAL play screen now at 32,48 (title 48,48). vic20lite ignores $9000 (title and play in one place,
+  like the NTSC play view).
+- Laser slowdown (2026-11-29, owner: "still a moment of lag when the laser fires"). The ORIGINAL slows down: the
+  cart's DrawLasers ($A445, JMP from $A43C) redraws the 17-cell vertical beam (each cell's address by a 22-a-row add
+  loop) for every cell the horizontal head moves - main-loop passes ($09 counts down 1 a pass) ~75 a frame normally,
+  ~37 through a sweep, some frames 1-7: ship and droids stop and lurch; each sweep costs 5-9 frames of game time.
+  Same numbers in VICE. Enhanced: vic20lite::SetFreeRoutine(pc) - from the CPU reaching pc until the stack rises above
+  its level there (the caller's RTS), the CPU runs but machine time stands still (frame budget, VIA timers, sound all
+  run on Now() = cycles - free_total; cap 4 frames). games8::NativeFreeRoutine, setting laser_slowdown = removed
+  (default) / original (menu PICTURE "Laser slowdown"). Checked: through sweeps ~71 passes a frame (min 34) vs 36
+  (min 1); each variable's value sequence identical to the original's (laser rows, zappers, droids, lives) - the same
+  game, evenly paced; audio length unchanged. A sweep now takes ~4 frames instead of ~9 of real time.
+- Ship motion (2026-11-29, owner: smooth "a little too smooth", stops / nudges "bouncy"; wants it "clicky/steppy"):
+  setting ship_motion = steps (default, experiment) / smooth (menu PICTURE): steps draws the ship in the cell its last
+  step before the drawn moment landed in (glide::CellAt), no easing; every other thing still glides. Both views
+  (gr20 / gr64). Busy random input (seed 7), run-ahead 3: the ship on a cell in every picture; 5 out-and-back steps
+  in 6.7 s - all mispredictions (none at run-ahead 0): a step shown, then clicked back. laser_slowdown default
+  removed (owner).
+- Ship run-ahead (2026-11-29, owner: steps "really good" but run-ahead 3 "very glitchy with the mini step backs";
+  off felt "pretty good"): setting ship_ahead (default 1, 0..run_ahead, menu PICTURE "Run-ahead for the ship").
+  MakeAhead snapshots the renderer's tracks after ship_ahead frames (g_ship_view; 0 = the real ones); Picture hands
+  them to view SetShipFrom(tracks, run_ahead - ship_ahead) - the ship drawn from that track at that much earlier,
+  every ship character ($07) on the deeper screen hidden (the game draws the ship into its next cell mid-pass, before
+  the main-loop read: the raw character showed the deeper prediction - found as a click-back at ship_ahead 0).
+  Busy input (seed 7), steps: click-backs 5 (ship 3) -> 2 (ship 1) -> 0 (ship 0 = run-ahead off); one ship always.
+- Pass clock (2026-11-29, owner: "tiny timing glitches in movement and the enemy positions"; rewrite vs polish ->
+  polish first). GR VIC-20 has no clock: everything steps by main-loop passes, and a pass costs what its work costs:
+  measured over 5000 busy frames (laser free) 216 cycles median, 228 mean, 1% > 900, some 3,600 - 14,000; 74 passes
+  an NTSC frame, 97 PAL. vic20lite::SetPassClock(pc, cycles): machine time g.mt (VIAs, sound, frame budget) follows
+  the CPU inside a pass until the share is used, waits there, and a new pass (CPU at pc) tops it up to exactly the
+  share; no pass for kPassOut = 16000 CPU cycles = out of the loop (title, explosion, level change): real cycles until
+  it's back. games8::NativePassClock {$A208, 228}; setting pace = even (default) / original (menu PICTURE "Pace");
+  even always keeps the laser redraw free. Results (even vs original): passes / frame in play 74 or 75 (was 69-81 and
+  dips), first droid's step interval spread 3.4% -> 0.2% (sub-frame step times from the renderer), bottom zapper 2.1%
+  -> 1.7% (its own logic: a counter shared with the ship), audio length equal; laser / zappers / droid count / lives
+  sequences identical. Droid entry cells differ: the game draws them from the jiffy clock $A2, which ticks on machine
+  time - as a real VIC-20 differs run to run.
+- Droids leading TRIED AND DROPPED (2026-11-29, owner: "the droids now appear to dodge our shots ... it felt better
+  before"). Gliding droids ahead to their next cell (body: the cell of the segment in front; head: its direction
+  mode, drop on a non-grid target - 98% of steps landed where they glided) put them a step ahead of where a shot meets
+  them: a shot hits the cell the game has, which the drawn droid has already left. Droids trail (glide from their
+  last cell) - keep it. (The zappers lead: they fire, they don't get hit.)
+- Native Matrix VIC-20 (2026-11-29): matrix_vic20_native runs matrix.prg (from matrix-vic20.zip; $1201, SYS 8192) in
+  vic20lite, now with: the 8K expansion at $2000-$3FFF (fitted for a $1201 program; the VIC doesn't see it), BASIC
+  programs (boot the real ROMs; at BASIC's MAIN $C480 the .prg goes into RAM, $2D/$2F/$31 set to its end, "RUN\r"
+  into the keyboard buffer), and the raster ($9004 = line >> 1, $9003 bit 7 = line & 1, from machine time - Matrix
+  waits for line $7F and takes randomness from it). State grew (RAM 16K): earlier native VIC-20 states won't load.
+  Checked against xvic: bottom zapper 17.559 vs 17.574 frames a step (NTSC), 13.195 vs 13.199 (PAL); game sound RMS
+  equal; a save state reloads to an identical picture. MainGameLoop $2343 (7 JSRs); everything steps by passes
+  (ship + zappers on frameControlCounter $0E, 256 passes round - the joystick is read once a round, ~3.8 frames).
+  Laser slowdown as GR: b2683 ($2683, inside AnimateCamelsAndLaserZaps) redraws the vertical beam every head step and
+  the last one scans the grid: frames down to 9-16 passes (normal ~67) - free routine $2683. Pass clock {$2343, 254}
+  (mean over 5300 busy frames, laser free; median 235; NTSC 66.7 / PAL 87 passes a frame): even pace 66-67 every
+  frame (original 50-72). Raster randomness means even / original play different games (as runs on a real VIC-20).
+  retro8 --passlog=<pc>:<csv> (each pass's CPU cycles), tools/busy_input.py F0 F1 [seed] (random --press args).
+- mx20_view (smooth look, Matrix; now mx_view - both machines): Matrix draws HALF-cell steps itself with half-character pairs (ship sideways $0B/$0C,
+  zappers $3A-$3D, cameloids $5F/$60/$62/$63; the bullet alternates $09 high / $08 low in the cell above). Bullet and
+  zappers are tracked in half cells (glide units x 4 px): halves hidden, the whole character drawn at the glide.
+  Zappers lead (lanes h 6..43 / 2..41), the rest trail; ship in steps by default. Variables: see
+  mx20_view.h. Checked with --picdump: zapper 1 VIC px every ~4 pictures (original 4 px jumps), bullet ~2.8 px a
+  picture (original 8 px jumps, uneven); run-ahead 3 + ship 1: click-backs 4 -> 5 (busy input), no multi-cell jumps.
+  Snitch and deflexors, deflected bullets are drawn as the game draws them.
+- Matrix ship half slide (2026-11-29, owner: "accuracy of feel wherever possible, just better"): steps mode moves the
+  ship sideways as the original does - 4 px (its half characters are the ship glyph moved 4 px) for 128 passes, then
+  the whole cell (mx20_view ShipStepAt; diagonals too, up / down whole). --picdump vs look=original, run-ahead 0: the
+  same 4 px positions, each within 1 picture of the original's; run-ahead 3: click-backs 3, no jumps.
+- Native Matrix C64 (2026-11-29): matrix_c64_native runs matrix-c64.prg (a cracker's relocator at SYS 2088 unpacks
+  it) in c64lite. MainGameLoop $83C4 (the disassembly's addresses are the running ones); laser redraw b86DF free;
+  the C64 version DECs frameControlCounter twice a pass: a ship / zapper round is 128 passes, the half step 64.
+- c64lite is a REAL C64 now (2026-11-29, owner: Matrix C64 felt "breakneck"). Cause found: joystick port 1 shares
+  CIA 1 port B with the keyboard rows - a held stick reads as keys in every column the KERNAL's IRQ scans ($C5 = 50
+  holding left, 60 fire; the buffer fills), and that IRQ then costs ~1,750-2,150 cycles instead of ~220: on real
+  hardware (and VICE) the game slows ~18% while you play (Matrix PAL 105 -> 86 passes a frame). The old c64lite
+  (KERNAL calls as RTS stubs, a flat 281-cycle IRQ charge) never slowed: Matrix ran ~30% fast in play. Now: the real
+  ROMs (build/roms/c64: kernal-901227-03, basic-901226-01, chargen-901225-01 - ship that folder), $01 banking, CIA 1
+  (timers A / B, ICR, keyboard matrix + both joysticks as pins - port 1 on the rows, port 2 on the columns), CIA 2
+  (port A = VIC bank; its IRQ -> NMI), VIC raster + compare flag ($D019 bit 0 - the KERNAL's PAL/NTSC test at $FF5E),
+  CIAs ticked at frame_cycles / CPU cycles of machine time. Load boots, puts the .prg in at BASIC MAIN $A480, types
+  RUN, and warps (silent) until the start-up colours are gone - the game shows from frame 0. RAM all zeros.
+  Pass clock: the IRQs' time is left OUT of the pass share (real time: it varies with the controls - the slowdown is
+  the machine's); --passlog counts only the game's own cycles (no IRQ, no free routine). Matrix C64 {$83C4, 188}
+  (busy play; median 171). Checked against VICE x64sc on THE SAME .prg (pass the file: retro8 --game=gridrunner_c64
+  gridrunner-c64.prg - the emulated version's gridrunner-c64.zip is a different, faster packed build): Matrix PAL
+  passes idle 105.3 / held 86.4 vs 104.9 / 86.5, identical $C5 / $028D / $C6 / $CB; NTSC held matches except
+  laser sweeps (laser_slowdown removed natively); Gridrunner PAL left / right 2.944 / 2.941 frames a cell = VICE
+  exactly, NTSC 3.611 both, idle droids 475 vs 473 moves. Even pace vs original, stick held: 87.9 vs 86.3 (PAL),
+  76.1 vs 75.2 (NTSC) passes a frame, ship speed equal. States exact; native C64 states from before won't load.
+- mx_view (src/native/mx_view.*): one Matrix renderer, a Config per machine (screen, grid's last column 20 / 38,
+  main loop, pass cycles, half-step passes, grid colour 2 / 6, the machine's calls); mx20view::Install /
+  mx64view::Install pick it, the rest is mxview::. VIC-20 pictures byte-identical after the move.
+- Native Voidrunner C64 (2026-11-29, owner: "smooth and legible" the priority): voidrunner_c64_native runs the tape's
+  program (Voidrunner_C64_EN.zip -> VOIDRUNN.T64; c64lite reads a T64's first program) on the real-ROM c64lite,
+  joystick port 2, PAL only. Speed = VICE: 36.55 vs 36.39 main-loop passes a frame over 5,400 busy frames.
+  c64lite now: VIC raster IRQs (the compare fires when the raster PASSES the line - the pass clock's top-ups jump
+  lines; landing-only missed most of Voidrunner's 51-a-frame chain under even pace) and per-line registers for the
+  picture ($D016 $D018 $D020-$D023 recorded by raster line at each write, each pixel row drawn with its line's):
+  Voidrunner's raster IRQ ($0314 -> $5C14) sets $D021 every 3 lines from the table $5C98 (the grey bars, the
+  yellow line, the title's rainbow); its last IRQ ($5C45, X = $32) does the frame's work (sound $6C09, joystick
+  $5FBA, ...) - ~9,700 cycles a frame, half the CPU.
+- Voidrunner C64 variables (our disassembly of logs/vr64/ram3000.bin, tools/dis6502.py): main loop $6350 (JSR $677E
+  ships every 64 passes ($677C counts down - passes a frame from it), $68D8 shots every 24, $47B6 enemies every 48,
+  $506F colours; $4F02 = the life is over). Ships: 4 formation cells, column $659C + k, row $65A0 + k, state $65A4 + k
+  (negative: gone), drawn by $66E6 as character $E0 + state (slot 0 green, the rest red). Shots: column $68CB + k
+  ($FF none), row $68CF + k, life $68D3 + k, direction $69FE + k (deltas $68B3 / $68BB: 8 ways). Enemies: 32 slots,
+  column $4396 + k (negative: none - stale slots keep coordinates), row $43B6 + k, type $43D6 + k (behaviour routine
+  via $44E7 / $44F7), timer $4416 + k. Background: $640F's erase draws the star pattern, character
+  $6450[row & 3] + (column & 3), colour 8. Screen $0400, 40 x 24 (status row 24), charset $2000.
+- vr64_view (smooth look): ships, shots, enemies glide (trail); read at $6350. The ships are drawn from their own
+  variables (the formation's cells are side by side: mid-move a slot's old cell shows the next ship - drawing from the
+  screen made a ship jump a cell ahead and back) with every $E0-$E7 character hidden; other things draw their
+  screen character, and the same character in an untracked neighbouring cell is hidden (drawn a step ahead mid-pass).
+  Pass clock {$6350, 222}: passes are very uneven (median 98 cycles, up to 15,948 - the enemy batch) and the IRQs'
+  time is outside the share; the pass log's mean (197) ran play 23% fast, so calibrated on the in-play passes a frame
+  (two seeds: even 37.7 vs original 36.3 at 215). Green ship, busy play, run-ahead 0 / 3: moves in 278 of 491
+  pictures, <= 8 px a picture, no multi-cell jumps (original: 80 moves, 8-10 px jumps).
+- Voidrunner C64 raster chain (2026-11-29, owner: the top pattern "strobing", the bottom one missing). The chain
+  ($5C14: at each IRQ $D021 = $5C98[X], next compare = $D012 read + 3; X = 0..$32 from line 50, the last does the
+  frame's work) must step 4 lines (an entry is half a character row: the laser's row test is entry / 2): on the
+  machine the handler reads $D012 ~65-68 cycles after the IRQ - always the next line. Three faults in c64lite: (1)
+  the pass clock topped machine time up at once at a pass's start, so an IRQ due mid-pass waited for the next pass
+  (329 cycles a step): the chain plus the frame's work outran the frame and ran every OTHER frame (the strobe). Now
+  the pass waits at the loop's top 4 cycles at a time and takes IRQs as they come (pass_wait; an IRQ's RTI back to
+  the loop's top isn't a new pass). (2) The raster spread the CPU's cycles evenly over the lines; now each line has
+  its cycles, 23 on a bad line (by $D011's scroll). (3) A load reads on its last cycle: $D011 / $D012 reads are 3
+  cycles on. After: the chain's entries at 50, 54, 58 ... every frame, bars top and bottom fixed on their lines (line
+  195 in every picture). Native vs VICE ($677C, original pace): 38.4 / 35.1 / 33.4 / 33.8 vs 39.1 / 34.8 / 33.3 /
+  33.4 passes a frame; GR C64 3.118 vs 3.111 frames a cell; Matrix C64 original idle 105.4 / held 87.1 (unchanged).
+- Voidrunner C64 laser ($506F every $C0 passes): a background band = one table entry; entry $505F (0..47) in colour
+  $5061[entry & 7] (the "rainbow" is by position), the entry's own value in $506D ($FF: none). Every $506B steps a
+  zap at $5060 flashes $5061[$506C & 7] for 7 steps ($506C counts down after the write; its value in $506E) and kills
+  a ship on row entry / 2 ($4F02 = 1). vr64_view (smooth): the laser a leading glide track (lane 0..47), drawn at a
+  fractional entry - the lines from the frame's $D021 writes (c64lite::BgWriteLines), edges blended by coverage -
+  its colour fading from the entry's to the next one's; the zap flashes HARD, the game's colours (owner: faded, it
+  read as appearing a second late and killed him - it starts on the laser's own row, so it only shows once the
+  laser moves on); the hidden entries in their own colours (c64lite::RenderScreen's BgFn: each line's background, RGB). Measured: original
+  steps 4 lines every ~5 frames; smooth moves ~0.4 line a picture (120 Hz), no jumps.
+- Voidrunner C64 pass share FOLLOWS the game (c64lite SetPassClock follow; games8 NativePassClock *follow): the mean
+  of the last 384 passes' own cycles (a whole number of its 24 / 48 / 64-pass work cycles: no ripple; start 222).
+  A fixed share can't fit: a pass's cost follows how much is alive (2-3x over a game) - 222 ran busy play 12-17%
+  fast or slow by seed, and runs with different seeds play different games, so passes a frame can't calibrate it.
+  Matrix keeps its fixed 188 (owner-approved feel).
+- Voidrunner C64 DIRECT ship control (2026-11-29, owner: movement "stiff and too bouncy ... the screen output is
+  fighting the input"; asked to take the ship over). Cause: the mover $677E steps the whole formation a cell every 64
+  passes (~1.7 frames, uneven) on a free-running count, the stick latched once a frame by the raster IRQ ($5FBA): a
+  push's first step came 0-3 frames late at random, the pulse scheme beat against it, the trailing glide + run-ahead
+  took steps back. Now (setting ship_control = direct, default; ship_curve 1 = proportional; menu CONTROLS):
+  vr64_view's pilot, at each pass ($6350), patches the mover's LDA $5FBA ($6792) to LDA #dirs and keeps the lead's
+  position in fractions of a cell, moved by TIME at the game's measured rate (full push = rate / 64 cells a frame,
+  rate = passes a frame over the last 256 passes) - by passes it lurched (none run while the frame's IRQ works). When
+  it rounds to another cell: $677C = $677D = 1 + that direction - the game's own step (formation, mirrors $6770,
+  limits, redraw, hits) that pass. Idle: no direction, the game's count runs (its redraw). A let-go axis settles onto
+  its cell at half top speed; a refused step holds the cell while pushed that way; the game moving the ship itself
+  (new life / level) snaps. Drawn: the lead at the position (interpolated between passes, past the last one at its
+  velocity, clamped 0..39 / 0..23), the others at their cells + the lead's offset (turned by $6770); a piloted ship is
+  drawn from the REAL frames (ship_ahead ignored: it answers at once). c64lite: RamW(), and the sync observer is no
+  longer called again when an IRQ returns to the loop's top (GR / Matrix C64 pictures byte-identical). Measured: full
+  push 63.7 passes a cell (original 63.8), first step on the push's frame (original: next), pictures 2-3 px every
+  half frame (was 4/1 then 4/2), stops dead; 6000 busy frames: lives, levels, edges fine, no jams.
+  tools/ship_track.py (a colour's box per --picdump picture).
+- Skip intros (2026-11-29, owner: "very important"): Voidrunner C64 enhanced, setting skip_intros = on (default; menu
+  CONTROLS "Skip intros (A)"). The game is out of its main loop ($6350) ~24 s at a game's start and each level ("ENTER
+  <name> LEVEL", the wipe, the field, the flashing, the formation flying in: delay loops, IRQ countdowns $60C2 ...),
+  so no patching: fire (RetroPad B = the pad's A) LET GO after >= 10 frames out of play fast-forwards the real machine,
+  controls released, until the CPU reaches the main loop (c64lite::SyncCount changes; cap 4000 frames) - the game as
+  it would have been, only sooner. Quiet frames (~0.17 ms each), then c64lite::SyncSid() (the registers as last
+  written - quiet frames don't feed reSID); ~12 ms of them per display frame (g_skip_ms; headless: all at once). A
+  title press starts the game and its release skips the intro. games8::Skip -> SkipRule {busy $4F02, lives $6534,
+  game_over $2F, level_end $45C0}: not while busy (a death's explosion) unless level_end (the level's fly-away +
+  next intro skip in one), not GAME OVER, not the respawn after a death (lives below the last play's: the death
+  path DECs $6534 at $6390 and replays the arrival, 60-100 frames - first version skipped those, 12 of 15 skips in
+  busy play). Measured: title -> play in ~1160 machine frames, ~0.2 s wall (window: ~19 presents); level end ->
+  level 2 play (lives +1); sound normal after. retro8 --poke=F:addr:val (native C64, tests: $45C0 = $4F02 = 1 ends
+  the level).
+## Gridrunner++ (2026-12-01)
+- Frogacuda's Gridrunner++ Enhanced Edition 1.2.0 (third_party/grpp, fetched at 5e7a8f98 by get_third_party.sh, branch
+  llamasoft-grpp + third_party/patches/grpp; not in our git): tools/build_grpp.bat (called by build.bat) builds it with
+  clang + Ninja and OUR SDL (3.4.16; forward-slash paths - SDL's CMake chokes on backslashes) and lays out
+  build\grpp\ = grpp_enhanced.exe + SDL3.dll + assets\ + LICENSE.txt / THIRD-PARTY-NOTICES.txt / LICENSES\ (code 0BSD,
+  Llamasoft's material reserved). Fresh saves need no setup (splash -> menu); the "setup" is only unzipping his release.
+- Our patch: --edition standard|aof opens the FRONT END in that edition (Frontend::startEdition = the menu's switch,
+  without its sound; profiles / records / replays kept - his own --aof skips the front end into a bare game), and
+  --default-fullscreen (borderless fullscreen until his options.txt exists: his display setting / F11 then rule).
+- Launcher: Kind::Program, editions on Up / Down (Game::Edition {id, name, args, art}; ver_grpp = standard / aof),
+  each with its cover (Entry::art: art/panels/grpp.png / grpp_aof.png - the view crossfades covers, loaded lazily).
+  Started as grpp\grpp_enhanced.exe --edition E --default-fullscreen --save-dir <base>\userdata\grpp (StartProgram
+  ours=false: no --from-launcher, which he rejects). Test: copy gridrunner.exe + grpp\ to logs\lt and
+  --autostart=grpp/aof (the launcher has no --userdata). His pause menu / controls, not our Back menu or CRT yet.
+## Super Gridrunner (2026-12-01) - sgr.exe, src/sgr
+- The ST game from Llamasoft on the Atari (C:\LlamatronRecomp, "Gridrunner" there: GRIDRUNR.PRG on the Llamatron disk),
+  its Super Gridrunner parts only, copied into src/sgr: machine.cpp (the ST at a high level; the Falcon / VIDEL / DSP /
+  blitter / Jaguar pad CUT - machine_falcon.inc gone, frame_bytes_ / cpu_mul_ constants, state version 2), cpu_musashi
+  (68000 only), ym2149, disk (MSA / ST; Llamatron's unpacker and STX cut), savestate, log, crash, gridrunner.cpp (its
+  docs-disk mode cut; STOCK ST via grid::SetStock), remaster + remaster_grid, rumble (Gridrunner's life-lost pulse
+  only). Musashi fetched (third_party/musashi @ 313ebf1b) and built as Llamatron builds it (m68kmake; our m68kconf.h
+  in src/sgr/musashi). The strip verified: the same scripted run (tools: --press / --shot, headless) gives
+  byte-identical frames at 3000 / 4000 / 5000 before and after; a state saved at 3500 and loaded in a new process
+  gives the identical frame 500 later.
+- sgr_main.cpp: Llamatron main.cpp's RunGame for this game (pacing: vsync-locked when refresh / 50 Hz is whole, else
+  the clock; the remaster's alpha between frames; x8 CPU in play / intro) with OUR Back menu (menu.cpp: GAME - volume,
+  restart, save slot / save / load, restart where you died, entry lane, STOCK ST; CONTROLS - controller, ship speed,
+  nosecone flick, rumble, Buttons; PICTURE - fullscreen, remaster, run-ahead 0..3, 50 / 25 fps, crt_menu with CRT++
+  default and the owner's Llamatron CRT++ tuning for Gridrunner in kDefaults), our crt, settings
+  (userdata\sgr_settings.txt), volume (sgr -17.7 LUFS, Llamatron's measurement), pads, runlog. Esc / F1 / Back open
+  the menu (Llamatron's Esc = the pause screen's quit: Q still does that). The mouse plays (relative mode; the
+  original's controller). Buttons: sgr_pad.cpp maps our controls:: bindings to the "logical" buttons gridrunner.cpp
+  reads (a button on its own function = itself, elsewhere = that function's own button, unbound = nothing; Llamatron
+  remap.cpp's rule). Saves: userdata\sgr\ (HISCORES.COW over the disk's), states userdata\states\sgr\slot<N>.state.
+- Disk: "Llamatron ST.msa" in the repo root (git-ignored *.msa / *.st; from C:\LlamatronRecomp\Private; Jeff Minter
+  distributes it). Launcher: Kind::Program "sgr.exe" (ours: --from-launcher), status "game files needed" without an
+  ST image; --autostart=sgr. Tests: sgr.exe --headless --userdata=logs\... --frames=N --press=600:mleft:4
+  --press=1500:mleft:4 --press=2000:mleft:4 --press=2400:mleft:4 --press=2600:mleft:2000 (play from ~2900)
+  --shot=N:f.bmp; --save-state=N / --load-state=N; windowed --window=1280x800 --rshot=<present>:f.bmp, --menu[=all].
+## Gridrunner iOS (2026-12-01)
+- Minotaur Project Remastered's build, unchanged (owner 2026-11-28: ship the exe with the IPA, include the source):
+  C:\Gridios's single-exe Gridrunner.exe (touchHLE MPR fork, MPL-2.0; the 1.2 IPA, every game's options line and the
+  bezel built in; window title "touchHLE mpr-1.2-16-gabd25100"). tools/get_grios.sh copies it to build\grios\ and
+  checks that describe string; its source = third_party/touchhle (get_third_party.sh: the PUBLIC mirror
+  jedeyesniv-art/MinotaurProjectRemastered-touchHLE @ 92fe9f2a = the private fork's abd25100, author email
+  rewritten; vendor/ submodules not fetched). Never push to / from C:\Gridios\touchHLE-src (its rules).
+- It needs nothing beside it: writes touchHLE_options.txt / OPTIONS_HELP.txt / touchHLE_log.txt / touchHLE_sandbox
+  (saves, scores) next to itself - its own saves, not MPR's play folder's. Its options: fullscreen, Back quits.
+- Launcher: Kind::Program "grios\Gridrunner.exe", ours = false (touchHLE takes only its own arguments: no
+  --from-launcher), no arguments; --autostart=grios (tested: window to the front, files written in grios\).
+- Our menu over it (2026-12-01, owner: settings + quit to the launcher from anywhere), hosted by the LAUNCHER, touchHLE
+  untouched (Game::host_menu): while it runs, Back on the pad (SDL background pad events, now always on; the
+  launcher's own controls still need focus on Windows) or Esc (a global hotkey only while it runs, WM_HOTKEY through
+  SDL_SetWindowsMessageHook) captures its window's picture (lwin::CaptureWindow, GDI), freezes the process
+  (lwin::SuspendProcess = NtSuspendProcess) and raises the launcher with the game's menu (menu.cpp, its accent) over
+  the dimmed picture: Resume (waits for the pad's buttons to be let go, thaws, gives it the front), Restart (applies
+  the settings), settings for its next start (launcher_settings grios_volume x master_volume -> --volume,
+  grios_bezel plain -> --plain-bars, grios_detail 0 -> --no-enhancements, grios_deadzone -> --deadzone,
+  grios_fullscreen 0 -> --windowed: touchHLE applies command-line options after its file), Return to launcher
+  (WM_CLOSE to its window = touchHLE's clean quit, "User requested quit" - applicationWillTerminate; terminated after
+  5 s). touchHLE's exit button moved Back -> LB (--exit-button=LeftShoulder: the pause screen's Exit / quit on the
+  title; LB was unused); B still quits from the title. Tests: gridrunner.exe --autostart=grios --game-menu-at=S
+  --shot=f.bmp [LAUNCHER_GAME_MENU_ACTION=resume|restart] - all three checked (resume: the game's CPU time runs on).
+- HANG FIXED (owner's first pad test): freezing the game BEFORE taking the front deadlocked the launcher - taking the
+  front (SDL_RaiseWindow, ForceForeground's AttachThreadInput / SetFocus) sends the old foreground window, the
+  frozen game's, synchronous activation messages that never return (both "Not Responding"; the game's 41 threads
+  Suspended; NtResumeProcess on the game freed both). Now: picture, front (waited for, <= 0.5 s), THEN freeze; never
+  message or attach to the frozen process (resume first, then SetForegroundWindow). Scripted tests hadn't hit it.
+## Gridrunner 2018 - Minotaur Arcade Volume 1 fixes (2026-12-01)
+- The owner's two mods (C:\Completed Projects\MinotaurArcade4K; the zip on the Desktop held the same DLLs, byte-identical
+  to that project's builds), sources in src/ma (README.txt): d3d11.dll for the DirectX 11 version (every display mode
+  listed - the launcher stopped at 2048 x 1536 on a 4K TV -, its launcher skipped, fullscreen) and opengl32.dll for the
+  OpenGL beta (the tilemap shaders' texture(..., 0) rewritten to textureLod when NVIDIA refuses them; 60 fps at 120 Hz).
+  Built by CMake (enable_language(ASM): stubs.s + the .def forward every export) into build\ma; exports checked equal
+  to the originals (51 / 368). Our one change: mod.cpp checks SizeOfImage before reading the game's code at RVA
+  0x101E10 (loaded into another program - a test in Python - it crashed it; the original's fault was caught by the
+  loader by luck).
+- Launcher (the Tempest Collection's Steam-helper way): kSteamHelpers {app, name, folder, dlls, Proton override,
+  needle}; start_steam copies the DLLs next to the game (lwin::CopyIfDifferent; Steam's verify / updates leave extra
+  DLLs alone) before steam://rungameid; status "helper missing" (A still starts it) without build\ma; under Proton
+  "setup needed" with the launch option WINEDLLOVERRIDES="d3d11,opengl32=n,b" %command% when localconfig.vdf's
+  LaunchOptions lacks "d3d11" (lwin::SteamLaunchOptions - read only). --autostart=gr2018 with LAUNCHER_DRY_URL=1 copies
+  without starting (checked: both DLLs land in steamapps\common\Minotaur Arcade Volume 1). Deck: untested.
+- Our menu over it too (2026-12-01, owner: no way to quit it): Game::host_menu for gr2018 - Back on the pad (no Esc
+  hotkey: the game's keys are its own; F1 = its fullscreen) freezes it as Gridrunner iOS's; menu = Resume (a game
+  minimised by losing the front is restored) / Return to launcher (WM_CLOSE, ended after 5 s). lwin::FindProcess now
+  opens with PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE. Owner to test with the real game (Steam).
+- MinotaurArcade.exe is ONE program for the game select screen, Gridrunner and Goat Up ("MINOTAUR ARCADE CORE", "GAME
+  SELECT SCREEN", "PRESS 'A' FOR GRIDRUNNER / 'B' FOR GOATUP", "PRESS Y FOR GAME SELECT"). No switch picks a game: its
+  start-up (0x14009B6D0 in the GL beta) strstr's "-mode" (atoi -> [rsp+0x34], never read) and "-else" (unused), then
+  SteamAPI_RestartAppIfNecessary(906110); MAGRID_* / MAGOATUP are leaderboard names. Straight into Gridrunner would be
+  the mod (src/ma, in its process) pressing A when the select screen is up - needs the screen found in its memory.
+- The launcher logs now (userdata\logs\launcher.log via runlog, not in --autostart / --shot tests): Steam's process
+  found, window pushes, the menu's trigger / opening / closing, the game ending.
+- Owner's test (log): every Back opened the menu and the next closed it - but the picture: Gridrunner 2018 (GL beta,
+  "Start FullScreen") is EXCLUSIVE fullscreen; frozen before it had handled losing the front, its picture stayed over
+  ours ("paused, no menu"; then a menu that couldn't be used, or the picture gone - a race). Now the launcher waits for
+  its window to minimise (IsIconic, <= 1.5 s, logged) before freezing it; Resume restores it. The menu reads the pad
+  Back came from (menu_pad; FirstPad() can be another of the owner's several pads: Xbox, DualSense, virtual ones).
+- Second test: "minimised after 0.00 s" every time = the wrong window watched (FindProcessWindow: the first visible
+  one; the GL beta has more than one). Now lwin::FindGameWindow (the window in front if it's the game's, else its
+  largest visible non-minimised one), remembered for the menu (game_hwnd), logged (class, size). And a relaunch after
+  "Return to launcher": the launcher saw a start press - now after a game the pad is ignored until every button is
+  let go (+0.3 s). Launcher log lines are timestamped (Note()).
+- Mouse pointer over the game (owner): src/ma/hide_cursor.h, in both mods - subclasses the game's window (GLFW30 /
+  OVRAppWindow, found by a thread) so WM_SETCURSOR over the picture sets no cursor while the mouse has been still 2 s
+  (a move shows it; a 250 ms timer from the window's thread hides it again). Tested on a stand-in GLFW30 window in
+  Python: hidden idle, shown just after a move, hidden 2.3 s later.
+## Gridrunner Revolution (2026-12-01): our menu over it
+- steam_exe GridRunnerRev_PC.exe (the launcher now waits for and watches it), host_menu as Gridrunner 2018: Back ->
+  Resume / Return to launcher (its accent). A hosted Steam game whose window fills its monitor (lwin::CoversMonitor)
+  is waited for to minimise before freezing (not just gr2018). Its input is DirectInput; its readme: "any gamepad
+  button will also act as confirm" in its menus - Back may confirm there too (owner to check). Owner to test.
+- Revolution helper (2026-12-01, owner: the menu took a second or two - exclusive fullscreen = a TV re-sync - and
+  "open up the framerate over 60"): src/grrev/d3d9_proxy.cpp, the Tempest Collection's Space Giraffe helper (same
+  Neon engine; Revolution is also 32-bit, SteamStub-wrapped, D3D9) without its dialog answers / DirectInput deadzone:
+  CreateDevice / Reset made windowed, WS_POPUP over the monitor, backbuffer = monitor, interval ONE; presents/s logged.
+  grrev_helper.txt next to the exe (optional): borderless, vsync (1 / 0 uncapped / -1 game's), max_fps, dpi_aware; log
+  grrev_helper.log there. Built 32-bit by tools/build_grrev_helper.bat (vcvars32 + cl, as Tempest's; from build.bat)
+  -> build\grrev\d3d9.dll; kSteamHelpers copies it in (Proton: WINEDLLOVERRIDES="d3d9=n,b" %command%). Measured with
+  the real game: it asks Reset(windowed 0, rate 60) -> borderless 3840x2160, 120.0 presents/s on the 120 Hz TV; our
+  menu opens in 0.08 s (no minimise wait: "exclusive" now = gr2018, or grrev without its helper). Speed at 120: Neon
+  moves by the clock (Space Giraffe checked by the owner) - owner to confirm for Revolution.
+- Speed (owner): at 120 fps Revolution ran FAST - its game logic steps per frame (unlike Space Giraffe's): the helper
+  caps at 60 by default (max_fps 60; vsync on a 120 Hz screen = each frame two refreshes). 120 at the right speed would
+  mean patching its timing in memory (the code is SteamStub-encrypted on disk) - not attempted.
+- Load time (owner: "preparing graphics" slow): the helper's 5 s log (textures made, render target switches, frame
+  work) showed ONE ~7.3 s frame of the game's own work, then the title at ~10 s - the same as the game as it was
+  (measured with grrev_helper.txt borderless 0 / vsync -1 / max_fps 0, then the file deleted). A minute-long load seen
+  once = a cold start.
+- Pad (owner: "any button will press OK in a menu"; wants B = Esc to back out): the helper hooks DirectInput8Create
+  (IAT, as the Space Giraffe helper) -> each device's GetDeviceState / SetDataFormat (vtable 9 / 11). For the game's
+  joysticks (DIJOYSTATE(2): buttons from byte 48): esc_button (default 1 = B) cleared and an Esc key sent instead
+  (SendInput, scan code 1, only while the game is in front); hide_button (default 6 = Back, the launcher's menu)
+  cleared. input_log logs every press with its index - DirectInput's numbering of the owner's Bluetooth Xbox pad is to
+  be confirmed from that log; settings in grrev_helper.txt (esc_button / hide_button / input_log). Owner tested: A 0,
+  B 1 (-> Esc, backs out of menus), Back 6 - the defaults; input_log now off by default.
+- AUDIT (2026-12-01, owner: "any effects missing that I'm not picking up on"): its own log (GRpppPCLogFile.txt) all
+  OK (ps/vs 3.0, 92 pixel shaders, render targets, XACT on the TV, DirectInput); the helper now logs every failed
+  Direct3D call (draws, CreateTexture / RenderTarget / DepthStencil / VB / IB / VS / PS, StretchRect, scenes; device
+  lost) - NONE in 2+ minutes of title and play. Found: the music-reactive effects listen to the Windows default
+  RECORDING device (DirectSound capture, its readme) = the owner's headset mic: exactly 0.0% for 2 minutes.
+  Fixed: loopback = 1 (default) - a WASAPI loopback thread records the default output (48 kHz float -> the game's
+  44.1 kHz 16-bit stereo, a 1 s ring) and each Lock of its capture buffer is filled with the latest samples (as Stereo
+  Mix gave it in 2010). Measured after: rms 3-27%, peaks to full scale. The readme: "there isn't a lot of
+  audioreactivity in this game" - subtle by design (Jukebox Mode shows most). dsound imports by ordinal: HookImport
+  takes one (DirectSoundCaptureCreate8 = 12). Build links ole32.
+- Our menu over Gridrunner++ too (2026-12-01): host_menu, Back (it never reads the pad's Back: Start / A / B / X /
+  d-pad only) -> Resume / Return to launcher, its accent. Patch 0002 (third_party/patches/grpp): --quit-on-close - on
+  a window close (our Return) Frontend::close() (the run finished, records flushed) and out, no "Save Replay?" prompt
+  (it would sit hidden behind the launcher until the 5 s kill). Tested (scratch folder, --autostart=grpp/standard
+  --game-menu-at=8): return 0.13 s after Return; resume runs on. Borderless (--default-fullscreen): no minimise wait.
+## Play folder (2026-12-01)
+- OWNER'S PLAY FOLDER: C:\JohnGames\GridrunnerCollection (the owner copies it to the Steam Deck). Made / refreshed by
+  powershell -ExecutionPolicy Bypass -File tools\package_collection.ps1 [-SkipBuild] [-Dest <folder>]: build.bat, then
+  GridrunnerCollection.exe (= gridrunner.exe), retro8 / sgr, cores\, system\, roms\, grpp\, grios\ (exe only), ma\ +
+  grrev\ (the Steam helpers), art\ (art\panels\*.png), game\ (hard links to the repo's images), README.txt (Deck steps,
+  the Proton launch options). Its userdata\ is its OWN: set aside and put back on every refresh; only files it lacks
+  come from build\userdata (not cache\ / logs\; settings start fullscreen). ~96 MB, never publish. Test from it with
+  --userdata=logs\... and Windows paths (Git Bash /c/... reaches retro8 as C:\c\...).
+- Deck test 1 (2026-12-01): native games fine. Hosted menus: the iOS menu worked but was UNSEEN (gamescope shows the
+  app's most recently MAPPED window and ignores raises - "game window to the front: refused" throughout). Now under
+  Wine the launcher unmaps and maps its window when the menu opens (newest = shown) and unmaps it on Resume (the game
+  shown again), mapped back when the game ends; an all-black capture (GL under Wine) = no picture. Steam games on the
+  Deck run as their own Steam apps: the pad goes to them, never to us - no menu possible (Steam's own: Steam button >
+  Exit game). Gridrunner++ didn't start; nothing recorded why: programs that aren't ours now get stdout / stderr in
+  userdata\logs\<id>.log (its fatal error is fprintf'd there), and the launcher notes every start and exit code.
+- Deck test 2: the iOS menu is seen and works. Gridrunner++: "Could not initialize OpenGL / GLES library" - SDL on
+  Windows makes an OpenGL ES 3.0 context through WGL_EXT_create_context_es2_profile, else ANGLE's libEGL.dll; Proton
+  has neither. Patch 0003: when the ES window fails, desktop OpenGL 4.3 core (GL_ARB_ES3_compatibility compiles its
+  "#version 300 es" shaders; it already used VAOs); --gl-desktop forces it. Checked on Windows: --play --hidden
+  --frames 900 --capture, ES ("OpenGL ES 3.2 NVIDIA") vs desktop ("4.3.0 NVIDIA"): the same frame, GL errors none.
+- Deck test 3 (owner): Gridrunner++ runs on the Deck (desktop GL fallback). Everything ours works there; the Steam
+  games run but have no menu of ours on the Deck (Steam's own Exit game).
+- Owner (2026-12-01): Super Gridrunner plays well on the pad (checked). Starting Gridrunner 2018 straight into
+  Gridrunner: not wanted - dropped.
+## Native Voidrunner C16 (2026-12-01, owner: reviews say the C16 one "looks better but runs worse")
+- Measured in VICE (busy play, $373B = the ship mover's pass count): the free-running main loop ($3310) gets 1 to 95
+  passes a PAL frame (median 57; neighbours 16 / 92), 1 to 67 NTSC - a pass's cost follows its work (enemies every
+  48 passes, ships 96, shots 32; the enemy batch up to ~16,000 cycles) and the C16 has little CPU to spare (the TED's
+  steals + 51 raster IRQs a frame through the KERNAL's entry). Everything steps by passes: the game lurches.
+- c16lite (src/native/c16lite): a C16 (16K mirrored; SetRam64K = Plus/4) with the real ROMs (VICE's kernal-318004-05
+  PAL / 318005-05 NTSC, basic-318006-01 -> build/roms/c16, ship it), $FF3E/$FF3F banking, the TED: timers (single
+  clock, 1 reloads, 2/3 run on), raster IRQ (passes the compare, as c64lite), keyboard latch $FD30 + $FF08 (joystick 1
+  fire bit 6), 128-colour text (reverse / 256 chars, multicolour), per-line $FF15-$FF19 / $FF07, sound = VICE's
+  ted-sound.c (GPL-2) x0.414 (VICE's level: peak 8270 vs 8271, RMS within 4%). Timing: 114 double-clock cycles a
+  line (PAL 312 lines, NTSC 262); the CPU gets 65 on the screen's fetch lines (0..$CB), 109 elsewhere, 40 less on DMA
+  lines - VICE's rule: attributes (line & 7) == yscroll, codes the line after (a first guess, the line BEFORE, made
+  Voidrunner's 4-line bands 6 / 2). Palettes measured off VICE (a colour-test .prg). Boot: BASIC's IMAIN ($0302)
+  reached -> program in, RUN in the keyboard buffer ($0527 / $EF); warped until the game's code runs.
+- Checked: idle game passes a frame PAL 58.48 vs VICE 58.51, NTSC 39.76 vs 39.12 (+1.6%); pictures match VICE's;
+  save states exact (load at F + 1 of a save at F - the headless save is after the frame), with smooth look, direct
+  control and run-ahead 3 too.
+- retro8: emu::Ops (pass clock, free routine, sync count, sound sync, RAM writes, pass log) per machine in Native.
+- voidrunner_c16_native ("Voidrunner (C16, enhanced)", first in the launcher's list) - the C64 treatment:
+  vr16_view = vr64_view at the C16 addresses (mwenge's labels are addresses): ships col $3558 / row $355C / state
+  $3560 (+k), colours $382E + k, turned by $372F + k; mover every $60 passes ($373B/$373C), joystick read LDA $2F81 at
+  $3751 (the pilot's patch); shots $388A / $388E (+k, $FF none); enemies $13A2 / $13C2 (32); background char
+  $3411[row & 3] + (col & 3) colour $08; laser entry $2086, zap $2087, colours $2088, flash $2093, saved $2094 /
+  $2095, raster table $2C65 (rotated once a frame by the chain's last IRQ: the bands drawn from the VALUES written,
+  c16lite BgWriteLines). Pass clock {$3310, 205, follow} (pass log: mean 209 PAL / 199 NTSC, median 98): passes a
+  frame in play p1 6 -> 40 (PAL), 3 -> 21 (NTSC); neighbours 69, 72, 77, 77 ... (original 16 / 92); the slow drift
+  with the game's load kept (as the C64's). Skip rule {busy $1F29, lives $34EE, $2F, level end $15CC}. Direct
+  control: full push = the original's top speed (col 20 -> 39 by the same frame), first step a frame sooner. Smooth
+  look: lead ship 2-3 px a picture (120 Hz picdump) vs 8 px jumps.

@@ -563,3 +563,13 @@ matrix-vic20.zip, matrix-c16.zip, voidrunner-c16.zip.
   cleared. input_log logs every press with its index - DirectInput's numbering of the owner's Bluetooth Xbox pad is to
   be confirmed from that log; settings in grrev_helper.txt (esc_button / hide_button / input_log). Owner tested: A 0,
   B 1 (-> Esc, backs out of menus), Back 6 - the defaults; input_log now off by default.
+- AUDIT (2026-12-01, owner: "any effects missing that I'm not picking up on"): its own log (GRpppPCLogFile.txt) all
+  OK (ps/vs 3.0, 92 pixel shaders, render targets, XACT on the TV, DirectInput); the helper now logs every failed
+  Direct3D call (draws, CreateTexture / RenderTarget / DepthStencil / VB / IB / VS / PS, StretchRect, scenes; device
+  lost) - NONE in 2+ minutes of title and play. Found: the music-reactive effects listen to the Windows default
+  RECORDING device (DirectSound capture, its readme) = the owner's headset mic: exactly 0.0% for 2 minutes.
+  Fixed: loopback = 1 (default) - a WASAPI loopback thread records the default output (48 kHz float -> the game's
+  44.1 kHz 16-bit stereo, a 1 s ring) and each Lock of its capture buffer is filled with the latest samples (as Stereo
+  Mix gave it in 2010). Measured after: rms 3-27%, peaks to full scale. The readme: "there isn't a lot of
+  audioreactivity in this game" - subtle by design (Jukebox Mode shows most). dsound imports by ordinal: HookImport
+  takes one (DirectSoundCaptureCreate8 = 12). Build links ole32.

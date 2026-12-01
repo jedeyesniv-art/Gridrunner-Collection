@@ -18,6 +18,8 @@
 //   esc_button = 1    (the pad button that presses Esc - backs out of menus; DirectInput index, B on an Xbox pad;
 //                     -1 = none)
 //   hide_button = 6   (a pad button the game never sees - Back, the launcher's menu; -1 = none)
+//   loopback = 1      (the music visualiser hears what the PC plays - its own music - instead of the default
+//                     recording device, today a microphone: silence. 0 = the microphone, as it was)
 //   input_log = 0     (1: log each pad button press with its index. The owner's Xbox pad: A 0, B 1, Back 6)
 //   max_fps = 60      (frame cap; 0 = none. 60 by default: the game's logic steps once a frame - at 120 it ran
 //                     fast (owner) - so it is held to 60, each frame shown for two refreshes of a 120 Hz screen)
@@ -27,7 +29,12 @@
 #define NOMINMAX
 #include <windows.h>
 #include <d3d9.h>
+#include <mmsystem.h>
+#include <dsound.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,6 +52,7 @@ int g_dpi_aware = 1;
 int g_max_fps = 60;   // (the game steps once a frame: faster above 60 - owner)
 int g_esc_button = 1;    // the pad button that presses Esc instead (DirectInput index: B on an Xbox pad); -1 = none
 int g_hide_button = 6;   // a pad button the game doesn't see (Back: the launcher's menu); -1 = none
+int g_loopback = 1;      // the music visualiser hears what the PC plays (WASAPI loopback), not the microphone
 int g_input_log = 0;     // log each pad button press (its index; 1 to find a pad's numbers)
 
 HWND g_window = nullptr;
@@ -84,12 +92,13 @@ void LoadSettings() {
       else if (!std::strcmp(key, "esc_button")) g_esc_button = std::atoi(val);
       else if (!std::strcmp(key, "hide_button")) g_hide_button = std::atoi(val);
       else if (!std::strcmp(key, "input_log")) g_input_log = std::atoi(val);
+      else if (!std::strcmp(key, "loopback")) g_loopback = std::atoi(val);
     }
     std::fclose(f);
   }
-  Log("settings%s: borderless %d, vsync %d, dpi_aware %d, max_fps %d, esc_button %d, hide_button %d, input_log %d\n",
+  Log("settings%s: borderless %d, vsync %d, dpi_aware %d, max_fps %d, esc_button %d, hide_button %d, input_log %d, loopback %d\n",
       f ? "" : " (no grrev_helper.txt: defaults)", g_borderless, g_vsync, g_dpi_aware, g_max_fps, g_esc_button,
-      g_hide_button, g_input_log);
+      g_hide_button, g_input_log, g_loopback);
 }
 
 HMODULE Real() {
@@ -168,14 +177,347 @@ using CreateTextureFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, UIN
 using SetRenderTargetFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, IDirect3DSurface9*);
 CreateTextureFn g_create_texture = nullptr;
 SetRenderTargetFn g_set_rt = nullptr;
+// ---- audit (owner 2026-12-01: "any effects missing that I'm not picking up on"): every failed Direct3D call the
+// game makes - the first 3 of each logged with the error, counts in the 5 s line. A refused texture, render target,
+// shader or draw = something not shown.
+struct FailCount {
+  const char* name;
+  int count;
+};
+FailCount g_fails[24];
+int g_fail_kinds = 0, g_fails_new = 0;
+HRESULT Check(const char* name, HRESULT hr) {
+  if (SUCCEEDED(hr)) return hr;
+  int i = 0;
+  for (; i < g_fail_kinds && std::strcmp(g_fails[i].name, name) != 0; ++i) {}
+  if (i == g_fail_kinds && g_fail_kinds < 24) g_fails[g_fail_kinds++] = {name, 0};
+  if (i < 24 && ++g_fails[i].count <= 3) Log("FAILED: %s -> %08lx\n", name, hr);
+  ++g_fails_new;
+  return hr;
+}
+std::string FailSummary() {
+  std::string out;
+  for (int i = 0; i < g_fail_kinds; ++i) out += std::string(out.empty() ? "" : ", ") + g_fails[i].name + " x" +
+                                                std::to_string(g_fails[i].count);
+  return out;
+}
+
 HRESULT STDMETHODCALLTYPE HookCreateTexture(IDirect3DDevice9* dev, UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt,
                                             D3DPOOL pool, IDirect3DTexture9** tex, HANDLE* shared) {
   ++g_textures;
-  return g_create_texture(dev, w, h, levels, usage, fmt, pool, tex, shared);
+  const HRESULT hr = g_create_texture(dev, w, h, levels, usage, fmt, pool, tex, shared);
+  if (FAILED(hr)) Log("  (texture %ux%u levels %u usage %lx format %d pool %d)\n", w, h, levels, usage, fmt, pool);
+  return Check("CreateTexture", hr);
 }
 HRESULT STDMETHODCALLTYPE HookSetRenderTarget(IDirect3DDevice9* dev, DWORD index, IDirect3DSurface9* surface) {
   ++g_rt_switches;
-  return g_set_rt(dev, index, surface);
+  return Check("SetRenderTarget", g_set_rt(dev, index, surface));
+}
+
+// The rest of the audited device calls (vtable indices: IDirect3DDevice9).
+#define DEV IDirect3DDevice9* dev
+using TestCoopFn = HRESULT(STDMETHODCALLTYPE*)(DEV);                                                     // 3
+using CreateVBFn = HRESULT(STDMETHODCALLTYPE*)(DEV, UINT, DWORD, DWORD, D3DPOOL, IDirect3DVertexBuffer9**, HANDLE*);  // 26
+using CreateIBFn = HRESULT(STDMETHODCALLTYPE*)(DEV, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DIndexBuffer9**, HANDLE*);  // 27
+using CreateRTFn = HRESULT(STDMETHODCALLTYPE*)(DEV, UINT, UINT, D3DFORMAT, D3DMULTISAMPLE_TYPE, DWORD, BOOL,
+                                               IDirect3DSurface9**, HANDLE*);                           // 28, 29
+using StretchFn = HRESULT(STDMETHODCALLTYPE*)(DEV, IDirect3DSurface9*, const RECT*, IDirect3DSurface9*, const RECT*,
+                                              D3DTEXTUREFILTERTYPE);                                     // 34
+using SceneFn = HRESULT(STDMETHODCALLTYPE*)(DEV);                                                        // 41, 42
+using DrawFn = HRESULT(STDMETHODCALLTYPE*)(DEV, D3DPRIMITIVETYPE, UINT, UINT);                          // 81
+using DrawIdxFn = HRESULT(STDMETHODCALLTYPE*)(DEV, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);      // 82
+using DrawUPFn = HRESULT(STDMETHODCALLTYPE*)(DEV, D3DPRIMITIVETYPE, UINT, const void*, UINT);           // 83
+using DrawIdxUPFn = HRESULT(STDMETHODCALLTYPE*)(DEV, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT,
+                                                const void*, UINT);                                     // 84
+using CreateVSFn = HRESULT(STDMETHODCALLTYPE*)(DEV, const DWORD*, IDirect3DVertexShader9**);            // 91
+using CreatePSFn = HRESULT(STDMETHODCALLTYPE*)(DEV, const DWORD*, IDirect3DPixelShader9**);             // 106
+TestCoopFn g_test_coop = nullptr;
+CreateVBFn g_create_vb = nullptr;
+CreateIBFn g_create_ib = nullptr;
+CreateRTFn g_create_rt = nullptr, g_create_ds = nullptr;
+StretchFn g_stretch = nullptr;
+SceneFn g_begin_scene = nullptr, g_end_scene = nullptr;
+DrawFn g_draw = nullptr;
+DrawIdxFn g_draw_idx = nullptr;
+DrawUPFn g_draw_up = nullptr;
+DrawIdxUPFn g_draw_idx_up = nullptr;
+CreateVSFn g_create_vs = nullptr;
+CreatePSFn g_create_ps = nullptr;
+HRESULT STDMETHODCALLTYPE HookTestCoop(DEV) {
+  const HRESULT hr = g_test_coop(dev);
+  static HRESULT last = S_OK;
+  if (hr != last) Log("device state: %08lx%s\n", hr, hr == D3DERR_DEVICELOST ? " (lost)" : hr == D3DERR_DEVICENOTRESET
+                                                                                            ? " (needs a reset)" : "");
+  last = hr;
+  return hr;
+}
+HRESULT STDMETHODCALLTYPE HookCreateVB(DEV, UINT len, DWORD usage, DWORD fvf, D3DPOOL pool, IDirect3DVertexBuffer9** out,
+                                       HANDLE* sh) {
+  return Check("CreateVertexBuffer", g_create_vb(dev, len, usage, fvf, pool, out, sh));
+}
+HRESULT STDMETHODCALLTYPE HookCreateIB(DEV, UINT len, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, IDirect3DIndexBuffer9** out,
+                                       HANDLE* sh) {
+  return Check("CreateIndexBuffer", g_create_ib(dev, len, usage, fmt, pool, out, sh));
+}
+HRESULT STDMETHODCALLTYPE HookCreateRT(DEV, UINT w, UINT h, D3DFORMAT f, D3DMULTISAMPLE_TYPE ms, DWORD q, BOOL lock,
+                                       IDirect3DSurface9** out, HANDLE* sh) {
+  return Check("CreateRenderTarget", g_create_rt(dev, w, h, f, ms, q, lock, out, sh));
+}
+HRESULT STDMETHODCALLTYPE HookCreateDS(DEV, UINT w, UINT h, D3DFORMAT f, D3DMULTISAMPLE_TYPE ms, DWORD q, BOOL discard,
+                                       IDirect3DSurface9** out, HANDLE* sh) {
+  return Check("CreateDepthStencilSurface", g_create_ds(dev, w, h, f, ms, q, discard, out, sh));
+}
+HRESULT STDMETHODCALLTYPE HookStretch(DEV, IDirect3DSurface9* src, const RECT* sr, IDirect3DSurface9* dst, const RECT* dr,
+                                      D3DTEXTUREFILTERTYPE filter) {
+  return Check("StretchRect", g_stretch(dev, src, sr, dst, dr, filter));
+}
+HRESULT STDMETHODCALLTYPE HookBeginScene(DEV) { return Check("BeginScene", g_begin_scene(dev)); }
+HRESULT STDMETHODCALLTYPE HookEndScene(DEV) { return Check("EndScene", g_end_scene(dev)); }
+HRESULT STDMETHODCALLTYPE HookDraw(DEV, D3DPRIMITIVETYPE t, UINT a, UINT b) { return Check("DrawPrimitive", g_draw(dev, t, a, b)); }
+HRESULT STDMETHODCALLTYPE HookDrawIdx(DEV, D3DPRIMITIVETYPE t, INT a, UINT b, UINT c, UINT d, UINT e) {
+  return Check("DrawIndexedPrimitive", g_draw_idx(dev, t, a, b, c, d, e));
+}
+HRESULT STDMETHODCALLTYPE HookDrawUP(DEV, D3DPRIMITIVETYPE t, UINT n, const void* v, UINT stride) {
+  return Check("DrawPrimitiveUP", g_draw_up(dev, t, n, v, stride));
+}
+HRESULT STDMETHODCALLTYPE HookDrawIdxUP(DEV, D3DPRIMITIVETYPE t, UINT a, UINT b, UINT c, const void* i, D3DFORMAT f,
+                                        const void* v, UINT stride) {
+  return Check("DrawIndexedPrimitiveUP", g_draw_idx_up(dev, t, a, b, c, i, f, v, stride));
+}
+HRESULT STDMETHODCALLTYPE HookCreateVS(DEV, const DWORD* code, IDirect3DVertexShader9** out) {
+  return Check("CreateVertexShader", g_create_vs(dev, code, out));
+}
+HRESULT STDMETHODCALLTYPE HookCreatePS(DEV, const DWORD* code, IDirect3DPixelShader9** out) {
+  return Check("CreatePixelShader", g_create_ps(dev, code, out));
+}
+#undef DEV
+
+// ---- the music visualiser's input (audit): the game listens to the Windows default RECORDING device through
+// DirectSound capture (its readme) - not its own music. What it gets is measured where it reads the buffer (Unlock:
+// the region it just read): bytes, peak and RMS of the 16-bit samples, in the 5 s line. Near 0 while music plays =
+// its music-reactive effects hear nothing.
+double g_cap_sumsq = 0;
+long long g_cap_samples = 0;
+int g_cap_peak = 0;
+long long g_cap_bytes = 0;
+bool g_cap_16bit = true;
+void Measure(const void* p, DWORD bytes) {
+  if (!p || !bytes) return;
+  g_cap_bytes += bytes;
+  if (!g_cap_16bit) return;
+  const auto* v = static_cast<const short*>(p);
+  for (DWORD i = 0; i < bytes / 2; ++i) {
+    const int a = v[i] < 0 ? -v[i] : v[i];
+    if (a > g_cap_peak) g_cap_peak = a;
+    g_cap_sumsq += double(v[i]) * v[i];
+  }
+  g_cap_samples += bytes / 2;
+}
+
+// ---- loopback (owner 2026-12-01, after the audit: the visualiser got pure silence from the headset microphone): a
+// thread records what the PC plays on its default output (WASAPI loopback - the game's own music among it, as "Stereo
+// Mix" gave it in 2010), converted to the game's capture format (its rate, 2 channels, 16 bit) into a 1 s ring; each
+// Lock of the game's capture buffer gets the ring's latest samples written into the region before the game reads it.
+CRITICAL_SECTION g_ring_lock;
+short g_ring[2 * 96000];   // stereo frames (up to 96 kHz a second)
+long long g_ring_written = 0;   // frames written in all
+int g_ring_frames = 44100;
+int g_out_rate = 44100;
+bool g_loop_started = false;
+
+void RingPut(short l, short r) {
+  const int i = int(g_ring_written % g_ring_frames);
+  g_ring[2 * i] = l, g_ring[2 * i + 1] = r;
+  ++g_ring_written;
+}
+
+// The latest `frames` frames into `out` (16-bit, `channels` 1 or 2).
+void RingTake(short* out, DWORD frames, int channels) {
+  EnterCriticalSection(&g_ring_lock);
+  const long long have = g_ring_written < g_ring_frames ? g_ring_written : g_ring_frames;
+  for (DWORD k = 0; k < frames; ++k) {
+    const long long back = (long long)frames - k;   // k = 0 is the oldest of them
+    short l = 0, r = 0;
+    if (back <= have) {
+      const int i = int((g_ring_written - back) % g_ring_frames);
+      l = g_ring[2 * i], r = g_ring[2 * i + 1];
+    }
+    if (channels == 2) out[2 * k] = l, out[2 * k + 1] = r;
+    else out[k] = short((l + r) / 2);
+  }
+  LeaveCriticalSection(&g_ring_lock);
+}
+
+DWORD WINAPI LoopbackThread(LPVOID) {
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  for (int attempt = 0;; ++attempt) {   // (again after the output device changes or goes away)
+    IMMDeviceEnumerator* en = nullptr;
+    IMMDevice* dev = nullptr;
+    IAudioClient* client = nullptr;
+    IAudioCaptureClient* cap = nullptr;
+    WAVEFORMATEX* mix = nullptr;
+    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
+                                  reinterpret_cast<void**>(&en));
+    if (SUCCEEDED(hr)) hr = en->GetDefaultAudioEndpoint(eRender, eConsole, &dev);
+    if (SUCCEEDED(hr)) hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+    if (SUCCEEDED(hr)) hr = client->GetMixFormat(&mix);
+    if (SUCCEEDED(hr)) hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2000000, 0, mix,
+                                               nullptr);
+    if (SUCCEEDED(hr)) hr = client->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void**>(&cap));
+    if (SUCCEEDED(hr)) hr = client->Start();
+    bool is_float = false;
+    if (SUCCEEDED(hr)) {
+      const WORD tag = mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE
+                           ? WORD(reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mix)->SubFormat.Data1)
+                           : mix->wFormatTag;
+      is_float = tag == WAVE_FORMAT_IEEE_FLOAT && mix->wBitsPerSample == 32;
+      const bool ok = is_float || (tag == WAVE_FORMAT_PCM && mix->wBitsPerSample == 16);
+      Log("loopback: the PC's output, %lu Hz, %u ch, %u bit %s%s\n", mix->nSamplesPerSec, mix->nChannels,
+          mix->wBitsPerSample, is_float ? "float" : "PCM", ok ? "" : " - a format we don't read: off");
+      if (!ok) hr = E_FAIL;
+    } else {
+      Log("loopback: not started (%08lx)%s\n", hr, attempt ? "" : " - the visualiser stays on the microphone");
+    }
+    // Resampling: the output's frames to g_out_rate, linear between neighbours.
+    double pos = 0;
+    float prev_l = 0, prev_r = 0;
+    const double step = SUCCEEDED(hr) ? double(mix->nSamplesPerSec) / g_out_rate : 1;
+    while (SUCCEEDED(hr)) {
+      Sleep(10);
+      UINT32 packet = 0;
+      hr = cap->GetNextPacketSize(&packet);
+      while (SUCCEEDED(hr) && packet) {
+        BYTE* data = nullptr;
+        UINT32 frames = 0;
+        DWORD flags = 0;
+        hr = cap->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
+        if (FAILED(hr)) break;
+        EnterCriticalSection(&g_ring_lock);
+        for (UINT32 f = 0; f < frames; ++f) {
+          float l = 0, r = 0;
+          if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
+            const int ch = mix->nChannels;
+            if (is_float) {
+              const float* v = reinterpret_cast<const float*>(data) + size_t(f) * ch;
+              l = v[0], r = ch > 1 ? v[1] : v[0];
+            } else {
+              const short* v = reinterpret_cast<const short*>(data) + size_t(f) * ch;
+              l = v[0] / 32768.f, r = (ch > 1 ? v[1] : v[0]) / 32768.f;
+            }
+          }
+          // emit the output frames that fall between the previous input frame and this one
+          while (pos <= 1.0) {
+            const float a = float(pos);
+            const float ol = prev_l + (l - prev_l) * a, orr = prev_r + (r - prev_r) * a;
+            auto clip = [](float x) { return short(x > 1.f ? 32767 : x < -1.f ? -32768 : int(x * 32767.f)); };
+            RingPut(clip(ol), clip(orr));
+            pos += step;
+          }
+          pos -= 1.0;
+          prev_l = l, prev_r = r;
+        }
+        LeaveCriticalSection(&g_ring_lock);
+        cap->ReleaseBuffer(frames);
+        hr = cap->GetNextPacketSize(&packet);
+      }
+    }
+    if (client) client->Stop();
+    if (cap) cap->Release();
+    if (client) client->Release();
+    if (dev) dev->Release();
+    if (en) en->Release();
+    if (mix) CoTaskMemFree(mix);
+    if (attempt < 3) Log("loopback: stopped (%08lx) - trying again in 2 s\n", hr);
+    Sleep(2000);
+  }
+}
+
+void StartLoopback(int rate) {
+  if (!g_loopback || g_loop_started) return;
+  g_loop_started = true;
+  g_out_rate = rate > 8000 && rate <= 96000 ? rate : 44100;
+  g_ring_frames = g_out_rate;
+  InitializeCriticalSection(&g_ring_lock);
+  if (HANDLE t = CreateThread(nullptr, 0, LoopbackThread, nullptr, 0, nullptr)) CloseHandle(t);
+}
+
+int g_cap_channels = 2;
+using CapLockFn = HRESULT(STDMETHODCALLTYPE*)(IDirectSoundCaptureBuffer*, DWORD, DWORD, void**, DWORD*, void**, DWORD*,
+                                              DWORD);   // 8
+CapLockFn g_cap_lock = nullptr;
+HRESULT STDMETHODCALLTYPE HookCapLock(IDirectSoundCaptureBuffer* b, DWORD offset, DWORD bytes, void** p1, DWORD* n1,
+                                      void** p2, DWORD* n2, DWORD flags) {
+  const HRESULT hr = g_cap_lock(b, offset, bytes, p1, n1, p2, n2, flags);
+  if (SUCCEEDED(hr) && g_loop_started && g_cap_16bit) {   // the game is about to read these: the PC's sound in them
+    const int frame_bytes = 2 * g_cap_channels;
+    const DWORD f1 = p1 && n1 && *p1 ? *n1 / frame_bytes : 0, f2 = p2 && n2 && *p2 ? *n2 / frame_bytes : 0;
+    static short tmp[2 * 96000];
+    const DWORD total = f1 + f2 <= 96000 ? f1 + f2 : 0;
+    if (total) {
+      RingTake(tmp, total, g_cap_channels);
+      if (f1) std::memcpy(*p1, tmp, size_t(f1) * frame_bytes);
+      if (f2) std::memcpy(*p2, tmp + size_t(f1) * g_cap_channels, size_t(f2) * frame_bytes);
+    }
+  }
+  return hr;
+}
+
+using CapUnlockFn = HRESULT(STDMETHODCALLTYPE*)(IDirectSoundCaptureBuffer*, void*, DWORD, void*, DWORD);   // 11
+using CapCreateBufFn = HRESULT(STDMETHODCALLTYPE*)(IDirectSoundCapture*, LPCDSCBUFFERDESC, IDirectSoundCaptureBuffer**,
+                                                   IUnknown*);   // 3
+CapUnlockFn g_cap_unlock = nullptr;
+CapCreateBufFn g_cap_create_buf = nullptr;
+HRESULT STDMETHODCALLTYPE HookCapUnlock(IDirectSoundCaptureBuffer* b, void* p1, DWORD n1, void* p2, DWORD n2) {
+  Measure(p1, n1);
+  Measure(p2, n2);
+  return g_cap_unlock(b, p1, n1, p2, n2);
+}
+HRESULT STDMETHODCALLTYPE HookCapCreateBuf(IDirectSoundCapture* c, LPCDSCBUFFERDESC d, IDirectSoundCaptureBuffer** out,
+                                           IUnknown* outer) {
+  const HRESULT hr = g_cap_create_buf(c, d, out, outer);
+  if (d && d->lpwfxFormat) {
+    const WAVEFORMATEX* f = d->lpwfxFormat;
+    g_cap_16bit = f->wBitsPerSample == 16;
+    g_cap_channels = f->nChannels == 1 ? 1 : 2;
+    if (g_cap_16bit && f->nChannels <= 2) StartLoopback(int(f->nSamplesPerSec));
+    Log("capture buffer: %lu bytes, %u ch, %lu Hz, %u bit -> %08lx\n", d->dwBufferBytes, f->nChannels, f->nSamplesPerSec,
+        f->wBitsPerSample, hr);
+  }
+  if (SUCCEEDED(hr) && out && *out)
+    PatchVtbl(*out, 11, reinterpret_cast<void*>(&HookCapUnlock), reinterpret_cast<void**>(&g_cap_unlock));
+  if (SUCCEEDED(hr) && out && *out && g_loopback)
+    PatchVtbl(*out, 8, reinterpret_cast<void*>(&HookCapLock), reinterpret_cast<void**>(&g_cap_lock));
+  return hr;
+}
+void ListCaptureDevices();
+void HookCapture(IDirectSoundCapture* c, const GUID* device) {
+  ListCaptureDevices();   // (here, not in DllMain: no library loading under the loader lock)
+  Log("DirectSound capture created (device: %s)\n", device ? "a chosen one" : "the Windows default recording device");
+  PatchVtbl(c, 3, reinterpret_cast<void*>(&HookCapCreateBuf), reinterpret_cast<void**>(&g_cap_create_buf));
+}
+using DSCCreateFn = HRESULT(WINAPI*)(LPCGUID, LPDIRECTSOUNDCAPTURE*, LPUNKNOWN);
+using DSCCreate8Fn = HRESULT(WINAPI*)(LPCGUID, LPDIRECTSOUNDCAPTURE8*, LPUNKNOWN);
+DSCCreateFn g_dsc_create = nullptr;
+DSCCreate8Fn g_dsc_create8 = nullptr;
+HRESULT WINAPI HookDSCCreate(LPCGUID g, LPDIRECTSOUNDCAPTURE* out, LPUNKNOWN outer) {
+  const HRESULT hr = g_dsc_create(g, out, outer);
+  if (SUCCEEDED(hr) && out && *out) HookCapture(*out, g);
+  return hr;
+}
+HRESULT WINAPI HookDSCCreate8(LPCGUID g, LPDIRECTSOUNDCAPTURE8* out, LPUNKNOWN outer) {
+  const HRESULT hr = g_dsc_create8(g, out, outer);
+  if (SUCCEEDED(hr) && out && *out) HookCapture(*out, g);
+  return hr;
+}
+BOOL CALLBACK ListCaptureDevice(LPGUID guid, LPCSTR desc, LPCSTR, LPVOID) {
+  Log("  recording device: %s%s\n", desc, guid ? "" : " (the default)");
+  return TRUE;
+}
+void ListCaptureDevices() {
+  HMODULE ds = LoadLibraryW(L"dsound.dll");
+  using EnumFn = HRESULT(WINAPI*)(LPDSENUMCALLBACKA, LPVOID);
+  auto e = ds ? reinterpret_cast<EnumFn>(GetProcAddress(ds, "DirectSoundCaptureEnumerateA")) : nullptr;
+  if (e) e(ListCaptureDevice, nullptr);
 }
 
 HRESULT STDMETHODCALLTYPE HookReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* p) {
@@ -227,7 +569,12 @@ HRESULT STDMETHODCALLTYPE HookPresent(IDirect3DDevice9* dev, const RECT* src, co
   if (s >= 5.0) {
     Log("%.1f presents/s, textures made %d, render target switches %d, frame work %.1f ms (max %.1f)\n", frames / s,
         g_textures, g_rt_switches, frames ? work / frames : 0.0, work_max);
+    if (g_cap_bytes || g_cap_create_buf)
+      Log("  visualiser input: %.0f bytes/s, peak %.1f%%, rms %.2f%%\n", g_cap_bytes / s, g_cap_peak * 100.0 / 32768,
+          g_cap_samples ? std::sqrt(g_cap_sumsq / double(g_cap_samples)) * 100.0 / 32768 : 0.0);
+    if (g_fails_new) Log("  failed calls so far: %s\n", FailSummary().c_str());
     frames = 0, work = work_max = 0, g_textures = g_rt_switches = 0;
+    g_cap_bytes = 0, g_cap_peak = 0, g_cap_sumsq = 0, g_cap_samples = 0, g_fails_new = 0;
     t0 = now;
   }
   Cap();
@@ -248,6 +595,20 @@ HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEV
     PatchVtbl(*out, 17, reinterpret_cast<void*>(&HookPresent), reinterpret_cast<void**>(&g_present));
     PatchVtbl(*out, 23, reinterpret_cast<void*>(&HookCreateTexture), reinterpret_cast<void**>(&g_create_texture));
     PatchVtbl(*out, 37, reinterpret_cast<void*>(&HookSetRenderTarget), reinterpret_cast<void**>(&g_set_rt));
+    PatchVtbl(*out, 3, reinterpret_cast<void*>(&HookTestCoop), reinterpret_cast<void**>(&g_test_coop));
+    PatchVtbl(*out, 26, reinterpret_cast<void*>(&HookCreateVB), reinterpret_cast<void**>(&g_create_vb));
+    PatchVtbl(*out, 27, reinterpret_cast<void*>(&HookCreateIB), reinterpret_cast<void**>(&g_create_ib));
+    PatchVtbl(*out, 28, reinterpret_cast<void*>(&HookCreateRT), reinterpret_cast<void**>(&g_create_rt));
+    PatchVtbl(*out, 29, reinterpret_cast<void*>(&HookCreateDS), reinterpret_cast<void**>(&g_create_ds));
+    PatchVtbl(*out, 34, reinterpret_cast<void*>(&HookStretch), reinterpret_cast<void**>(&g_stretch));
+    PatchVtbl(*out, 41, reinterpret_cast<void*>(&HookBeginScene), reinterpret_cast<void**>(&g_begin_scene));
+    PatchVtbl(*out, 42, reinterpret_cast<void*>(&HookEndScene), reinterpret_cast<void**>(&g_end_scene));
+    PatchVtbl(*out, 81, reinterpret_cast<void*>(&HookDraw), reinterpret_cast<void**>(&g_draw));
+    PatchVtbl(*out, 82, reinterpret_cast<void*>(&HookDrawIdx), reinterpret_cast<void**>(&g_draw_idx));
+    PatchVtbl(*out, 83, reinterpret_cast<void*>(&HookDrawUP), reinterpret_cast<void**>(&g_draw_up));
+    PatchVtbl(*out, 84, reinterpret_cast<void*>(&HookDrawIdxUP), reinterpret_cast<void**>(&g_draw_idx_up));
+    PatchVtbl(*out, 91, reinterpret_cast<void*>(&HookCreateVS), reinterpret_cast<void**>(&g_create_vs));
+    PatchVtbl(*out, 106, reinterpret_cast<void*>(&HookCreatePS), reinterpret_cast<void**>(&g_create_ps));
   }
   return hr;
 }
@@ -353,7 +714,7 @@ HRESULT WINAPI HookDirectInput8Create(HINSTANCE inst, DWORD ver, REFIID iid, voi
   return hr;
 }
 
-bool HookImport(const char* dll, const char* name, void* hook, void** real) {
+bool HookImport(const char* dll, const char* name, void* hook, void** real, WORD ordinal = 0) {
   auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
   auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
   const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
@@ -363,9 +724,12 @@ bool HookImport(const char* dll, const char* name, void* hook, void** real) {
                                                                                        : imp->FirstThunk));
     auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imp->FirstThunk);
     for (; names->u1.AddressOfData; ++names, ++slots) {
-      if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
-      auto* by_name = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
-      if (std::strcmp(reinterpret_cast<char*>(by_name->Name), name) != 0) continue;
+      if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) {
+        if (!ordinal || IMAGE_ORDINAL(names->u1.Ordinal) != ordinal) continue;
+      } else {
+        auto* by_name = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
+        if (std::strcmp(reinterpret_cast<char*>(by_name->Name), name) != 0) continue;
+      }
       DWORD old = 0;
       VirtualProtect(&slots->u1.Function, sizeof(slots->u1.Function), PAGE_READWRITE, &old);
       *real = reinterpret_cast<void*>(slots->u1.Function);
@@ -427,6 +791,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     ResolveForwards();
     HookImport("DINPUT8.dll", "DirectInput8Create", reinterpret_cast<void*>(&HookDirectInput8Create),
                reinterpret_cast<void**>(&g_di8_create));
+    // (audit) the music visualiser's recording device
+    HookImport("DSOUND.dll", "DirectSoundCaptureCreate", reinterpret_cast<void*>(&HookDSCCreate),
+               reinterpret_cast<void**>(&g_dsc_create), 6);
+    HookImport("DSOUND.dll", "DirectSoundCaptureCreate8", reinterpret_cast<void*>(&HookDSCCreate8),
+               reinterpret_cast<void**>(&g_dsc_create8), 12);
   }
   return TRUE;
 }

@@ -735,3 +735,16 @@ sections in the order the work was done.
 - Owner: the status line's pulsing is "hard to look at": setting text_colour (menu "Status line colour", Atari
   natives only), default steady = ANTIC 2 text at luminance $0C (atarilite::SetSteadyText - mode 2 lines only, the
   status line and the title's text; the droids' COLPF1 is untouched); cycling = the original.
+- Shots in half cells (2026-12-02, owner: shots "bend" when moving sideways and firing; "I shot there so why didn't I
+  hit?"). All three Gridrunners move the shot in half cells: two glyphs (C64 / VIC-20: 8 = the blob in the cell's
+  lower half, 9 = upper; Atari: 9 lower, $0A upper), a glyph a step (C64 24 passes, Atari 32). The views tracked it by
+  cells: the glide plus the glyph's own half-cell jump drew a sawtooth up to 12 px behind the game's shot (Atari:
+  10 / 6 / 7 / 3 / 6 px a frame). Now glide::Track has a unit (pixels a step; 8 = cells) and gr64 / gr20 / gra8 track
+  the shot in half cells (unit 4), drawn with the upper glyph: steady (Atari 6-7 px a frame), drawn within 0-5 px of
+  the game's (look = original pictures of the same run, run-ahead 0): Atari mean -0.5, C64 2.0, VIC-20 0.5.
+- The "bend" itself: the owner's settings (run_ahead 3, ship_ahead 0) draw the ship from the real game and the shots
+  3 frames on - moving sideways, the shot appears where the ship will be (Atari: ship drawn at x 244, shot at 252)
+  and the ship slides under it. ship_ahead = run_ahead draws both from one prediction.
+- The original's rule (Atari, DrawDroids): a droid stepping into any non-grid cell - the shot's too - drops a row and
+  turns; only the shot stepping into a droid kills (LookForBulletCollisions). A droid can "bounce off" a shot. The
+  same in the C64 (b8935: any non-grid cell -> down a row, EOR #3) and VIC-20 (j179A) code. Owner: keep it.

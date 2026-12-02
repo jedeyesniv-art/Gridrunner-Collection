@@ -17,7 +17,8 @@ struct Seg {
 };
 struct Track {
   bool live = false;
-  int cx = 0, cy = 0;
+  int cx = 0, cy = 0;   // its place, in units of `unit` pixels (8: cells; 4: half cells - a shot's two glyphs)
+  int unit = 8;
   double last_step = -1, step = 1;
   Seg seg[4];   // the latest glides, newest last (the display runs up to a frame behind the CPU)
   int n = 0;
@@ -33,7 +34,7 @@ struct Lead {
 
 // Where the track shows at `clock`.
 inline void PosAt(const Track& t, double clock, float* x, float* y) {
-  if (t.n == 0) { *x = float(t.cx * 8); *y = float(t.cy * 8); return; }
+  if (t.n == 0) { *x = float(t.cx * t.unit); *y = float(t.cy * t.unit); return; }
   int k = t.n - 1;
   while (k > 0 && t.seg[k].t0 > clock) --k;   // the glide the display is in (the oldest if it's earlier still)
   const Seg& s = t.seg[k];
@@ -50,8 +51,8 @@ inline void PosAt(const Track& t, double clock, float* x, float* y) {
 
 // The cell (in pixels) the track was in at `clock`, no glide: where its last step before `clock` landed.
 inline void CellAt(const Track& t, double clock, float* x, float* y) {
-  *x = float(t.cx * 8);
-  *y = float(t.cy * 8);
+  *x = float(t.cx * t.unit);
+  *y = float(t.cy * t.unit);
   for (int k = t.n - 1; k >= 0; --k) {
     if (t.seg[k].t0 <= clock) {
       *x = t.seg[k].ex;   // (a glide's end is the cell stepped to; not for leading tracks)
@@ -59,8 +60,8 @@ inline void CellAt(const Track& t, double clock, float* x, float* y) {
       return;
     }
     if (k == 0) {   // before every glide kept: where the oldest one started, to the cell
-      *x = std::round(t.seg[0].sx / 8) * 8;
-      *y = std::round(t.seg[0].sy / 8) * 8;
+      *x = std::round(t.seg[0].sx / float(t.unit)) * float(t.unit);
+      *y = std::round(t.seg[0].sy / float(t.unit)) * float(t.unit);
     }
   }
 }
@@ -73,12 +74,15 @@ inline void AddSeg(Track& t, const Seg& s) {
   t.seg[t.n++] = s;
 }
 
-// The thing's cell at `clock` (live false: not in play); first_step: frames a step takes until measured.
-inline void Observe(Track& t, bool live, int x, int y, double clock, double first_step, const Lead* lead = nullptr) {
+// The thing's cell at `clock` (live false: not in play); first_step: frames a step takes until measured; unit: pixels
+// a step of x / y (8: cells).
+inline void Observe(Track& t, bool live, int x, int y, double clock, double first_step, const Lead* lead = nullptr,
+                    int unit = 8) {
   if (!live) { t.live = false; return; }
-  if (!t.live) {   // new in play: placed where it is
+  if (!t.live || t.unit != unit) {   // new in play: placed where it is
     t = Track{};
     t.live = true;
+    t.unit = unit;
     t.cx = x;
     t.cy = y;
     t.step = first_step;
@@ -87,8 +91,8 @@ inline void Observe(Track& t, bool live, int x, int y, double clock, double firs
   if (x == t.cx && y == t.cy) return;
   Seg s;
   s.t0 = clock;
-  s.ex = float(x * 8);
-  s.ey = float(y * 8);
+  s.ex = float(x * unit);
+  s.ey = float(y * unit);
   const bool jump = std::abs(x - t.cx) > 1 || std::abs(y - t.cy) > 1;
   if (jump) {   // a jump (wrap, new life): no glide
     s.sx = s.ex;
@@ -112,8 +116,8 @@ inline void Observe(Track& t, bool live, int x, int y, double clock, double firs
       s.sy = s.ey;
     }
     if (on) {
-      s.ex = float(nx * 8);
-      s.ey = float(ny * 8);
+      s.ex = float(nx * unit);
+      s.ey = float(ny * unit);
       s.dur = t.step;
     } else if (jump) {
       s.dur = 0;

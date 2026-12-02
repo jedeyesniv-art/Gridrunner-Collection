@@ -81,10 +81,22 @@ bool CellOf(int i, int* x, int* y) {
   return false;
 }
 
+// The shot moves in half cells: its glyph has it in the cell's lower half (8), then the upper (9), then the
+// next cell's lower ... - a step a glyph. Tracked so (unit 4: half cells) and drawn with the upper glyph at its place:
+// one steady glide, as the original's half steps (by cells, the glide and the glyph's own jump made a sawtooth up to
+// 12 px behind the shot the game has).
+constexpr uint8_t kShotLow = 0x08, kShotHigh = 0x09;
+int TrackCell(int i, const glide::Track& t) { return i == kBullet ? (t.cy >> 1) * 40 + (t.cx >> 1) : t.cy * 40 + t.cx; }
+
 void Observe(double clock) {
   for (int i = 0; i < kObjects; ++i) {
     int x = 0, y = 0;
     const bool live = CellOf(i, &x, &y);
+    if (i == kBullet) {
+      const bool low = live && c64lite::Ram()[0x0400 + y * 40 + x] == kShotLow;
+      glide::Observe(g_tracks[i], live, x * 2, y * 2 + (low ? 1 : 0), clock, kKinds[kBullet].step / 2, nullptr, 4);
+      continue;
+    }
     // the zappers lead (always the same way, a cell every 2 x 129 passes): the laser fires where they're drawn
     // (lanes: the left one rows 3..21, the bottom one columns 1..38)
     static const glide::Lead kLeftLane{0, 0, 3, 21}, kBottomLane{1, 38, 0x16, 0x16};
@@ -168,13 +180,14 @@ void Render(lr::Frame& out, double clock) {
   for (int i = 0; i < kObjects; ++i) {
     const glide::Track& t = g_tracks[i];
     if (!t.live || (i == kShip && ship_from)) continue;
-    const int cell = t.cy * 40 + t.cx;
+    const int cell = TrackCell(i, t);
+    if (cell < 0 || cell >= 1000) continue;
     const uint8_t ch = m[0x0400 + cell];
     bool shown = false;
     for (uint8_t c : kKinds[KindOf(i)].chars) shown |= ch == c;
     if (!shown || g_swap[cell]) continue;   // (not on screen as itself: exploding, materialising ...)
     g_swap[cell] = true;
-    draws[nd++] = {i, ch, uint8_t(c64lite::Peek(uint16_t(0xD800 + cell)) & 15)};
+    draws[nd++] = {i, i == kBullet ? kShotHigh : ch, uint8_t(c64lite::Peek(uint16_t(0xD800 + cell)) & 15)};
   }
   c64lite::RenderScreen(out, SwapCell);
   // bombs and droids first, the ship last (on top)

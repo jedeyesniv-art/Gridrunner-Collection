@@ -86,10 +86,22 @@ bool CellOf(int i, int* x, int* y) {
   return false;
 }
 
+// The shot moves in half cells: its glyph has it in the cell's lower half (9), then the upper ($0A), then the
+// next cell's lower ... - a step a glyph. Tracked so (unit 4: half cells) and drawn with the upper glyph at its place:
+// one steady glide, as the original's half steps (by cells, the glide and the glyph's own jump made a sawtooth up to
+// 12 px behind the shot the game has).
+constexpr uint8_t kShotLow = 0x09, kShotHigh = 0x0A;
+int TrackCell(int i, const glide::Track& t) { return i == kBullet ? (t.cy >> 1) * 40 + (t.cx >> 1) : t.cy * 40 + t.cx; }
+
 void Observe(double clock) {
   for (int i = 0; i < kObjects; ++i) {
     int x = 0, y = 0;
     const bool live = CellOf(i, &x, &y);
+    if (i == kBullet) {
+      const bool low = live && atarilite::Ram()[kScreen + y * 40 + x] == kShotLow;
+      glide::Observe(g_tracks[i], live, x * 2, y * 2 + (low ? 1 : 0), clock, kKinds[kBullet].step / 2, nullptr, 4);
+      continue;
+    }
     // the zappers lead (a cell every 2 x 144 passes, wrapping): the laser fires where they're drawn (lanes: the left
     // one rows 2..19, the bottom one columns 2..38)
     static const glide::Lead kLeftLane{0, 0, 2, 19}, kBottomLane{2, 38, kZapperRow, kZapperRow};
@@ -178,7 +190,7 @@ void Render(lr::Frame& out, double clock) {
   for (int i = 0; i < kObjects; ++i) {
     const glide::Track& t = g_tracks[i];
     if (!t.live || (i == kShip && ship_from)) continue;
-    const int cell = t.cy * 40 + t.cx;
+    const int cell = TrackCell(i, t);
     if (cell < 0 || cell >= 22 * 40) continue;
     uint8_t ch = m[kScreen + cell];
     bool shown = false;
@@ -189,7 +201,7 @@ void Render(lr::Frame& out, double clock) {
     }
     if (!shown || g_swap[cell]) continue;   // (not on screen as itself: exploding, materialising ...)
     g_swap[cell] = true;
-    draws[nd++] = {i, ch};
+    draws[nd++] = {i, i == kBullet ? kShotHigh : ch};
   }
   atarilite::RenderScreen(out, SwapCell);
   for (int k = nd - 1; k >= 0; --k) {   // pods and droids first, the ship last (on top)

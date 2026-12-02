@@ -454,6 +454,19 @@ bool Load(const std::string& prg, uint16_t start, std::string* err) {
   return true;
 }
 
+// A new stick waits out an IRQ under way (applied at its RTI): port 1 shares CIA 1's port B with the keyboard rows,
+// and the KERNAL's scan (in the IRQ) reads a held stick as keys - a stick that changed half-way through a scan left
+// it a key no steady stick gives: down let go mid-scan read as P (row 1, column 5) and Gridrunner paused, waiting for
+// P (owner, 2026-12-02: "the game crashed"). A real stick can do that too (it changes at any moment); ours changed
+// only at frame ends, and an IRQ under way across one is when it happened. Not part of the state: set every frame.
+uint8_t g_joy_next[3];
+bool g_joy_due = false;
+void ApplyJoystick() {
+  g.joy[1] = g_joy_next[1];
+  g.joy[2] = g_joy_next[2];
+  g_joy_due = false;
+}
+
 void SetJoystick(int port, uint16_t b) {
   uint8_t v = 0;
   if (b & (1u << lr::UP)) v |= 1;
@@ -461,7 +474,11 @@ void SetJoystick(int port, uint16_t b) {
   if (b & (1u << lr::LEFT)) v |= 4;
   if (b & (1u << lr::RIGHT)) v |= 8;
   if (b & (1u << lr::B)) v |= 16;
-  if (port >= 1 && port <= 2) g.joy[port] = v;
+  if (port < 1 || port > 2) return;
+  if (!g_joy_due) g_joy_next[1] = g.joy[1], g_joy_next[2] = g.joy[2];
+  g_joy_next[port] = v;
+  if (g.in_irq) g_joy_due = true;
+  else ApplyJoystick();
 }
 
 void SetKeyboard(bool (*held)(unsigned)) { g_keys = held; }
@@ -499,6 +516,7 @@ void RunFrame() {
     }
   };
   while (ran < want && !g.cpu.jammed) {
+    if (g_joy_due && !g.in_irq) ApplyJoystick();
     if (g.prg_pending && g.cpu.pc == kBasicMain) InjectProgram();
     g.cpu.irq_line = CiaIrq(g.cia1) || (g.vic_irq & g.vic[0x1A] & 0x0F);
     const bool nmi = CiaIrq(g.cia2);
@@ -674,15 +692,20 @@ bool SaveState(std::vector<uint8_t>& out) {
   out.assign(reinterpret_cast<const uint8_t*>(&g), reinterpret_cast<const uint8_t*>(&g) + sizeof g);
   return true;
 }
+// (+ a stick waiting out an IRQ: 3 bytes next, 1 due)
 void Snapshot(std::vector<uint8_t>& out) {
-  out.resize(sizeof g + sizeof g_clock);
+  out.resize(sizeof g + sizeof g_clock + 4);
   std::memcpy(out.data(), &g, sizeof g);
   std::memcpy(out.data() + sizeof g, &g_clock, sizeof g_clock);
+  std::memcpy(out.data() + sizeof g + sizeof g_clock, g_joy_next, 3);
+  out[sizeof g + sizeof g_clock + 3] = g_joy_due ? 1 : 0;
 }
 void Restore(const std::vector<uint8_t>& in) {
-  if (in.size() != sizeof g + sizeof g_clock) return;
+  if (in.size() != sizeof g + sizeof g_clock + 4) return;
   std::memcpy(&g, in.data(), sizeof g);
   std::memcpy(&g_clock, in.data() + sizeof g, sizeof g_clock);
+  std::memcpy(g_joy_next, in.data() + sizeof g + sizeof g_clock, 3);
+  g_joy_due = in[sizeof g + sizeof g_clock + 3] != 0;
 }
 void SetQuiet(bool quiet) { g_quiet = quiet; }
 void SyncSid() {
@@ -691,6 +714,7 @@ void SyncSid() {
 bool LoadState(const std::vector<uint8_t>& in) {
   if (in.size() != sizeof g) return false;
   std::memcpy(&g, in.data(), sizeof g);
+  g_joy_due = false;
   SidInit();   // (the registers again; the envelopes start over - a moment's difference in the sound)
   for (int r = 0; r < 25; ++r) g_sid.write(reSID::reg8(r), g.sid[r]);
   Render();

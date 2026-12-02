@@ -120,6 +120,8 @@ pace = even
 # The native versions' smooth look: the ship in steps (cell to cell, as the original) or smooth (gliding); the other
 # things glide either way.
 ship_motion = steps
+# on = every frame's input (stick, d-pad, fire, the directions given, the ship's cell) to logs\input_<version>.csv
+input_log = off
 # Gridrunner Atari 8-bit: the game cycles its status line's (and title's) text brightness every frame - steady keeps it
 # one colour; cycling = as the original.
 text_colour = steady
@@ -746,6 +748,42 @@ void LivePilot(SDL_Gamepad* pad, float* vx, float* vy) {
   *vy = std::clamp(sy + float(dy) + bit(lr::DOWN) - bit(lr::UP), -1.f, 1.f);
 }
 
+// Setting input_log = on: every game frame's input, one CSV line, to <userdata>\logs\input_<id>.csv - for chasing
+// moves nobody made (owner, 2026-12-02: the ship stepping on its own after a move). frame, ms, the stick (x, y: + =
+// right / down), the d-pad, fire, the directions given (U D L R), the player's cell (games8::PlayerPos) as the frame
+// starts.
+FILE* g_input_log = nullptr;
+// --replay=<input log>: a log's stick, d-pad and fire fed back in, frame by frame (tests: a session again, headless).
+struct ReplayRow { float x = 0, y = 0; int dx = 0, dy = 0; bool fire = false; };
+std::vector<ReplayRow> g_replay;
+bool LoadReplay(const std::string& path) {
+  FILE* f = std::fopen(path.c_str(), "r");
+  if (!f) return false;
+  char line[256];
+  std::fgets(line, sizeof line, f);   // (the header)
+  while (std::fgets(line, sizeof line, f)) {
+    int frame = 0, dx = 0, dy = 0, fire = 0;
+    unsigned long long ms = 0;
+    float x = 0, y = 0;
+    if (std::sscanf(line, "%d,%llu,%f,%f,%d,%d,%d", &frame, &ms, &x, &y, &dx, &dy, &fire) != 7 || frame < 0) continue;
+    if (size_t(frame) >= g_replay.size()) g_replay.resize(size_t(frame) + 1);
+    g_replay[size_t(frame)] = {x, y, dx, dy, fire != 0};
+  }
+  std::fclose(f);
+  return true;
+}
+void LogInput(float sx, float sy, int pdx, int pdy, uint16_t b) {
+  if (!g_input_log) return;
+  int px = -1, py = -1;
+  uint16_t ax = 0, ay = 0;
+  if (games8::PlayerPos(*g_ver, &ax, &ay) && emu::CanPeek()) px = emu::Peek(ax), py = emu::Peek(ay);
+  std::fprintf(g_input_log, "%d,%llu,%.3f,%.3f,%d,%d,%d,%s%s%s%s,%d,%d\n", g_frame_now,
+               (unsigned long long)(SDL_GetTicksNS() / 1000000), sx, sy, pdx, pdy, (b >> lr::B) & 1,
+               (b >> lr::UP & 1) ? "U" : "", (b >> lr::DOWN & 1) ? "D" : "", (b >> lr::LEFT & 1) ? "L" : "",
+               (b >> lr::RIGHT & 1) ? "R" : "", px, py);
+  if (g_frame_now % 60 == 0) std::fflush(g_input_log);
+}
+
 uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
   uint16_t b = 0;
   const uint32_t pad_held = controls::Held(pad);
@@ -782,6 +820,11 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
   }
   for (const auto& d : g_dpads)
     if (g_frame_now >= d.frame && g_frame_now < d.frame + d.len) pad_dx = d.dx, pad_dy = d.dy;
+  if (g_frame_now >= 0 && size_t(g_frame_now) < g_replay.size()) {
+    const ReplayRow& r = g_replay[size_t(g_frame_now)];
+    stick_x = r.x, stick_y = r.y, pad_dx = r.dx, pad_dy = r.dy;
+    if (r.fire) b |= 1u << (fire_a ? lr::A : lr::B);
+  }
   if (emu::Piloted()) {   // the stick's speeds to the pilot (emu::SetPilot); the d-pad as directions
     PilotSpeeds(stick_x, stick_y, &emu::g_pilot_sx, &emu::g_pilot_sy);
     g_grid_out = 0;
@@ -797,6 +840,7 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
     if (pad_dy) b |= 1u << (pad_dy < 0 ? lr::UP : lr::DOWN);
     if (pad_dx) b |= 1u << (pad_dx < 0 ? lr::LEFT : lr::RIGHT);
   }
+  LogInput(stick_x, stick_y, pad_dx, pad_dy, b);
   (void)keys;   // the keyboard goes to the machine itself (KeyHeld)
   return b;
 }
@@ -1156,6 +1200,7 @@ int main(int argc, char** argv) {
     else if (a.rfind("--game=", 0) == 0) game_id = val("--game=");
     else if (a.rfind("--frames=", 0) == 0) frames = std::atoi(val("--frames=").c_str());
     else if (a.rfind("--wav=", 0) == 0) wav = val("--wav=");
+    else if (a.rfind("--replay=", 0) == 0) { if (!LoadReplay(val("--replay="))) std::fprintf(stderr, "replay: can't read it\n"); }
     else if (a.rfind("--userdata=", 0) == 0) userdata = val("--userdata=");
     else if (a.rfind("--fake-hz=", 0) == 0) fake_hz = std::atof(val("--fake-hz=").c_str());
     else if (a.rfind("--winsize=", 0) == 0) std::sscanf(val("--winsize=").c_str(), "%dx%d", &win_w, &win_h);
@@ -1264,6 +1309,16 @@ int main(int argc, char** argv) {
   settings::SetDefaultText(kDefaults);
   settings::Load((udir / "retro8_settings.txt").string());
   for (auto& [k, v] : sets) settings::Set(k, v);
+  if (settings::Str("input_log", "off") == "on") {
+    fs::create_directories(udir / "logs");
+    const fs::path p = udir / "logs" / (std::string("input_") + g_ver->id + ".csv");
+    g_input_log = std::fopen(p.string().c_str(), "w");
+    if (g_input_log) {
+      std::setvbuf(g_input_log, nullptr, _IOFBF, 1 << 16);
+      std::fprintf(g_input_log, "frame,ms,stick_x,stick_y,dpad_x,dpad_y,fire,dirs,cell_x,cell_y\n");
+      std::fprintf(stderr, "input log: %s\n", p.string().c_str());
+    }
+  }
   volume::Init(udir, g_ver->id);   // (each version its own measured level)
   InstallControls();
   InstallMenu(from_launcher);

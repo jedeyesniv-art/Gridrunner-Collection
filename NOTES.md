@@ -776,3 +776,20 @@ sections in the order the work was done.
 - All brought to k8Bit = -23 LUFS (the quietest native's level: nothing of ours raised, the limiter never engaged).
   Gains: GR VIC-20 x0.31, Matrix VIC-20 x0.33, Voidrunner C64 x0.42, GR C64 x0.40, Voidrunner C16 x0.80, the
   rest ~x1. The rest of the collection stays at kTarget (-20.44), so the 8-bit games now sit ~2.5 dB under it.
+
+## Gridrunner C64 "crash" = a phantom pause (2026-12-02)
+- Owner: "the game crashed". The program ran on; the game sat in its own CheckForPausePressed ($8221-$822B: $C5 =
+  $29, P, waits for P again - no pad can). Joystick port 1 shares CIA 1's port B with the keyboard rows, so the
+  KERNAL's scan (in the IRQ) reads a held stick as keys; a steady stick always gives one key ($C5: down 57, right
+  59, left 50, fire 60 - and the game only cares about P). P (row 1 = down, column 5) came from a stick that changed
+  half-way through a scan: ours changed at frame ends only, and an IRQ under way across one let a light down-tap's
+  release land mid-scan. A real C64 can do this too (rarely).
+- Fix: c64lite holds a new stick back while an IRQ is under way (g_joy_next / g_joy_due, applied at its RTI; in the
+  run-ahead's Snapshot / Restore, cleared by a LoadState). Found with the input log: retro8 --replay=<input log> (new)
+  replays a session frame for frame (the owner's: identical cells and directions over 4200 frames, froze at the
+  same tap); then states + cut replays: the 4-frame down tap at 3480 froze it, nothing else. Fixed: the session
+  plays through, $C5 never $29; 30,000 frames of random taps: only the steady keys.
+- Matrix C64 can't pause this way (its pause needs the Commodore key: row 5, not a joystick line); VIC-20 / C16 /
+  Atari sticks aren't on keyboard rows read by a scan the games act on.
+- tools/input_log.py over the owner's session (3,484 played frames): 117 moves by input, none by our controls alone,
+  2 by the game (a death's placing) - the self-moving ship didn't show in it.

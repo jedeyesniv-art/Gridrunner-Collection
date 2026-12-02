@@ -8,60 +8,60 @@ const std::vector<Version>& All() {
   // Matrix C64: the TOSEC tape "Matrix (1983)(Llamasoft)[a3].t64" (a packed 8 KB copy) hangs after RUN; matrix-c64.prg is
   // the original that mwenge's disassembly rebuilds (reference/matrix/orig/matrix.prg).
   static const std::vector<Version> v = {
-      {"gridrunner_c64", "gridrunner", "Gridrunner (Commodore 64)", System::C64, {"gridrunner-c64.zip"},
+      {"gridrunner_c64", "gridrunner", "Gridrunner (Commodore 64, emulated)", System::C64, {"gridrunner-c64.zip"},
        {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "1"}}},
       // Native (emulation++): the original program (mwenge's reference/gridrunner/orig/gridrunner.prg, 8449 bytes: a
       // relocator at $080D copies the game to $8000) on our 6502 in c64lite; joystick port 1 ($DC11).
-      {"gridrunner_c64_native", "gridrunner", "Gridrunner (Commodore 64, enhanced)", System::C64,
+      {"gridrunner_c64_native", "gridrunner", "Gridrunner (Commodore 64)", System::C64,
        {"gridrunner-c64.prg"}, {}, false, {}, true, 1},
       // VIC-20: the HES cartridge (owner's choice over Jeff's tape original, gridrunner-vic20.zip, 2026-11-28 - it starts
       // at once and feels better). 4 KB at $A000, "A0CBM" autostart: the tape program assembled at $A000 - 94%
       // identical once relocated; differs in its start-up, title ("BY JEFF MINTER! (C) 1982 H.E.S."), a dozen small
       // patches and 512 more bytes. A .prg loading at $A000 is attached as an $A000 cartridge by vice-libretro.
       // (Its own id, so the tape version's save states never load into it.)
-      {"gridrunner_vic20_cart", "gridrunner", "Gridrunner (VIC-20)", System::Vic20,
+      {"gridrunner_vic20_cart", "gridrunner", "Gridrunner (VIC-20, emulated)", System::Vic20,
        {"gridrunner-vic20-cart.prg"},
        {{"vice_vic20_model", "VIC20 PAL"}, {"vice_vic20_memory_expansions", "none"}}},
       // Native (emulation++): the same cartridge on our 6502 in vic20lite (the machine's real ROMs, VICE's copies).
-      {"gridrunner_vic20_native", "gridrunner", "Gridrunner (VIC-20, enhanced)", System::Vic20,
+      {"gridrunner_vic20_native", "gridrunner", "Gridrunner (VIC-20)", System::Vic20,
        {"gridrunner-vic20-cart.prg"}, {}, false, {}, true, 1},
-      {"gridrunner_a8", "gridrunner", "Gridrunner (Atari 8-bit)", System::Atari8, {"gridrunner-atari8.zip", "gridrunner.xex"},
+      {"gridrunner_a8", "gridrunner", "Gridrunner (Atari 8-bit, emulated)", System::Atari8, {"gridrunner-atari8.zip", "gridrunner.xex"},
        {{"atari800_system", "800XL (64K)"}, {"atari800_internalbasic", "disabled"}, {"atari800_ntscpal", "PAL"}}},
       // Native (emulation++): the same disk booted on our 6502 in atarilite (an 800XL with AltirraOS); joystick 1.
-      {"gridrunner_a8_native", "gridrunner", "Gridrunner (Atari 8-bit, enhanced)", System::Atari8,
+      {"gridrunner_a8_native", "gridrunner", "Gridrunner (Atari 8-bit)", System::Atari8,
        {"gridrunner-atari8.zip"}, {}, false, {}, true, 1},
-      {"matrix_c64", "matrix", "Matrix (Commodore 64)", System::C64, {"matrix-c64.prg"},
+      {"matrix_c64", "matrix", "Matrix (Commodore 64, emulated)", System::C64, {"matrix-c64.prg"},
        {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "1"}}},
       // Native (emulation++): the same program on our 6502 in c64lite (as Gridrunner's); joystick port 1 ($DC01).
-      {"matrix_c64_native", "matrix", "Matrix (Commodore 64, enhanced)", System::C64, {"matrix-c64.prg"}, {}, false,
+      {"matrix_c64_native", "matrix", "Matrix (Commodore 64)", System::C64, {"matrix-c64.prg"}, {}, false,
        {}, true, 1},
-      {"matrix_vic20", "matrix", "Matrix (VIC-20)", System::Vic20, {"matrix-vic20.zip"},
+      {"matrix_vic20", "matrix", "Matrix (VIC-20, emulated)", System::Vic20, {"matrix-vic20.zip"},
        {{"vice_vic20_model", "VIC20 PAL"}, {"vice_vic20_memory_expansions", "auto"}}},
       // Native (emulation++): the same program (matrix.prg, $1201: an 8K expansion at $2000, SYS 8192) on our 6502 in
       // vic20lite - booted by the real ROMs, put in RAM at READY and RUN typed.
-      {"matrix_vic20_native", "matrix", "Matrix (VIC-20, enhanced)", System::Vic20, {"matrix-vic20.zip"}, {}, false,
+      {"matrix_vic20_native", "matrix", "Matrix (VIC-20)", System::Vic20, {"matrix-vic20.zip"}, {}, false,
        {}, true, 1},
       // Matrix C16 (Aaron Liddiment's 1986 conversion; our file has a 1988 crack header "CST"): its start copies the
       // program to $FD00 down, sized by the end-of-load pointer $9D/$9E - so a Plus/4 (64K) and a real LOAD (as a tape;
       // VICE's libretro build injects a .prg into RAM, leaving $9D/$9E unset, and it hangs after RUN).
-      {"matrix_c16", "matrix", "Matrix (C16 / Plus/4)", System::C16, {"matrix-c16.zip"},
+      {"matrix_c16", "matrix", "Matrix (C16 / Plus/4, emulated)", System::C16, {"matrix-c16.zip"},
        {{"vice_plus4_model", "PLUS4 PAL"}, {"vice_joyport", "1"}}, true, {}, false, 1, /*pal_only*/ true},
       // Native (emulation++): the same program on our 6502 in c16lite as a Plus/4 (64K: its relocator copies it under
       // $FD00), the end-of-load pointer $9D / $9E set as a LOAD sets it; joystick port 1. PAL only (as VICE's).
-      {"matrix_c16_native", "matrix", "Matrix (C16 / Plus/4, enhanced)", System::C16, {"matrix-c16.zip"}, {}, false,
+      {"matrix_c16_native", "matrix", "Matrix (C16 / Plus/4)", System::C16, {"matrix-c16.zip"}, {}, false,
        {}, true, 1, /*pal_only*/ true},
-      {"voidrunner_c16", "voidrunner", "Voidrunner (C16)", System::C16, {"voidrunner-c16.zip"},
+      {"voidrunner_c16", "voidrunner", "Voidrunner (C16, emulated)", System::C16, {"voidrunner-c16.zip"},
        {{"vice_plus4_model", "C16 PAL"}, {"vice_joyport", "1"}}},
       // Native (emulation++): the same program (= mwenge's original) on our 6502 in c16lite (a C16: 16K, the real
       // ROMs); joystick port 1.
-      {"voidrunner_c16_native", "voidrunner", "Voidrunner (C16, enhanced)", System::C16, {"voidrunner-c16.zip"}, {},
+      {"voidrunner_c16_native", "voidrunner", "Voidrunner (C16)", System::C16, {"voidrunner-c16.zip"}, {},
        false, {}, true, 1},
       // Voidrunner C64 reads joystick port 2 (the C16 one port 1). PAL only: on an NTSC C64 its raster IRQ's once-a-frame
       // work (colour bars, sound, joystick read) runs every other frame - the bars blink at 30 Hz.
-      {"voidrunner_c64", "voidrunner", "Voidrunner (Commodore 64)", System::C64, {"Voidrunner_C64_EN.zip"},
+      {"voidrunner_c64", "voidrunner", "Voidrunner (Commodore 64, emulated)", System::C64, {"Voidrunner_C64_EN.zip"},
        {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "2"}}, false, {}, false, 1, /*pal_only*/ true},
       // Native (emulation++): the same tape's program on our 6502 in c64lite (the real ROMs); joystick port 2.
-      {"voidrunner_c64_native", "voidrunner", "Voidrunner (Commodore 64, enhanced)", System::C64,
+      {"voidrunner_c64_native", "voidrunner", "Voidrunner (Commodore 64)", System::C64,
        {"Voidrunner_C64_EN.zip"}, {}, false, {}, true, 2, /*pal_only*/ true},
       // MSX (blueMSX on the free C-BIOS): the owner's disk (Voidrunner_MSX_EN.zip: a NO$MSX 720K .dsk, AUTOEXEC.BAS
       // = BLOAD "voidru.bin",R - the Mastertronic tape game on disk) needs MSX BASIC + a disk ROM, which C-BIOS hasn't,

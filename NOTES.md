@@ -748,3 +748,21 @@ sections in the order the work was done.
 - The original's rule (Atari, DrawDroids): a droid stepping into any non-grid cell - the shot's too - drops a row and
   turns; only the shot stepping into a droid kills (LookForBulletCollisions). A droid can "bounce off" a shot. The
   same in the C64 (b8935: any non-grid cell -> down a row, EOR #3) and VIC-20 (j179A) code. Owner: keep it.
+
+## Enhanced mode (2026-12-02, owner: "move all of our Enhanced additions to their own section and have a toggle")
+- retro8 emu::Enhanced(): setting enhanced (default on; native versions only - the emulated ones always "on", i.e.
+  our controls as before). Off gates, each where it's read: Smooth() (look), AheadFrames() (run-ahead 0, so no ship
+  run-ahead either), the pass clock and the free routine (original pace with the laser's slowdown), Piloted()
+  (original ship steps), WatchSkip (no intro skips), SetSteadyText (cycling), LowLag() (input lag normal: 2 frames in
+  flight, no just-in-time read) and UseGrid() - the stick then goes through PlainDirections: a plain 8-way joystick
+  (past the dead zone, 45-degree sectors, held while pushed; the d-pad as before). The other settings keep their
+  values, so on again = as they were.
+- Menu: CONTROLS keeps the controller, dead zone, stick curve and buttons; ENHANCED has the switch, then the stick
+  fast zone, ship control / curve / skip intros (Voidrunner), input lag, look, ship motion, run-ahead (+ ship),
+  pace, laser slowdown, status line colour (Atari).
+- Checked: enhanced=off vs every extra off by hand (look / pace / laser / run-ahead / ship control / skips / text /
+  input lag) - 6 of 6 pictures byte-identical on GR C64, VIC-20, Atari and Voidrunner C64; on vs off differ; the
+  plain stick moves the ship.
+- Launcher: an emulated version with a native twin (same game and machine) is dropped from the panel (std::erase_if
+  in the Versions build), so each panel lists our machines only - Voidrunner MSX (parked, no twin) would still show.
+  games8 names: natives plain, the emulated "..., emulated" (retro8 --list, window titles).

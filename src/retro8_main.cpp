@@ -96,6 +96,9 @@ border = small
 # the CPU's), so NTSC gives a real 60 Hz picture: C64 ~4% faster than PAL, VIC-20 8% and C16 ~5% slower. (Spectrum:
 # always 50 Hz; Matrix C16 and Voidrunner C64 are PAL only - they fail on NTSC machines.)
 video = ntsc
+# Enhanced mode (the native versions): on = our additions below (smooth look, run-ahead, even pace, the grid stick,
+# low input lag, direct ship control, intro skips ...); off = the original game as it was, every one of them off.
+enhanced = on
 # The native (enhanced) versions' picture: smooth (things glide between cells, drawn at every display refresh) or
 # original (the character screen as the machine shows it).
 look = smooth
@@ -284,11 +287,16 @@ void SetButtons(uint16_t b) {
   g_buttons = b;
   if (g_native) g_m->set_joystick(b); else lr::SetButtons(b);
 }
+// Enhanced mode (setting enhanced, the menu's ENHANCED section): off = every addition of ours off - the original look
+// and pace, the laser's slowdown, no run-ahead, the original ship control, no intro skip, the status line cycling,
+// normal input lag, a plain 8-way stick. (The emulated versions: our controls as before.)
+bool Enhanced() { return !g_ver || !g_ver->native || settings::Str("enhanced", "on") != "off"; }
+bool LowLag() { return Enhanced() && settings::Str("input_lag", "low") != "normal"; }
 // Direct ship control (games8::NativePilot, setting ship_control): the stick's speeds this frame (ReadPad), the
 // digital directions (d-pad, scripted presses) full speed on top.
 bool Piloted() {
   return g_native && (g_m == &kC64Voidrunner || g_m == &kC16Voidrunner) && games8::NativePilot(*g_ver) &&
-         settings::Str("ship_control", "direct") != "original";
+         Enhanced() && settings::Str("ship_control", "direct") != "original";
 }
 float g_pilot_sx = 0, g_pilot_sy = 0;
 // Skipping to the play (games8::SkipAllowed, setting skip_intros): fire let go while the main loop hasn't run for a
@@ -303,7 +311,7 @@ bool g_fire_was = false;
 int g_play_lives = -1;      // the lives byte in the last frame of play
 bool CanSkip() {
   games8::SkipRule r;
-  if (!g_native || g_m == &kVic20 || g_m == &kVic20Matrix || settings::Str("skip_intros", "on") == "off" ||
+  if (!g_native || !Enhanced() || g_m == &kVic20 || g_m == &kVic20Matrix || settings::Str("skip_intros", "on") == "off" ||
       !games8::Skip(*g_ver, &r))
     return false;
   const int lives = g_m->peek(r.lives);
@@ -357,7 +365,7 @@ const char* RunAheadKey(int* def) {
   return key;
 }
 int AheadFrames() {
-  if (!g_native) return 0;
+  if (!g_native || !Enhanced()) return 0;
   int def = 3;
   const char* key = RunAheadKey(&def);
   return int(std::clamp(settings::Num(key, double(def)), 0.0, 5.0));
@@ -368,9 +376,10 @@ void RunFrame() {
     uint16_t pc = 0;
     int cycles = 0;
     bool follow = false;
-    const bool even = settings::Str("pace", "even") != "original" && games8::NativePassClock(*g_ver, &pc, &cycles, &follow);
+    const bool even = Enhanced() && settings::Str("pace", "even") != "original" &&
+                      games8::NativePassClock(*g_ver, &pc, &cycles, &follow);
     // (the even pace always keeps the laser's redraw free: a pass that long would leave the clock)
-    const uint16_t free_pc = !even && settings::Str("laser_slowdown", "removed") == "original"
+    const uint16_t free_pc = !even && (!Enhanced() || settings::Str("laser_slowdown", "removed") == "original")
                                  ? 0 : games8::NativeFreeRoutine(*g_ver);
     g_m->ops->set_pass_clock(even ? pc : 0, cycles, follow);
     g_m->ops->set_free_routine(free_pc);
@@ -461,7 +470,7 @@ void Reset() {
 }
 // The picture to show `alpha` (0..1) of the way through the last frame run: native with the smooth look, the
 // enhanced renderer's (gr64_view / gr20_view); else the frame as it ended.
-bool Smooth() { return g_native && settings::Str("look", "smooth") != "original"; }
+bool Smooth() { return g_native && Enhanced() && settings::Str("look", "smooth") != "original"; }
 const lr::Frame& Picture(double alpha) {
   if (g_native) {   // (the menu may change it)
     const bool steps = settings::Str("ship_motion", "steps") != "smooth";
@@ -469,7 +478,7 @@ const lr::Frame& Picture(double alpha) {
     gr20view::SetShipSteps(steps);
     mxview::SetShipSteps(steps);
     gra8view::SetShipSteps(steps);
-    atarilite::SetSteadyText(settings::Str("text_colour", "steady") == "cycling" ? -1 : 0x0C);
+    atarilite::SetSteadyText(!Enhanced() || settings::Str("text_colour", "steady") == "cycling" ? -1 : 0x0C);
   }
   if (g_native && g_ahead_due) MakeAhead();
   if (!g_native || !g_have_ahead) {
@@ -591,7 +600,7 @@ struct GridInput { float x = 0, y = 0; int pad_dx = 0, pad_dy = 0; } g_grid_in;
 uint16_t g_grid_out = 0;     // the directions it gave this frame
 bool UseGrid() {
   uint16_t ax = 0, ay = 0;
-  return games8::PlayerPos(*g_ver, &ax, &ay) && emu::CanPeek();
+  return emu::Enhanced() && games8::PlayerPos(*g_ver, &ax, &ay) && emu::CanPeek();
 }
 uint16_t GridDirections() {
   uint16_t ax = 0, ay = 0;
@@ -671,6 +680,21 @@ uint16_t StickDirections(float x, float y) {
   uint16_t b = 0;
   if (const int d = px.Held(sx, len, cap)) b |= 1u << (d < 0 ? lr::LEFT : lr::RIGHT);
   if (const int d = py.Held(sy, len, cap)) b |= 1u << (d < 0 ? lr::UP : lr::DOWN);
+  return b;
+}
+
+// Enhanced mode off: the stick as a plain 8-way joystick - past the dead zone, the direction it points (45-degree
+// sectors), held as long as it's pushed.
+uint16_t PlainDirections(float x, float y) {
+  const float dz = float(std::clamp(settings::Num("stick_inner", 0.24), 0.02, 0.6));
+  const float r = std::sqrt(x * x + y * y);
+  if (r <= dz) return 0;
+  constexpr float kSin22 = 0.3827f;
+  uint16_t b = 0;
+  if (x / r > kSin22) b |= 1u << lr::RIGHT;
+  if (x / r < -kSin22) b |= 1u << lr::LEFT;
+  if (y / r > kSin22) b |= 1u << lr::DOWN;
+  if (y / r < -kSin22) b |= 1u << lr::UP;
   return b;
 }
 
@@ -769,7 +793,7 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
     b |= g_grid_out;
   } else {
     g_grid_out = 0;
-    b |= StickDirections(stick_x, stick_y);
+    b |= emu::Enhanced() ? StickDirections(stick_x, stick_y) : PlainDirections(stick_x, stick_y);
     if (pad_dy) b |= 1u << (pad_dy < 0 ? lr::UP : lr::DOWN);
     if (pad_dx) b |= 1u << (pad_dx < 0 ? lr::LEFT : lr::RIGHT);
   }
@@ -1017,39 +1041,43 @@ void InstallMenu(bool from_launcher) {
   p.Choice("Controller", "controller", {"auto"}, {"Any (last used)"})->refresh = pads::FillChoice;
   p.Number("Stick dead zone", "stick_inner", 0.02, 0.5, 0.02, "%.2f", 0.24);
   p.Number("Stick curve (1 = linear)", "stick_curve", 1.0, 5.0, 0.25, "%.2f", 3.0);
-  {
-    uint16_t ax = 0, ay = 0;
-    if (games8::PlayerPos(*g_ver, &ax, &ay)) p.Number("Stick fast zone (push past it)", "stick_fast", 0.5, 0.95, 0.05, "%.2f", 0.8);
+  uint16_t pos_x = 0, pos_y = 0;
+  const bool grid = games8::PlayerPos(*g_ver, &pos_x, &pos_y);
+  if (!g_ver->native) {   // (the emulated versions: our controls, no Enhanced section)
+    if (grid) p.Number("Stick fast zone (push past it)", "stick_fast", 0.5, 0.95, 0.05, "%.2f", 0.8);
+    p.Choice("Input lag", "input_lag", {"low", "normal"}, {"Low (controls read just in time)", "Normal"});
   }
-  if (games8::NativePilot(*g_ver)) {
-    p.Choice("Ship control", "ship_control", {"direct", "original"}, {"Direct (the stick moves it)", "Original steps"});
-    p.Number("Ship speed curve (1 = proportional)", "ship_curve", 1.0, 4.0, 0.25, "%.2f", 1.0);
-    p.Choice("Skip intros (A)", "skip_intros", {"on", "off"}, {"On (fire skips to the play)", "Off"});
-  }
-  p.Choice("Input lag", "input_lag", {"low", "normal"}, {"Low (controls read just in time)", "Normal"});
   p.Binds();
-  p.Header("PICTURE");
-  p.Button("Fullscreen", menu::kToggleFullscreen);
-  p.Choice("Scaling", "picture_filter", {"sharp", "smooth"}, {"Sharp pixels", "Smooth (bilinear)"});
+  // Everything ours on top of the original game, under one switch (emu::Enhanced): off = the game as it was.
   if (g_ver->native) {
+    p.Header("ENHANCED");
+    p.Choice("Enhanced mode", "enhanced", {"on", "off"}, {"On", "Off (the original, as it was)"});
+    if (grid) p.Number("Stick fast zone (push past it)", "stick_fast", 0.5, 0.95, 0.05, "%.2f", 0.8);
+    if (games8::NativePilot(*g_ver)) {
+      p.Choice("Ship control", "ship_control", {"direct", "original"}, {"Direct (the stick moves it)", "Original steps"});
+      p.Number("Ship speed curve (1 = proportional)", "ship_curve", 1.0, 4.0, 0.25, "%.2f", 1.0);
+      p.Choice("Skip intros (A)", "skip_intros", {"on", "off"}, {"On (fire skips to the play)", "Off"});
+    }
+    p.Choice("Input lag", "input_lag", {"low", "normal"}, {"Low (controls read just in time)", "Normal"});
+    p.Choice("Look", "look", {"smooth", "original"}, {"Smooth motion", "Original"});
+    p.Choice("Ship motion (smooth look)", "ship_motion", {"steps", "smooth"}, {"Steps", "Smooth"});
     int def = 3;
     const char* key = emu::RunAheadKey(&def);   // (a version's own, else the shared one)
     p.Number("Run-ahead (frames)", key, 0.0, 5.0, 1.0, "%.0f", double(def));
     if (std::string(key) == "run_ahead") p.Number("Run-ahead for the ship", "ship_ahead", 0.0, 5.0, 1.0, "%.0f", 1.0);
-  }
-  {
     uint16_t pc = 0;
     int cycles = 0;
     if (games8::NativePassClock(*g_ver, &pc, &cycles))
       p.Choice("Pace", "pace", {"even", "original"}, {"Even (every step evenly spaced)", "Original (the CPU's)"});
+    if (games8::NativeFreeRoutine(*g_ver))
+      p.Choice("Laser slowdown (original pace)", "laser_slowdown", {"removed", "original"},
+               {"Removed (even speed)", "Original"});
+    if (g_ver->system == games8::System::Atari8)
+      p.Choice("Status line colour", "text_colour", {"steady", "cycling"}, {"Steady", "Cycling (original)"});
   }
-  if (games8::NativeFreeRoutine(*g_ver))
-    p.Choice("Laser slowdown (original pace)", "laser_slowdown", {"removed", "original"},
-             {"Removed (even speed)", "Original"});
-  if (g_ver->native) p.Choice("Ship motion (smooth look)", "ship_motion", {"steps", "smooth"}, {"Steps", "Smooth"});
-  if (g_ver->native && g_ver->system == games8::System::Atari8)
-    p.Choice("Status line colour", "text_colour", {"steady", "cycling"}, {"Steady", "Cycling (original)"});
-  if (g_ver->native) p.Choice("Look", "look", {"smooth", "original"}, {"Smooth motion", "Original"});
+  p.Header("PICTURE");
+  p.Button("Fullscreen", menu::kToggleFullscreen);
+  p.Choice("Scaling", "picture_filter", {"sharp", "smooth"}, {"Sharp pixels", "Smooth (bilinear)"});
   if (g_ver->system == games8::System::Spectrum)
     p.Choice("Spectrum joystick (on restart)", "zx_joystick", {"kempston", "cursor", "sinclair1", "sinclair2"},
              {"Kempston", "Cursor", "Sinclair 1", "Sinclair 2"});
@@ -1384,7 +1412,7 @@ int main(int argc, char** argv) {
       if (f >= pdump0 && f <= pdump1) {
         static FILE* pf = std::fopen(pdump_file.c_str(), "wb");
         for (int k = 0; k < pdump_n && pf; ++k) {
-          if (settings::Str("input_lag", "low") != "normal") {   // (as a display at N x the frame rate draws them)
+          if (emu::LowLag()) {   // (as a display at N x the frame rate draws them)
             float lvx = 0, lvy = 0;
             LivePilot(nullptr, &lvx, &lvy);
             emu::SetLive(true, lvx, lvy, emu::LiveLead(emu::Fps() * pdump_n));
@@ -1457,7 +1485,7 @@ int main(int argc, char** argv) {
   int late_clean = 0;                // presents since the margin last changed
   int frames_in_flight = 0;
   while (running) {
-    const bool low_lag = settings::Str("input_lag", "low") != "normal";
+    const bool low_lag = emu::LowLag();
     if (const int want = low_lag ? 1 : 2; want != frames_in_flight) {
       if (SDL_GPUDevice* d = SDL_GetGPURendererDevice(ren)) SDL_SetGPUAllowedFramesInFlight(d, Uint32(want));
       frames_in_flight = want;

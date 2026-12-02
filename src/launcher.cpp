@@ -235,7 +235,15 @@ std::vector<Game> MakeGames(const fs::path& base) {
     } else if (x.kind == Kind::Versions) {
       for (const games8::Version& v : games8::All())
         if (std::strcmp(v.game, x.id) == 0) x.versions.push_back(&v);
-      // our remasters first (VIC-20, then C64), then the emulated ones in the table's order
+      // an emulated version with our own machine's twin (same game, same machine) isn't offered: the native one is it,
+      // its menu's Enhanced mode off the original as it was (retro8 --game=<id> still runs the emulated one)
+      std::erase_if(x.versions, [&](const games8::Version* v) {
+        if (v->native) return false;
+        for (const games8::Version* w : x.versions)
+          if (w->native && w->system == v->system) return true;
+        return false;
+      });
+      // our remasters first (VIC-20 / C16, then C64), then any emulated ones in the table's order
       auto rank = [](const games8::Version* v) {   // (our remasters: VIC-20 / C16, then C64; then emulated)
         return !v->native ? 2 : v->system == games8::System::Vic20 || v->system == games8::System::C16 ? 0 : 1;
       };

@@ -16,6 +16,9 @@
   built or packaged by default). Native Gridrunner Atari 8-bit started (atarilite + gra8_view): matches the
   emulated version (picture, pace, sound), smooth look, grid stick, even pace, run-ahead, save states - owner to test
   with a pad. Committed 2026-12-02.
+- 2026-12-02: shots glide in half cells (committed). Housekeeping: the menu's ENHANCED section with one "Enhanced
+  mode" switch (on by default; off = every addition off, checked: pictures identical to each extra off by hand on
+  GR C64 / VIC-20 / Atari and Voidrunner C64); the launcher offers only the native versions, named plainly.
 
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only
@@ -45,6 +48,7 @@
 - Phase 3, reused games: Super Gridrunner, Gridrunner++, Gridrunner iOS; the Steam two with helpers; our menu over
   all the outside programs; covers (GR2018's composed from its title screen); the play folder; the Deck fixes.
 - Dropped: starting GR2018 straight into Gridrunner (owner); droids gliding ahead (seemed to dodge shots).
+  Also (2026-12-02): faster droid glides (slide then rest in the true cell) - owner keeps the full smooth glide.
 
 ## Parked
 - Voidrunner (MSX) (2026-11-28, owner parked it: cost, and the MSX version isn't rated): blueMSX core on the free

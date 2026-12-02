@@ -30,7 +30,11 @@ program per game (separate processes).
   versions excepted); no widescreen (zoom fill does it).
 - Controls: the grid stick on every Gridrunner / Matrix version (light push = one-cell flicks, hard push = fast
   8-way); Voidrunner keeps its own feel - direct ship control on the native ones. Run-ahead 3, ship run-ahead 1.
-- Launcher: Up / Down on a panel cycles its versions - our remasters first (VIC-20 / C16, then C64), then emulated.
+- Launcher: Up / Down on a panel cycles its versions - VIC-20 / C16, then C64 (then Atari). Only our native ones are
+  offered (2026-12-02): an emulated version with a native twin is hidden (retro8 --game=<id> still runs it). Each native
+  version's menu has an ENHANCED section, "Enhanced mode" on top (on by default): off = the original as it was - every
+  addition off (look, pace, laser slowdown, run-ahead, grid stick -> plain 8-way, low input lag, direct control, intro
+  skips, steady text). Version names: plain ("Gridrunner (VIC-20)"); the emulated ones "..., emulated".
   Art: real covers / scans where available.
 - iOS: ship the exe with the IPA, include the source. Name: Gridrunner Collection.
 

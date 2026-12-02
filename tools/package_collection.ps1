@@ -105,9 +105,9 @@ if (Test-Path $srcUd) {
 @"
 GRIDRUNNER COLLECTION
 =====================
-Run GridrunnerCollection.exe. LEFT / RIGHT picks a game; UP / DOWN picks its version (our enhanced remasters first,
-then the original versions emulated); A starts it. Each game runs fullscreen and comes back to the launcher when
-you quit. Back (View) opens the game's menu (settings, save states, quit to the launcher) - in every game here,
+Run GridrunnerCollection.exe. LEFT / RIGHT picks a game; UP / DOWN picks its version (VIC-20 / C16, C64, Atari);
+A starts it. The 8-bit games' menus have an ENHANCED section: Enhanced mode off plays the original as it was.
+Each game runs fullscreen and comes back to the launcher when you quit. Back (View) opens the game's menu (settings, save states, quit to the launcher) - in every game here,
 also the Steam ones and Gridrunner++ / iOS (the game pauses under it).
 
   GRIDRUNNER / MATRIX / VOIDRUNNER   retro8.exe (C64, VIC-20, C16, Atari 8-bit)   game\

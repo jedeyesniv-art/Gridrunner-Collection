@@ -641,6 +641,13 @@ sections in the order the work was done.
   offered (its ship is drawn as the game draws it). Checked: shared run_ahead 3, own key unset -> 1 jump > 8 px in
   800 busy frames (as run-ahead 1); own key 3 -> 19 (as before). The owner's NVIDIA overlay "30% CPU" is the system's:
   retro8 measured ~1% of the whole CPU in play (18% of one core with the owner's settings; Matrix C64 14%).
+- Name entry (2026-12-02, owner: "even a tiny stick or dpad push takes us two letters over ... Up and down is too
+  sensitive"). The grid stick holds a step until the ship's cell changes, up to 8 frames - on the name entry the ship
+  never moves, so every push was held 8 frames; the game's loop ($2D2C, "TIME" at $0E6F) reads the stick many times
+  a frame and acts on a 1-frame press (right ~6 frames a move, up / down 8 frames a letter, scrolled): 2 moves.
+  games8::TapScreen + retro8 Tapper: there, a push / d-pad press = one 1-frame tap along its main axis; held: again
+  after 20 frames, then every 10. Checked: flick, d-pad, diagonal = one move / letter; play pictures identical.
+  (A high score to test with: --poke=2000:0C05:57 - the score's digits are on screen at $0C04..$0C0A.)
 - Checked: light flicks = one cell (diagonal too), hard push 2.7 frames a cell and stops at the edges, d-pad taps a
   cell; smooth ship 1-2 px a picture (120 Hz picdump), no jumps; save states exact (load at F + 1); 20,000 random
   frames: no jams, ship over every column and row, play through deaths and restarts. Not seen yet: cameloid levels

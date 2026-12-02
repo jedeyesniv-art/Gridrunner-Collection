@@ -266,6 +266,16 @@ bool OwnRunAhead(const Version& v, const char** key, int* frames) {
   return false;
 }
 
+// Matrix C16: the name entry ($2D2C..) shows "TIME" at $0E6F (screen codes 84 73 77 69); its loop reads the stick
+// many times a frame, so a 1-frame press moves the cursor once (right: ~6 frames a move) or changes the letter once
+// (up / down: 8 frames, scrolled). The grid stick held a push 8 frames (the ship never moves there): 2 moves (owner).
+bool TapScreen(const Version& v, uint8_t (*peek)(uint16_t)) {
+  const std::string id = v.id;
+  if (id == "matrix_c16" || id == "matrix_c16_native")
+    return peek(0x0E6F) == 84 && peek(0x0E70) == 73 && peek(0x0E71) == 77 && peek(0x0E72) == 69;
+  return false;
+}
+
 bool NativePilot(const Version& v) {
   return std::string(v.id) == "voidrunner_c64_native" || std::string(v.id) == "voidrunner_c16_native";
 }

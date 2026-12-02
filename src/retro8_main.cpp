@@ -574,11 +574,45 @@ uint16_t GridDirections() {
   if (dy) b |= 1u << (dy < 0 ? lr::UP : lr::DOWN);
   return b;
 }
-void CtrlSave() { g_grid_saved = g_grid; }
-void CtrlRestore() { g_grid = g_grid_saved; }
+// games8::TapScreen (a name entry): a push or d-pad press is a 1-frame tap - one letter / one place - along its
+// main axis only; held, it taps again after kTapDelay frames, then every kTapRepeat (past the game's 8-frame letter
+// scroll, so no tap falls inside it and is lost). Plain data, kept for run-ahead with the grid stick.
+struct Tapper {
+  int dx = 0, dy = 0, wait = 0;
+  uint16_t Update(float x, float y, int pad_dx, int pad_dy, float deadzone) {
+    int nx = pad_dx, ny = pad_dy;
+    if (!nx && !ny && x * x + y * y > deadzone * deadzone) {
+      if (std::fabs(x) >= std::fabs(y)) nx = x < 0 ? -1 : 1;
+      else ny = y < 0 ? -1 : 1;
+    }
+    if (nx && ny) ny = 0;   // (the d-pad's diagonal: across)
+    bool tap = false;
+    if (nx != dx || ny != dy) {
+      dx = nx, dy = ny;
+      tap = nx || ny;
+      wait = kTapDelay;
+    } else if ((nx || ny) && --wait <= 0) {
+      tap = true;
+      wait = kTapRepeat;
+    }
+    uint16_t b = 0;
+    if (tap && dx) b |= 1u << (dx < 0 ? lr::LEFT : lr::RIGHT);
+    if (tap && dy) b |= 1u << (dy < 0 ? lr::UP : lr::DOWN);
+    return b;
+  }
+  static constexpr int kTapDelay = 20, kTapRepeat = 10;
+};
+Tapper g_tap, g_tap_saved;
+bool UseTaps() { return emu::CanPeek() && games8::TapScreen(*g_ver, emu::Peek); }
+uint16_t TapDirections() {
+  const float dz = float(std::clamp(settings::Num("stick_inner", 0.24), 0.02, 0.6));
+  return g_tap.Update(g_grid_in.x, g_grid_in.y, g_grid_in.pad_dx, g_grid_in.pad_dy, dz);
+}
+void CtrlSave() { g_grid_saved = g_grid; g_tap_saved = g_tap; }
+void CtrlRestore() { g_grid = g_grid_saved; g_tap = g_tap_saved; }
 uint16_t CtrlAheadButtons() {
   if (!UseGrid()) return g_buttons;
-  return uint16_t((g_buttons & ~g_grid_out) | GridDirections());
+  return uint16_t((g_buttons & ~g_grid_out) | (UseTaps() ? TapDirections() : GridDirections()));
 }
 
 uint16_t StickDirections(float x, float y) {
@@ -669,7 +703,7 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
     if (pad_dx) b |= 1u << (pad_dx < 0 ? lr::LEFT : lr::RIGHT);
   } else if (UseGrid()) {
     g_grid_in = {stick_x, stick_y, pad_dx, pad_dy};
-    g_grid_out = GridDirections();
+    g_grid_out = UseTaps() ? TapDirections() : GridDirections();
     b |= g_grid_out;
   } else {
     g_grid_out = 0;

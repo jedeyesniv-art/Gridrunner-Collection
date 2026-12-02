@@ -236,7 +236,9 @@ std::vector<Game> MakeGames(const fs::path& base) {
       for (const games8::Version& v : games8::All())
         if (std::strcmp(v.game, x.id) == 0) x.versions.push_back(&v);
       // our remasters first (VIC-20, then C64), then the emulated ones in the table's order
-      auto rank = [](const games8::Version* v) { return !v->native ? 2 : v->system == games8::System::Vic20 ? 0 : 1; };
+      auto rank = [](const games8::Version* v) {   // (our remasters: VIC-20 / C16, then C64; then emulated)
+        return !v->native ? 2 : v->system == games8::System::Vic20 || v->system == games8::System::C16 ? 0 : 1;
+      };
       std::stable_sort(x.versions.begin(), x.versions.end(),
                        [&](const games8::Version* a, const games8::Version* b) { return rank(a) < rank(b); });
       int have = 0;

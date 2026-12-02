@@ -589,3 +589,59 @@ sections in the order the work was done.
   D0FFFD's box): 7 backward steps -> 0; 6000 busy frames: all 40 columns / 24 rows reached, lives / deaths fine.
   Voidrunner C64's pilot (vr64_view, the same code) changed the same way: 5 backward steps -> 0 on the same script
   (lead 588D43); 6000 busy frames fine.
+
+## Native Matrix C16 (2026-12-02, owner: Jeff called the C16 Matrix the best version in an old newsletter)
+- matrix_c16_native ("Matrix (C16 / Plus/4, enhanced)"): matrix-c16.zip's matrix.prg (Aaron Liddiment's 1986
+  conversion, the 1988 "CST" crack header) on c16lite as a Plus/4 (SetRam64K - retro8 picks it for C16 + matrix),
+  joystick port 1, PAL only (as matrix_c16). Launcher: C16 natives rank with the VIC-20's (VIC-20 / C16, then C64).
+- Start: SYS 4136 -> $1028: SEI, STA $FF3F (all RAM), copies the program a page at a time from the end-of-load
+  pointer $9D / $9E down to under $FD00, then JMP $0100 - a depacker that writes the game back to $1000 up and runs it
+  ($01B7, ROMs on). c16lite now sets $9D / $9E with BASIC's pointers when it puts the program in (a LOAD's end).
+  The depacker skips bytes with the undocumented 3-byte NOPs $3C / $FC: m6502 now runs all the undocumented NOPs (1,
+  2 and 3 bytes; operand fetched, no read). Klaus Dormann's functional test still passes. c16lite reports a jam
+  ("CPU jammed at $xxxx (opcode)") and a program that never starts.
+- No disassembly exists: our own, by matching its routines to mwenge's C64 one (retro8 --pcprof=F0:F1:<csv>, new -
+  native C16: cycles by instruction address, main / IRQ; logs/mx16/findloop.py and tables.py). Main loop $135D: the
+  C64's 7 JSRs in its order (joystick $1408, bullet $1560, zappers $15E8, camels + laser zaps $16B9, droid squads
+  $1954, deflexor $2105, cheat keys $152A) + $1378, a colour cycle. Variables (C64 label -> C16): previousShipX/Y
+  $16 / $17; joystickInput $2D; frameControlCounter $2E (DEC once a pass from $C0: a ship step every 192 passes, the
+  half-cell drawn until $60); bulletType $0D, bulletX/Y $30 / $32 (bulletFrameCounter $33, every $0D passes);
+  bottomZapperXPos $22, leftZapperYPos $21, zapperSwitch $19, zapperFrameCounter $23; currentLaserInterval $34,
+  oldBottomZapperXPos $35, oldLeftZapperYPos $36, oldLeftLazerXPos $37, laserChar $38; currentDroidsLeft $1C,
+  droidSquadsX/Y/State $3700 / $3780 / $3800; currentCameloidsLeft $1D, cameloidsX/Y/Color $3880 / $3900 / $3980;
+  bombs previousLasersLo/Hi $0380 / $03B0 (k 1..$20); snitchStateControl $1E; bonusBits $2C. Write-a-character:
+  $1079 (X $62, Y $61, char $63, colour $64). Screen codes $0C00, colours $0800 (TED: luminance x 16 + hue).
+  Characters as the C64's; colours: grid $22, ship $35, zappers $33, cameloids $37, bullet $7F, laser head $51.
+  The C16's grid is 2 rows taller: rows 3..23, the bottom zapper on row 24 (left zapper 3..23, the vertical laser
+  23 -> 3); the ship's rows 7..23 (columns 1..38). Droid squads enter at columns 10 / 12 (C64: 26 / 28); the random
+  numbers come from the raster ($FF1D, the C64's $D012).
+- Speed = VICE: idle in play, $2E's count gives 55.5 passes a frame vs VICE 55.1 (+0.8%).
+- mx_view: the addresses, the grid's last row and the colours moved into its Config (Addrs: kMwenge for VIC-20 / C64,
+  kC16Addrs); mx16view::Install. VIC-20 / C64 smooth pictures byte-identical before / after (picdumps of busy play,
+  the old build checked rebuilt). Fixed on the way: with ship run-ahead every ship character on the screen was hidden
+  - now only in the grid (the C16's status line shows the lives with the ship's character).
+- Rules: free routine $16FF (the vertical beam's redraw, the C64's b86DF, 21 rows); pass clock {$135D, 297} (10,600
+  busy frames, two seeds: 297.4 / 297.7 mean, median 269, the laser redraw free - stable, so fixed); even pace keeps
+  the original's mean (69.8 vs 69.9, 69.5 vs 69.3 passes a frame in play), spread 2.5-3.0 vs 5.1-5.8; PlayerPos $16 /
+  $17 (grid stick); FillBox 320 x 200 (all 25 rows).
+- Steps, not glides (2026-12-02, owner after a pad test: "the shots appear to come from next to the ship as we're
+  moving", "the smoothing on the enemies make them appear to dodge shots", wants the "steppiness" of the other
+  Gridrunner games). Cause: the C16 game is fast - a shot moves ~20 px a frame (C64 ~7), the ship a cell every 2.7
+  frames - and the owner's settings (ship_motion smooth, ship_ahead 0, run_ahead 3) drew the ship 3 frames behind
+  the shots; trailing droids sat up to a step behind the cell the game hits. Measured (moving + firing, 120 Hz
+  picdump): shot x - ship x up to 19 px (over 2 cells). Now mx_view Config::steps (C16 only): only the zappers
+  glide (leading, as before); the ship, shots, droids, cameloids, bombs and the laser head are the game's own
+  characters from the one picture (run-ahead's), its steps and half steps - shot x - ship x 0 / +-4 px, the same as
+  look = original; ship_motion / ship_ahead have no effect here. C64 pictures unchanged. Run-ahead's cost: ship
+  jumps > 8 px (mispredicted steps shown, then taken back) in 800 busy frames: 19 at run_ahead 3, 1 at 1, 0 at 0.
+- Own run-ahead (2026-12-02, owner tried 0 / 1 / 3: "run-ahead 1 feels best", the ship "pings back a cell" at 3 and
+  a shot seemed to kill a droid beside it - mispredicted droid places: their randomness is the raster, which input
+  timing changes). games8::OwnRunAhead: matrix_c16_native reads run_ahead_matrix_c16 (default 1) instead of the
+  shared run_ahead; the menu's "Run-ahead (frames)" edits that key while it plays, and "Run-ahead for the ship" isn't
+  offered (its ship is drawn as the game draws it). Checked: shared run_ahead 3, own key unset -> 1 jump > 8 px in
+  800 busy frames (as run-ahead 1); own key 3 -> 19 (as before). The owner's NVIDIA overlay "30% CPU" is the system's:
+  retro8 measured ~1% of the whole CPU in play (18% of one core with the owner's settings; Matrix C64 14%).
+- Checked: light flicks = one cell (diagonal too), hard push 2.7 frames a cell and stops at the edges, d-pad taps a
+  cell; smooth ship 1-2 px a picture (120 Hz picdump), no jumps; save states exact (load at F + 1); 20,000 random
+  frames: no jams, ship over every column and row, play through deaths and restarts. Not seen yet: cameloid levels
+  (random play doesn't get there).

@@ -1,5 +1,6 @@
 // mx_view.h - the enhanced picture for the native Matrix versions, VIC-20 (vic20lite) and C64 (c64lite) - the same
-// program on two screens (22 x 23 / 40 x 25; per-machine Config in mx_view.cpp) and the same variables. The ship,
+// program on two screens (22 x 23 / 40 x 25; per-machine Config in mx_view.cpp) and the same variables - and C16
+// (c16lite as a Plus/4: Aaron Liddiment's conversion, the same routines with its own variables - Config::a). The ship,
 // its bullet, the two zappers, the horizontal laser's head, the droid squads, the cameloids and the falling bombs glide
 // instead of jumping (glide.h), drawn at the moment the display shows, at the game's own speed. Same interface as
 // gr20_view (retro8 picks the renderer by version; Install is per machine, the rest shared).
@@ -31,6 +32,9 @@ void Install();                                  // become vic20lite's observer 
 }
 namespace mx64view {
 void Install();                                  // become c64lite's observer (at the main loop)
+}
+namespace mx16view {
+void Install();                                  // become c16lite's observer (the C16 conversion's main loop)
 }
 
 namespace mxview {

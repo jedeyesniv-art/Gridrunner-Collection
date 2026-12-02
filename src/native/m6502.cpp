@@ -288,6 +288,14 @@ int Step(Cpu& c, const Bus& bus) {
     case 0xD8: c.p &= uint8_t(~D); x.cyc += 2; break;
     case 0xF8: c.p |= D; x.cyc += 2; break;
     case 0xEA: x.cyc += 2; break;
+    // --- the undocumented NOPs (every NMOS 6502 / the C16's 7501 has them; packers use the 3-byte ones to skip the
+    // next instruction - Matrix C16's: $3C, $FC). Their operand fetched, the memory read not done (no I/O side effect).
+    case 0x1A: case 0x3A: case 0x5A: case 0x7A: case 0xDA: case 0xFA: x.cyc += 2; break;
+    case 0x80: case 0x82: case 0x89: case 0xC2: case 0xE2: x.fetch(); x.cyc += 2; break;
+    case 0x04: case 0x44: case 0x64: x.zp(); x.cyc += 3; break;
+    case 0x14: case 0x34: case 0x54: case 0x74: case 0xD4: case 0xF4: x.zpx(); x.cyc += 4; break;
+    case 0x0C: x.ab(); x.cyc += 4; break;
+    case 0x1C: case 0x3C: case 0x5C: case 0x7C: case 0xDC: case 0xFC: x.abx(true); x.cyc += 4; break;
     default:   // undocumented: stop here (pc at the opcode) so the machine can report it
       c.pc = at;
       c.jammed = true;

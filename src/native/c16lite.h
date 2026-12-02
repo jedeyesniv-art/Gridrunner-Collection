@@ -30,6 +30,7 @@ constexpr Timing kPal{1773447.0, 312, 114}, kNtsc{1789772.0, 262, 114};
 void SetNtsc(bool ntsc);   // before Load (default PAL)
 void SetRam64K(bool plus4);   // before Load: a Plus/4's 64K (default: a C16's 16K)
 const Timing& Time();
+int FrameCpuCycles();   // the CPU's cycles a frame (the TED's fetches taken out; the IRQ's included)
 
 // The picture: 384 x 272, the 320 x 200 screen at kScreenX / kScreenY in its border. Raster line 4 (the screen's
 // first line, 25 rows, the vertical scroll at 3) is picture row kScreenY.
@@ -82,5 +83,8 @@ void Restore(const std::vector<uint8_t>& in);
 void SetQuiet(bool quiet);
 void SyncSound();   // after kept quiet frames: the sound given the registers as last written
 bool Jammed(uint16_t* pc);
+// (tests) the CPU's cycles by instruction address: counts[pc] in the main program, counts[0x10000 + pc] in the
+// interrupt (2 x 64K entries; nullptr = off)
+void SetPcProfile(uint64_t* counts);
 
 }  // namespace c16lite

@@ -8,6 +8,7 @@
 #include <iterator>
 
 #include "glide.h"
+#include "c16lite.h"
 #include "c64lite.h"
 #include "vic20lite.h"
 
@@ -15,18 +16,36 @@ namespace mxview {
 namespace {
 
 // The game's characters and colours (reference/matrix/src/vic20 and c64/matrix.asm - the same in both).
-constexpr uint8_t kGrid = 0x00, kSpace = 0x20, kGreen = 0x05, kCyan = 0x03, kYellow = 0x07;
+constexpr uint8_t kGrid = 0x00, kSpace = 0x20;
 constexpr uint8_t kShip = 0x07, kShipLeft = 0x0B, kShipRight = 0x0C, kBulletUp = 0x09, kBulletDown = 0x08;
 constexpr uint8_t kLeftZapper = 0x01, kBottomZapper = 0x02, kCameloid = 0x5E, kLeftCameloid = 0x61;
-constexpr int kZapperRow = 22;
 
-// What differs between the machines: the screen, the grid's right edge, the main loop, a pass's machine time, and
-// the machine's calls.
+// The game's variables: the VIC-20 and C64 programs share them (mwenge's labels); the C16 conversion (Aaron
+// Liddiment's, 1986) has the same routines with its own (found by matching its code to the C64's - NOTES.md).
+struct Addrs {
+  uint16_t ship_x, ship_y;                           // previousShipX/YPosition
+  uint16_t bullet_type, bullet_x, bullet_y;          // bulletType, bulletX/YPosition
+  uint16_t bottom_zapper_x, left_zapper_y, zapper_switch;
+  uint16_t laser_interval, laser_head_x, laser_end_x, laser_row;   // currentLaserInterval, oldLeftLazerXPos,
+                                                                   // oldBottomZapperXPos, oldLeftZapperYPos
+  uint16_t droids_left, droid_x, droid_y;            // currentDroidsLeft, droidSquadsX/YPosArray
+  uint16_t cameloids_left, cameloid_x, cameloid_y, cameloid_color;
+  uint16_t bomb_lo, bomb_hi;                         // previousLasersLo/HiPtrArray
+};
+constexpr Addrs kMwenge{0x0A, 0x0B, 0x10, 0x11, 0x12, 0x14, 0x15, 0x17, 0x18, 0x1A, 0x1B, 0x1C,
+                        0x28, 0x1900, 0x1980, 0x31, 0x1A80, 0x1B00, 0x1B80, 0x1300, 0x1320};
+constexpr Addrs kC16Addrs{0x16, 0x17, 0x0D, 0x30, 0x32, 0x22, 0x21, 0x19, 0x34, 0x37, 0x35, 0x36,
+                          0x1C, 0x3700, 0x3780, 0x1D, 0x3880, 0x3900, 0x3980, 0x0380, 0x03B0};
+
+// What differs between the machines: the variables, the screen, the grid's edges, the colours, the main loop, a
+// pass's machine time, and the machine's calls.
 struct Config {
+  const Addrs* a;
   int cols, rows;
   uint16_t screen;
   int grid_x1;            // the grid's last column (and the bottom zapper's)
-  uint8_t grid_color;
+  int grid_y1;            // the grid's last row (the bottom zapper's row is the next)
+  uint8_t grid_color, ship_color, zapper_color, cameloid_color;
   uint16_t main_loop;     // MainGameLoop: the variables are read only there (mid-routine they're half-written)
   int pass_cycles;        // the pass clock's even pass (games8 NativePassClock)
   int half_passes;        // a sideways step's half: frameControlCounter 0 -> $80 (VIC-20: 1 a pass; C64: 2 a pass)
@@ -37,12 +56,16 @@ struct Config {
   void (*draw_glyph)(lr::Frame& out, int x, int y, uint8_t ch, uint8_t col);
   void (*set_observer)(void (*observer)(double), uint16_t sync_pc);
   double (*frame_budget)();   // machine cycles a frame
+  // Only the zappers glide; the ship, its shots, droids, cameloids and bombs are left as the game draws them, all
+  // from the one (run-ahead) picture - its steps, its half steps. The C16 game is fast (a shot ~20 px a frame, 3 x the
+  // C64's): a ship drawn from another moment put shots beside it, and trailing droids seemed to dodge (owner).
+  bool steps = false;
   int Cells() const { return cols * rows; }
 };
-const Config kVic20{22, 23, 0x1000, 20, 0x02, 0x2343, 254, 128, vic20lite::Ram, vic20lite::ScreenChar,
+const Config kVic20{&kMwenge, 22, 23, 0x1000, 20, 21, 0x02, 0x05, 0x03, 0x07, 0x2343, 254, 128, vic20lite::Ram, vic20lite::ScreenChar,
                     vic20lite::ScreenColor, vic20lite::RenderScreen, vic20lite::DrawGlyph, vic20lite::SetObserver,
                     [] { return double(vic20lite::Time().frame_cycles); }};
-const Config kC64{40, 25, 0x0400, 38, 0x06, 0x83C4, 188, 64, c64lite::Ram,
+const Config kC64{&kMwenge, 40, 25, 0x0400, 38, 21, 0x06, 0x05, 0x03, 0x07, 0x83C4, 188, 64, c64lite::Ram,
                   [](int cell) { return c64lite::Ram()[0x0400 + cell]; },
                   [](int cell) { return uint8_t(c64lite::Peek(uint16_t(0xD800 + cell)) & 0x0F); },
                   c64lite::RenderScreen, c64lite::DrawGlyph, c64lite::SetObserver,
@@ -50,8 +73,18 @@ const Config kC64{40, 25, 0x0400, 38, 0x06, 0x83C4, 188, 64, c64lite::Ram,
                     const c64lite::Timing& t = c64lite::Time();
                     return t.CpuCycles() - double(c64lite::kIrqCycles) * t.frame_cycles / t.irq_period;
                   }};
+// C16 (a Plus/4's 64K): screen codes $0C00, colours $0800 (the TED's: luminance x 16 + hue); the grid two rows
+// taller (3..23, the bottom zapper on 24); main loop $135D; the ship's step every 192 passes ($2E from $C0, the
+// half step drawn until $60). The pass's machine time: the CPU's frame (less the KERNAL IRQ's ~10%) over the passes.
+const Config kC16{&kC16Addrs, 40, 25, 0x0C00, 38, 23, 0x22, 0x35, 0x33, 0x37, 0x135D, 297, 96, c16lite::Ram,
+                  [](int cell) { return c16lite::Ram()[0x0C00 + cell]; },
+                  [](int cell) { return c16lite::Ram()[0x0800 + cell]; },
+                  [](lr::Frame& out, bool (*swap)(int, uint8_t*, uint8_t*)) { c16lite::RenderScreen(out, swap); },
+                  c16lite::DrawGlyph, c16lite::SetObserver, [] { return 0.9 * c16lite::FrameCpuCycles(); },
+                  /*steps*/ true};
 const Config* g_c = &kVic20;
-bool InGrid(int x, int y) { return x >= 1 && x <= g_c->grid_x1 && y >= 3 && y <= 21; }
+int ZapperRow() { return g_c->grid_y1 + 1; }
+bool InGrid(int x, int y) { return x >= 1 && x <= g_c->grid_x1 && y >= 3 && y <= g_c->grid_y1; }
 
 enum Kind { kKShip, kKBullet, kKLeftZapper, kKBottomZapper, kKLaserHead, kKDroid, kKCameloid, kKBomb };
 struct KindInfo {
@@ -89,39 +122,46 @@ Kind KindOf(int i) {
 // The thing's place now (cells, or half cells for kKinds[].half), from the game's variables (false: not in play).
 bool PlaceOf(int i, int* x, int* y) {
   const uint8_t* m = g_c->ram();
+  const Addrs& a = *g_c->a;
   switch (KindOf(i)) {
-    case kKShip: *x = m[0x0A]; *y = m[0x0B]; return InGrid(*x, *y);
+    case kKShip: *x = m[a.ship_x]; *y = m[a.ship_y]; return InGrid(*x, *y);
     case kKBullet: {   // (deflected bullets - bulletType $10 / $20 / $30 - are left as the game draws them)
-      const uint8_t type = m[0x10];
+      const uint8_t type = m[a.bullet_type];
       if (type == 0 || (type & 0xF0)) return false;
-      *x = 2 * m[0x11];
-      *y = 2 * m[0x12] + ((type & 2) ? 0 : 1);   // drawn high in its cell, or low
-      return InGrid(m[0x11], m[0x12]);
+      *x = 2 * m[a.bullet_x];
+      *y = 2 * m[a.bullet_y] + ((type & 2) ? 0 : 1);   // drawn high in its cell, or low
+      return InGrid(m[a.bullet_x], m[a.bullet_y]);
     }
-    case kKLeftZapper: *x = 0; *y = 2 * m[0x15] + (m[0x17] & 1); return m[0x15] >= 3 && m[0x15] <= 21;
+    case kKLeftZapper:
+      *x = 0;
+      *y = 2 * m[a.left_zapper_y] + (m[a.zapper_switch] & 1);
+      return m[a.left_zapper_y] >= 3 && m[a.left_zapper_y] <= g_c->grid_y1;
     case kKBottomZapper:
-      *x = 2 * m[0x14] + (m[0x17] & 1);
-      *y = 2 * kZapperRow;
-      return m[0x14] >= 1 && m[0x14] <= g_c->grid_x1;
-    case kKLaserHead: *x = m[0x1A]; *y = m[0x1C]; return m[0x18] == 0 && m[0x1A] < m[0x1B] && InGrid(*x, *y);
+      *x = 2 * m[a.bottom_zapper_x] + (m[a.zapper_switch] & 1);
+      *y = 2 * ZapperRow();
+      return m[a.bottom_zapper_x] >= 1 && m[a.bottom_zapper_x] <= g_c->grid_x1;
+    case kKLaserHead:
+      *x = m[a.laser_head_x];
+      *y = m[a.laser_row];
+      return m[a.laser_interval] == 0 && m[a.laser_head_x] < m[a.laser_end_x] && InGrid(*x, *y);
     case kKDroid: {
       const int k = i - kFirstDroid + 1;   // the arrays count from 1
-      if (k > m[0x28]) return false;
-      *x = m[0x1900 + k];
-      *y = m[0x1980 + k];
+      if (k > m[a.droids_left]) return false;
+      *x = m[a.droid_x + k];
+      *y = m[a.droid_y + k];
       return InGrid(*x, *y);
     }
     case kKCameloid: {
       const int k = i - kFirstCameloid + 1;
-      if (k > m[0x31]) return false;
-      *x = m[0x1A80 + k];
-      *y = m[0x1B00 + k];
+      if (k > m[a.cameloids_left]) return false;
+      *x = m[a.cameloid_x + k];
+      *y = m[a.cameloid_y + k];
       return InGrid(*x, *y);
     }
     case kKBomb: {
       const int k = i - kFirstBomb + 1;
-      const uint8_t hi = m[0x1320 + k];
-      const int cell = int(m[0x1300 + k] | hi << 8) - g_c->screen;
+      const uint8_t hi = m[a.bomb_hi + k];
+      const int cell = int(m[a.bomb_lo + k] | hi << 8) - g_c->screen;
       if (hi == 0 || cell < 0 || cell >= g_c->Cells()) return false;
       *x = cell % g_c->cols;
       *y = cell / g_c->cols;
@@ -133,7 +173,8 @@ bool PlaceOf(int i, int* x, int* y) {
 
 void Observe(double clock) {
   // the zappers lead (half a cell every ~8 frames, always the same way): the laser fires where the bottom one is drawn
-  const glide::Lead kLeftLane{0, 0, 6, 43}, kBottomLane{2, 2 * g_c->grid_x1 + 1, 2 * kZapperRow, 2 * kZapperRow};
+  const glide::Lead kLeftLane{0, 0, 6, 2 * g_c->grid_y1 + 1},
+      kBottomLane{2, 2 * g_c->grid_x1 + 1, 2 * ZapperRow(), 2 * ZapperRow()};
   for (int i = 0; i < kObjects; ++i) {
     int x = 0, y = 0;
     const bool live = PlaceOf(i, &x, &y);
@@ -235,19 +276,21 @@ void Render(lr::Frame& out, double clock) {
     const glide::Track& t = g_tracks[i];
     const Kind k = KindOf(i);
     if (!t.live) continue;
+    if (g_c->steps && k != kKLeftZapper && k != kKBottomZapper) continue;   // (as the game draws it)
     const int s = kKinds[k].half ? 2 : 1;
     const int cx = t.cx / s, cy = t.cy / s;   // its cell (half tracks: the one it's in, or the first of the two)
     switch (k) {
       case kKShip: {   // whole or halves (its sideways step): in its cell and the one it came from
         if (!Shows(cx, cy, k) && !Shows(cx - 1, cy, k) && !Shows(cx + 1, cy, k)) break;   // (exploding ...)
-        // the ship from a shallower run-ahead: every ship character on this (deeper) screen hidden
+        // the ship from a shallower run-ahead: every ship character in the grid on this (deeper) screen hidden (only
+        // there: the C16's status line shows the lives with the ship's character)
         if (g_ship_from_on && g_ship_from.live) {
           for (int c = 0; c < g_c->Cells(); ++c)
-            if (Shows(c % g_c->cols, c / g_c->cols, k)) g_swap[c] = true;
+            if (InGrid(c % g_c->cols, c / g_c->cols) && Shows(c % g_c->cols, c / g_c->cols, k)) g_swap[c] = true;
         } else {
           for (int dx = -1; dx <= 1; ++dx) Hide(cx + dx, cy, k);
         }
-        draws[nd++] = {i, kShip, kGreen};
+        draws[nd++] = {i, kShip, g_c->ship_color};
         break;
       }
       case kKBullet: {
@@ -260,17 +303,17 @@ void Render(lr::Frame& out, double clock) {
       case kKBottomZapper: {   // the lane's zapper characters (whole or halves) all hidden; the whole one drawn
         bool any = false;
         for (int n = 0; n < (k == kKLeftZapper ? g_c->rows : g_c->cols); ++n) {
-          const int x = k == kKLeftZapper ? 0 : n, y = k == kKLeftZapper ? n : kZapperRow;
+          const int x = k == kKLeftZapper ? 0 : n, y = k == kKLeftZapper ? n : ZapperRow();
           if (Shows(x, y, k)) { g_swap[y * g_c->cols + x] = true; any = true; }
         }
-        if (any) draws[nd++] = {i, k == kKLeftZapper ? kLeftZapper : kBottomZapper, kCyan};
+        if (any) draws[nd++] = {i, k == kKLeftZapper ? kLeftZapper : kBottomZapper, g_c->zapper_color};
         break;
       }
       case kKCameloid: {   // (two half characters while it steps: its cell and the one beside)
         if (!Shows(cx, cy, k) && !Shows(cx - 1, cy, k) && !Shows(cx + 1, cy, k)) break;
         for (int dx = -1; dx <= 1; ++dx) Hide(cx + dx, cy, k);
-        const bool left = g_c->ram()[0x1B80 + (i - kFirstCameloid + 1)] & 0x40;
-        draws[nd++] = {i, left ? kLeftCameloid : kCameloid, kYellow};
+        const bool left = g_c->ram()[g_c->a->cameloid_color + (i - kFirstCameloid + 1)] & 0x40;
+        draws[nd++] = {i, left ? kLeftCameloid : kCameloid, g_c->cameloid_color};
         break;
       }
       default: {   // laser head, droids, bombs: one cell, as itself
@@ -310,3 +353,6 @@ void Install() { mxview::Install(&mxview::kVic20); }
 namespace mx64view {
 void Install() { mxview::Install(&mxview::kC64); }
 }  // namespace mx64view
+namespace mx16view {
+void Install() { mxview::Install(&mxview::kC16); }
+}  // namespace mx16view

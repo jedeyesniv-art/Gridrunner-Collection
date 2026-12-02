@@ -11,7 +11,7 @@ program per game (separate processes).
 | Game | Source | What we ship |
 |---|---|---|
 | Gridrunner (1982) | C64, VIC-20 (HES cart), Atari 8-bit images | emulated (VICE / Atari800) + native VIC-20 and C64 "enhanced" |
-| Matrix (1983) | C64 (mwenge's original), VIC-20, C16 | emulated + native VIC-20 and C64 |
+| Matrix (1983) | C64 (mwenge's original), VIC-20, C16 | emulated + native VIC-20, C64 and C16 |
 | Voidrunner (1987) | C16, C64 tape, ZX Spectrum (MSX parked) | emulated (VICE / Fuse) + native C16 and C64 |
 | Super Gridrunner (ST) | Llamatron's ST machine (C:\LlamatronRecomp), SGR only | sgr.exe |
 | Gridrunner++ | Frogacuda's Enhanced Edition (fetched source + our patches) | grpp\, Standard + Arse on Fire |
@@ -64,7 +64,8 @@ matrix-c16.zip, voidrunner-c16.zip, Voidrunner_C64_EN.zip, Voidrunner_ZX-Spectru
   the Deck). Its userdata\ is its own - kept on every refresh. Never publish it (it holds the games).
 
 ## Testing kit
-- `build/retro8.exe --game=<id> --headless --frames=N --userdata=logs/x --press=F:b:30 --shot=F:x.bmp`; --list.
+- `build/retro8.exe --game=<id> --headless --frames=N --userdata=logs/x --press=F:b:30 --shot=F:x.bmp`; --list;
+  --pcprof=F0:F1:<csv> (native C16: CPU cycles by address).
   Native extras: --trace=F0:F1:<hex,...>:<csv> (bytes every frame), --passlog=<pc>:<csv>, --picdump=F0:F1:N:<raw>,
   --stick=F:x,y[:len], --dpad=, --fn=F:fire|start (the real pad path), --poke=F:addr:val, --set=key=value,
   --savestate=F / --loadstate=F (saved AFTER frame F, loaded BEFORE it: load at F + 1).
@@ -83,3 +84,4 @@ matrix-c16.zip, voidrunner-c16.zip, Voidrunner_C64_EN.zip, Voidrunner_ZX-Spectru
   started, and hosted (our menu over a frozen process; the GR2018 / Revolution helpers; the Revolution audit).
 - "Play folder": packaging, and the Steam Deck tests (gamescope shows the newest mapped window; GR++ desktop GL).
 - "Native Voidrunner C16": c16lite (TED timing, DMA lines, palette, sound) and the C16 addresses.
+- "Native Matrix C16": c16lite as a Plus/4, the packed start, our disassembly (C64 label -> C16 address).

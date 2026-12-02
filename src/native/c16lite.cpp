@@ -90,6 +90,7 @@ bool (*g_keys)(unsigned) = nullptr;
 Timing g_time = kPal;
 const uint32_t* g_pal = kPalPal;
 uint16_t g_mask = 0x3FFF;
+uint64_t* g_pc_profile = nullptr;   // (tests: SetPcProfile)
 
 // ---- the TED's sound (VICE's ted-sound.c, after SDL-YAPE: GPL-2) -------------------------------------------------
 // Two square voices (voice 2 or noise), each a 10-bit counter at the double clock / 8 toggling its output when it
@@ -361,7 +362,8 @@ void InjectProgram() {
   g.prg_pending = false;
   const uint16_t at = uint16_t(g_prg[0] | g_prg[1] << 8), end = uint16_t(at + g_prg.size() - 2);
   for (size_t i = 2; i < g_prg.size(); ++i) g.ram[uint16_t(at + i - 2) & g_mask] = g_prg[i];
-  for (int p : {0x2D, 0x2F, 0x31}) { g.ram[p] = uint8_t(end); g.ram[p + 1] = uint8_t(end >> 8); }
+  // (BASIC's variable pointers, and the KERNAL LOAD's end address $9D / $9E - Matrix's relocator copies down from it)
+  for (int p : {0x2D, 0x2F, 0x31, 0x9D}) { g.ram[p] = uint8_t(end); g.ram[p + 1] = uint8_t(end >> 8); }
   const char run[] = {'R', 'U', 'N', 13};
   for (int i = 0; i < 4; ++i) g.ram[0x0527 + i] = uint8_t(run[i]);   // (the keyboard buffer, its count at $EF)
   g.ram[0xEF] = 4;
@@ -462,6 +464,10 @@ void SetNtsc(bool ntsc) {
 }
 void SetRam64K(bool plus4) { g_mask = plus4 ? 0xFFFF : 0x3FFF; }
 const Timing& Time() { return g_time; }
+int FrameCpuCycles() {
+  MakeLineTable();
+  return FrameCpu();
+}
 
 bool Load(const std::string& prg, std::string* err) {
   if (!LoadRoms(err)) return false;
@@ -496,7 +502,11 @@ bool Load(const std::string& prg, std::string* err) {
   // the game's own code runs (the CPU out of the ROMs at a frame's end).
   const bool quiet = g_quiet;
   g_quiet = true;
-  for (int f = 0; f < 900 && (g.prg_pending || g.cpu.pc >= 0x8000) && !g.cpu.jammed; ++f) RunFrame();
+  int f = 0;
+  for (; f < 900 && (g.prg_pending || g.cpu.pc >= 0x8000) && !g.cpu.jammed; ++f) RunFrame();
+  if (g.cpu.jammed || f == 900)
+    std::fprintf(stderr, "c16lite: %s at $%04X after %d frames\n", g.cpu.jammed ? "CPU jammed" : "program not started",
+                 g.cpu.pc, f);
   g_quiet = quiet;
   SndInit();
   SyncSound();
@@ -544,6 +554,12 @@ void RunFrame() {
       g.last_line = line;
     }
   };
+  if (g.cpu.jammed) {   // (once: an opcode our 6502 hasn't - the address and the byte)
+    static uint16_t told = 0;
+    if (told != g.cpu.pc + 1u)
+      std::fprintf(stderr, "c16lite: CPU jammed at $%04X (opcode $%02X)\n", g.cpu.pc, Read(nullptr, g.cpu.pc));
+    told = uint16_t(g.cpu.pc + 1);
+  }
   while (ran < want && !g.cpu.jammed) {
     if (g.prg_pending && g.cpu.pc == MainVector() && g.cpu.pc >= 0x8000) InjectProgram();
     g.cpu.irq_line = IrqLine();
@@ -560,7 +576,9 @@ void RunFrame() {
       g.pass_real = 0;
     }
     const bool was_irq = g.in_irq;
+    const uint16_t step_pc = g.cpu.pc;
     const int n = m6502::Step(g.cpu, kBus);
+    if (g_pc_profile) g_pc_profile[(was_irq || takes_irq ? 0x10000u : 0u) + step_pc] += uint64_t(n);
     if (takes_irq) {
       g.in_irq = true;
       g.irq_sp = g.cpu.s;
@@ -741,6 +759,7 @@ bool LoadState(const std::vector<uint8_t>& in) {
   Render();
   return true;
 }
+void SetPcProfile(uint64_t* counts) { g_pc_profile = counts; }
 bool Jammed(uint16_t* pc) {
   if (pc) *pc = g.cpu.pc;
   return g.cpu.jammed;

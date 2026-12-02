@@ -43,6 +43,10 @@ const std::vector<Version>& All() {
       // VICE's libretro build injects a .prg into RAM, leaving $9D/$9E unset, and it hangs after RUN).
       {"matrix_c16", "matrix", "Matrix (C16 / Plus/4)", System::C16, {"matrix-c16.zip"},
        {{"vice_plus4_model", "PLUS4 PAL"}, {"vice_joyport", "1"}}, true, {}, false, 1, /*pal_only*/ true},
+      // Native (emulation++): the same program on our 6502 in c16lite as a Plus/4 (64K: its relocator copies it under
+      // $FD00), the end-of-load pointer $9D / $9E set as a LOAD sets it; joystick port 1. PAL only (as VICE's).
+      {"matrix_c16_native", "matrix", "Matrix (C16 / Plus/4, enhanced)", System::C16, {"matrix-c16.zip"}, {}, false,
+       {}, true, 1, /*pal_only*/ true},
       {"voidrunner_c16", "voidrunner", "Voidrunner (C16)", System::C16, {"voidrunner-c16.zip"},
        {{"vice_plus4_model", "C16 PAL"}, {"vice_joyport", "1"}}},
       // Native (emulation++): the same program (= mwenge's original) on our 6502 in c16lite (a C16: 16K, the real
@@ -110,6 +114,7 @@ bool FillBox(const Version& v, int pic_w, int pic_h, Box* box) {
       {"matrix_c64", {320, 200, 0, 0, 320, 184}},
       {"gridrunner_c64_native", {384, 272, 32, 36, 320, 184}},  // (c64lite's picture: the screen at 32, 36)
       {"matrix_c64_native", {384, 272, 32, 36, 320, 184}},
+      {"matrix_c16_native", {384, 272, 32, 36, 320, 200}},   // (25 rows: the C16's grid is 2 rows taller)
       // 22 characters of 16: the zapper's lane on the left, the grid to the right edge - 16 black on the right to
       // balance it, and 5 above and below (owner); past the picture is black. The HES cartridge moves the screen
       // when play starts (LDA #$03 / STA $9000 at $AE01: the VIC's horizontal origin, NTSC 5 / PAL 12 by the KERNAL),
@@ -140,6 +145,7 @@ uint16_t NativeFreeRoutine(const Version& v) {
   // instead of ~68, some frames 9.
   if (std::string(v.id) == "matrix_vic20_native") return 0x2683;
   if (std::string(v.id) == "matrix_c64_native") return 0x86DF;   // (the C64's b86DF: the same routine, 19 rows)
+  if (std::string(v.id) == "matrix_c16_native") return 0x16FF;   // (the C16's: the same routine, 21 rows)
   return 0;
 }
 
@@ -168,6 +174,14 @@ bool NativePassClock(const Version& v, uint16_t* pc, int* cycles, bool* follow) 
   if (std::string(v.id) == "matrix_c64_native") {
     *pc = 0x83C4;
     *cycles = 188;
+    return true;
+  }
+  // Matrix C16 (Aaron Liddiment's conversion): its main loop $135D (8 JSRs: the C64's 7 + a colour cycle). Over
+  // 10,600 busy PAL frames (two seeds), the laser's redraw free: 297 cycles a pass on average (median 269), the same
+  // on both seeds - fixed, as the C64's.
+  if (std::string(v.id) == "matrix_c16_native") {
+    *pc = 0x135D;
+    *cycles = 297;
     return true;
   }
   // Voidrunner C64: its main loop $6350 (4 JSRs - ships every 64 passes, shots 24, enemies 48 - and the life-over
@@ -232,9 +246,21 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr) {
     *y_addr = 0x0B;
     return true;
   }
-  if (id == "matrix_c16") {   // (no disassembly: found by a RAM diff - $16 counts 19 -> 1 going left, $17 23 -> 7 up)
+  if (id == "matrix_c16" || id == "matrix_c16_native") {   // ($16 / $17: the C16 conversion's previousShipX/YPosition)
     *x_addr = 0x16;
     *y_addr = 0x17;
+    return true;
+  }
+  return false;
+}
+
+// Matrix C16 enhanced: everything but the zappers drawn as the game draws it, from run-ahead's picture - and the game
+// moves a lot in a frame (a shot ~20 px), so a wrong guess shows: ship steps shown then taken back in 800 busy frames
+// 19 at run-ahead 3, 1 at 1, 0 at 0. Owner (2026-12-02): 1 "feels best".
+bool OwnRunAhead(const Version& v, const char** key, int* frames) {
+  if (std::string(v.id) == "matrix_c16_native") {
+    *key = "run_ahead_matrix_c16";
+    *frames = 1;
     return true;
   }
   return false;

@@ -13,6 +13,10 @@
 - All committed (latest: the native Voidrunner C16, then these notes). Local git only, no remote.
 
 ## Next (owner to pick)
+0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only
+   the zappers glide), grid stick, even pace, its own run-ahead 1, save states. Owner: "much better but still a little
+   odd" - more play to find what; a shot seemed to kill a droid beside it once (check against VICE if it recurs);
+   cameloid levels unseen in tests.
 1. Native Voidrunner C16 polish, if the owner wants more after playing it: NTSC runs 1.6% fast against VICE (PAL is
    exact) - tune the NTSC line timing; the Deck test of it.
 2. Release prep: licence notices for the outside code (Musashi, touchHLE (MPL-2.0), Frogacuda's code (0BSD), reSID /

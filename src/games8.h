@@ -69,6 +69,9 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr);
 // Native versions whose ship we can steer directly (setting ship_control = direct: the stick moves it at its own
 // speed, the game follows - vr64view::SetPilot).
 bool NativePilot(const Version& v);
+// A version with its own run-ahead setting (*key, default *frames) instead of the shared run_ahead - false: shared.
+// Such a version draws its ship as the game does (no ship run-ahead: ship_ahead isn't offered).
+bool OwnRunAhead(const Version& v, const char** key, int* frames);
 // Native versions whose sequences before play can be skipped (setting skip_intros): fire let go while the game
 // isn't being played fast-forwards the machine to its main loop - the start of a game, a level's intro; not a death
 // (busy != 0: the explosion - but a level's end, level_end != 0, is skipped, fly-away and all), the respawn after it

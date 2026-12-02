@@ -23,6 +23,8 @@
 //   --glide=F:N:<prefix>                  (headless) after frame F, N pictures through that frame (<prefix>K.bmp):
 //                                         the enhanced renderer's in-between moments
 //   --framelog=F0:F1:<file.csv>           (headless) per frame: pixels changed, first / last changed row
+//   --pcprof=F0:F1:<file.csv>             (native C16, headless) CPU cycles by instruction address over frames F0..F1:
+//                                         "pc,irq,cycles", busiest first
 //   --passlog=<hex pc>:<file.csv>         (native) each pass of the loop at pc: "frame,cpu_cycles"
 //   --poke=F:<hex addr>:<hex value>        (native C64, headless) write a RAM byte before frame F runs (tests)
 //   --wav=<file.wav>                  (headless) dump the audio
@@ -98,6 +100,9 @@ run_ahead = 3
 # ... and for the ship itself (0..run_ahead): the player's own moves guessed less far ahead - fewer steps shown and
 # then taken back when the stick changes.
 ship_ahead = 1
+# Matrix C16 enhanced: its own run-ahead (0..5; the menu's Run-ahead sets this one while it plays) - the game moves so
+# much in a frame that deeper guesses show the ship stepping back when the stick changes.
+run_ahead_matrix_c16 = 1
 # Gridrunner VIC-20 enhanced: the original slows to half speed, lurching, while its laser sweeps (the beam's redraw
 # eats the CPU); removed = that redraw takes no time - the same game at an even speed. original = as the VIC-20 did.
 laser_slowdown = removed
@@ -158,6 +163,8 @@ const Ops kOpsVic20{[](uint16_t pc, int cycles, bool) { vic20lite::SetPassClock(
                     vic20lite::SetPassLog};
 const Ops kOpsC16{c16lite::SetPassClock, c16lite::SetFreeRoutine, c16lite::SyncCount, c16lite::SyncSound,
                   c16lite::RamW, 0x3FFF, c16lite::SetPassLog};
+const Ops kOpsPlus4{c16lite::SetPassClock, c16lite::SetFreeRoutine, c16lite::SyncCount, c16lite::SyncSound,
+                    c16lite::RamW, 0xFFFF, c16lite::SetPassLog};
 // A native machine (src/native): c64lite, vic20lite or c16lite, behind one set of calls.
 struct Native {
   void (*set_ntsc)(bool);
@@ -235,6 +242,14 @@ const Native kC16Voidrunner{
     c16lite::kPicW, c16lite::kPicH, {c16lite::kScreenX, c16lite::kScreenY, 320, 200},
     vr16view::Install, vr16view::Reset, vr16view::Render, c16lite::Snapshot, c16lite::Restore, c16lite::SetQuiet,
     vr16view::Snapshot, vr16view::Restore, vr16view::Reconcile, vr16view::SetShipFrom, &kOpsC16};
+// (a Plus/4: 64K)
+const Native kC16Matrix{
+    c16lite::SetNtsc, c16lite::Load, [] { return c16lite::Time().Fps(); }, 384.0 * 0.936 / 272.0,
+    [](uint16_t b) { c16lite::SetJoystick(g_ver->joy_port, b); }, c16lite::SetKeyboard, c16lite::RunFrame,
+    c16lite::Audio, c16lite::LastFrame, c16lite::SaveState, c16lite::LoadState, c16lite::Peek, c16lite::Clock,
+    c16lite::kPicW, c16lite::kPicH, {c16lite::kScreenX, c16lite::kScreenY, 320, 200},
+    mx16view::Install, mxview::Reset, mxview::Render, c16lite::Snapshot, c16lite::Restore, c16lite::SetQuiet,
+    mxview::Snapshot, mxview::Restore, mxview::Reconcile, mxview::SetShipFrom, &kOpsPlus4};
 const Native* g_m = nullptr;   // the native machine, else null (a libretro core)
 bool IsVic20() { return g_m == &kVic20 || g_m == &kVic20Matrix; }
 bool g_native = false;
@@ -303,7 +318,19 @@ std::vector<uint8_t> g_real, g_real_view, g_ahead, g_ahead_view;
 // the player's own moves guessed less far, so fewer steps shown and taken back (the rest still run_ahead).
 std::vector<uint8_t> g_ship_view;
 int g_ship_n = 0, g_ahead_n = 0;
-int AheadFrames() { return g_native ? int(std::clamp(settings::Num("run_ahead", 3), 0.0, 5.0)) : 0; }
+// The run-ahead setting for this version: its own (games8::OwnRunAhead), else the shared run_ahead.
+const char* RunAheadKey(int* def) {
+  const char* key = "run_ahead";
+  *def = 3;
+  if (g_ver) games8::OwnRunAhead(*g_ver, &key, def);
+  return key;
+}
+int AheadFrames() {
+  if (!g_native) return 0;
+  int def = 3;
+  const char* key = RunAheadKey(&def);
+  return int(std::clamp(settings::Num(key, double(def)), 0.0, 5.0));
+}
 void RunFrame() {
   ApplyCartFixes();
   if (g_native) {   // (the settings may change in the menu)
@@ -907,8 +934,12 @@ void InstallMenu(bool from_launcher) {
   p.Header("PICTURE");
   p.Button("Fullscreen", menu::kToggleFullscreen);
   p.Choice("Scaling", "picture_filter", {"sharp", "smooth"}, {"Sharp pixels", "Smooth (bilinear)"});
-  if (g_ver->native) p.Number("Run-ahead (frames)", "run_ahead", 0.0, 5.0, 1.0, "%.0f", 3.0);
-  if (g_ver->native) p.Number("Run-ahead for the ship", "ship_ahead", 0.0, 5.0, 1.0, "%.0f", 1.0);
+  if (g_ver->native) {
+    int def = 3;
+    const char* key = emu::RunAheadKey(&def);   // (a version's own, else the shared one)
+    p.Number("Run-ahead (frames)", key, 0.0, 5.0, 1.0, "%.0f", double(def));
+    if (std::string(key) == "run_ahead") p.Number("Run-ahead for the ship", "ship_ahead", 0.0, 5.0, 1.0, "%.0f", 1.0);
+  }
   {
     uint16_t pc = 0;
     int cycles = 0;
@@ -955,6 +986,9 @@ int main(int argc, char** argv) {
   struct Poke { int frame; uint16_t addr; uint8_t value; };
   std::vector<Poke> pokes;
   uint16_t passlog_pc = 0;
+  int pcprof0 = -1, pcprof1 = -1;
+  std::string pcprof_file;
+  static std::vector<uint64_t> pcprof;
   // --trace=F0:F1:<addr,addr,...>:<file.csv>  (headless) those bytes every frame from F0 to F1 (hex addresses)
   int trace0 = -1, trace1 = -1;
   std::vector<uint16_t> trace_addrs;
@@ -1014,6 +1048,13 @@ int main(int argc, char** argv) {
     }
     else if (a.rfind("--savestate=", 0) == 0) savestates.push_back(frame_file("--savestate="));
     else if (a.rfind("--ramdump=", 0) == 0) ramdumps.push_back(frame_file("--ramdump="));
+    else if (a.rfind("--pcprof=", 0) == 0) {
+      const std::string v = val("--pcprof=");
+      const size_t c1 = v.find(':'), c2 = v.find(':', c1 + 1);
+      pcprof0 = std::atoi(v.substr(0, c1).c_str());
+      pcprof1 = std::atoi(v.substr(c1 + 1, c2 - c1 - 1).c_str());
+      pcprof_file = fs::absolute(v.substr(c2 + 1)).string();
+    }
     else if (a.rfind("--passlog=", 0) == 0) {
       const std::string v = val("--passlog=");
       passlog_pc = uint16_t(std::strtoul(v.substr(0, v.find(':')).c_str(), nullptr, 16));
@@ -1139,13 +1180,14 @@ int main(int argc, char** argv) {
     const bool vic20 = g_ver->system == games8::System::Vic20, matrix = std::string(g_ver->game) == "matrix";
     const bool voidrunner = std::string(g_ver->game) == "voidrunner";
     const bool c16 = g_ver->system == games8::System::C16;
-    emu::g_m = c16          ? &emu::kC16Voidrunner
+    emu::g_m = c16          ? (matrix ? &emu::kC16Matrix : &emu::kC16Voidrunner)
                : vic20      ? (matrix ? &emu::kVic20Matrix : &emu::kVic20)
                : voidrunner ? &emu::kC64Voidrunner
                             : (matrix ? &emu::kC64Matrix : &emu::kC64);
     vic20lite::SetRomDir((base / "roms" / "vic20").string());
     c64lite::SetRomDir((base / "roms" / "c64").string());
     c16lite::SetRomDir((base / "roms" / "c16").string());
+    c16lite::SetRam64K(c16 && matrix);
     emu::g_m->set_keyboard(KeyHeld);
     emu::g_m->set_ntsc(UseNtsc());
     emu::g_m->view_install();
@@ -1209,6 +1251,21 @@ int main(int argc, char** argv) {
           if (f == flog1) std::fclose(ff), ff = nullptr;
         }
         prev = fr.pixels;
+      }
+      if (pcprof0 >= 0 && emu::g_native && (emu::g_m == &emu::kC16Matrix || emu::g_m == &emu::kC16Voidrunner)) {
+        if (f + 1 == pcprof0) pcprof.assign(0x20000, 0), c16lite::SetPcProfile(pcprof.data());
+        if (f == pcprof1) {
+          c16lite::SetPcProfile(nullptr);
+          std::vector<uint32_t> idx;
+          for (uint32_t k = 0; k < pcprof.size(); ++k)
+            if (pcprof[k]) idx.push_back(k);
+          std::sort(idx.begin(), idx.end(), [](uint32_t a, uint32_t b) { return pcprof[a] > pcprof[b]; });
+          if (FILE* pf = std::fopen(pcprof_file.c_str(), "w")) {
+            std::fprintf(pf, "pc,irq,cycles\n");
+            for (uint32_t k : idx) std::fprintf(pf, "%04X,%u,%llu\n", k & 0xFFFF, k >> 16, (unsigned long long)pcprof[k]);
+            std::fclose(pf);
+          }
+        }
       }
       for (auto& s : ramdumps)   // the machine's 64K as its CPU sees it (Fuse: llama_fuse_peek)
         if (s.frame == f) {

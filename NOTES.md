@@ -766,3 +766,13 @@ sections in the order the work was done.
 - Launcher: an emulated version with a native twin (same game and machine) is dropped from the panel (std::erase_if
   in the Versions build), so each panel lists our machines only - Voidrunner MSX (parked, no twin) would still show.
   games8 names: natives plain, the emulated "..., emulated" (retro8 --list, window titles).
+
+## 8-bit loudness (2026-12-02, owner: "normalise the volume across the 8bit games and reduce the volume generally")
+- retro8 now calls volume::Init with the version id (was "retro8": unknown, gain 1 - every version as made). Measured
+  (tools from C:\Tempest2k: loudness.py, BS.1770; 90 s busy play, busy_input.py 300 6000 11, --fn start / fire to
+  begin, seconds 10-100), LUFS as made: GR VIC-20 -12.7, Matrix VIC-20 -13.5, Voidrunner C64 -15.0, GR C64 -15.5,
+  Voidrunner C16 -21.1, Matrix C64 -22.8, Matrix C16 -22.9, GR Atari -23.0 (emulated twins within 0.6 dB, except
+  atari800's Atari: -27.0; the emulated Matrix C16 run never left its loader - given the native's value).
+- All brought to k8Bit = -23 LUFS (the quietest native's level: nothing of ours raised, the limiter never engaged).
+  Gains: GR VIC-20 x0.31, Matrix VIC-20 x0.33, Voidrunner C64 x0.42, GR C64 x0.40, Voidrunner C16 x0.80, the
+  rest ~x1. The rest of the collection stays at kTarget (-20.44), so the 8-bit games now sit ~2.5 dB under it.

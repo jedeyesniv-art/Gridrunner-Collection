@@ -1264,7 +1264,7 @@ int main(int argc, char** argv) {
   settings::SetDefaultText(kDefaults);
   settings::Load((udir / "retro8_settings.txt").string());
   for (auto& [k, v] : sets) settings::Set(k, v);
-  volume::Init(udir, "retro8");
+  volume::Init(udir, g_ver->id);   // (each version its own measured level)
   InstallControls();
   InstallMenu(from_launcher);
   menu::SetSlotInfo([&] { return SlotInfo(udir); });

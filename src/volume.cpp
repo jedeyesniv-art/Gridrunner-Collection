@@ -18,10 +18,12 @@ namespace {
 // a minute of play with the music on, logs/loud/, 2026-11-18). The gain brings it to kTarget (at most kMaxGainDb).
 // Measured spread: TxK -11.0, T81 -19.2, T3K -21.5, T2K -27.6 (16.6 dB). -16 is near the modern games (TxK; Space
 // Giraffe and Tempest 4000 can't be changed on the Deck), so the old ones are raised more than TxK is lowered.
+constexpr float k8Bit = -23.f;   // the 8-bit versions' level (LUFS; below)
 // (Now -20.44: T2K x2.28, T3K x1.14, T81 x0.87, TxK x0.34.)
 struct Measured {
   const char* game;
   float lufs;
+  float target = 0;   // its own level (LUFS), else 0: kTarget
 };
 const Measured kMeasured[] = {
     {"t2k", -27.59f},   // frames 2200-6600 (level 1 onwards), peak -12.0 dBFS
@@ -29,6 +31,26 @@ const Measured kMeasured[] = {
     {"t81", -19.18f},   // frames 720-5400 (MAME, from the first credit), peak -8.0
     {"txk", -10.96f},   // frames 2800-5400 (level 1), peak 0.0
     {"sgr", -17.7f},    // Super Gridrunner: Llamasoft on the Atari's measurement of its play (gated, BS.1770)
+    // The 8-bit versions (retro8, by version id; 2026-12-02, owner: "normalise the volume across the 8bit games and
+    // reduce the volume generally"): 90 s of busy play each (tools/busy_input.py 300 6000 11, frames 600-6000), all
+    // brought to k8Bit - our quietest one's level, so none of ours is raised (the VIC-20 ones come down ~10 dB; only
+    // the hidden emulated Atari goes up). Spread as made: 10.3 dB. (--wav records before the gain.)
+    {"gridrunner_c64_native", -15.49f, k8Bit},   // peak -5.1
+    {"gridrunner_c64", -15.25f, k8Bit},
+    {"gridrunner_vic20_native", -12.69f, k8Bit},   // peak -4.6
+    {"gridrunner_vic20_cart", -13.00f, k8Bit},
+    {"gridrunner_a8_native", -23.01f, k8Bit},   // peak -12.0 (ours: 4 dB over atari800's)
+    {"gridrunner_a8", -27.02f, k8Bit},
+    {"matrix_c64_native", -22.80f, k8Bit},
+    {"matrix_c64", -22.97f, k8Bit},
+    {"matrix_vic20_native", -13.53f, k8Bit},
+    {"matrix_vic20", -13.63f, k8Bit},
+    {"matrix_c16_native", -22.92f, k8Bit},
+    {"matrix_c16", -22.92f, k8Bit},   // (not measured: as the native)
+    {"voidrunner_c16_native", -21.08f, k8Bit},
+    {"voidrunner_c16", -21.60f, k8Bit},
+    {"voidrunner_c64_native", -14.96f, k8Bit},   // peak -3.0
+    {"voidrunner_c64", -15.60f, k8Bit},
 };
 // The owner found -16 a little hot and chose 60% master as normal (2026-11-18): -16 + 20 log10(0.6) = -20.44, so
 // master 100% is that level now and the master volume goes up to 150% from there.
@@ -59,7 +81,8 @@ inline float Limit(float y) {
 
 float Normalise(const char* game) {
   for (const Measured& m : kMeasured)
-    if (std::strcmp(m.game, game) == 0) return std::pow(10.f, std::fmin(kTarget - m.lufs, kMaxGainDb) / 20.f);
+    if (std::strcmp(m.game, game) == 0)
+      return std::pow(10.f, std::fmin((m.target != 0 ? m.target : kTarget) - m.lufs, kMaxGainDb) / 20.f);
   return 1.f;
 }
 

@@ -43,7 +43,11 @@ target_include_directories(zlib_inflate PUBLIC third_party/zlib)
 target_compile_options(zlib_inflate PRIVATE -w)
 add_executable(retro8 WIN32 src/retro8_main.cpp src/games8.cpp src/stick.cpp src/lr_host.cpp src/unzip.cpp src/native/c64lite.cpp
   src/native/gr64_view.cpp src/native/vic20lite.cpp src/native/vicsound.cpp src/native/gr20_view.cpp
-  src/native/mx_view.cpp src/native/vr64_view.cpp src/native/c16lite.cpp src/native/vr16_view.cpp)
+  src/native/mx_view.cpp src/native/vr64_view.cpp src/native/c16lite.cpp src/native/vr16_view.cpp
+  src/native/atarilite.cpp src/native/gra8_view.cpp)
+# atarilite's OS ROM: AltirraOS XL (Avery Lee, permissive licence) as atari800 carries it, compiled in.
+add_library(altirraos STATIC third_party/atari800/atari800/src/roms/altirraos_xl.c)
+target_include_directories(altirraos PRIVATE src/native/a8os)
 # vic20lite runs the VIC-20's own ROMs: VICE's copies (fetched with vice-libretro), next to the program in roms/vic20.
 file(COPY third_party/vice-libretro/vice/data/VIC20/kernal.901486-06.bin
           third_party/vice-libretro/vice/data/VIC20/kernal.901486-07.bin
@@ -60,7 +64,7 @@ file(COPY third_party/vice-libretro/vice/data/PLUS4/kernal-318004-05.bin
           third_party/vice-libretro/vice/data/PLUS4/kernal-318005-05.bin
           third_party/vice-libretro/vice/data/PLUS4/basic-318006-01.bin
      DESTINATION ${CMAKE_BINARY_DIR}/roms/c16)
-target_link_libraries(retro8 PRIVATE common zlib_inflate m6502 resid opengl32 winmm)
+target_link_libraries(retro8 PRIVATE common zlib_inflate m6502 resid altirraos opengl32 winmm)
 
 # gridrunner.exe (GridrunnerCollection.exe in the play folder): the launcher - picks a game and starts its program
 # (retro8.exe --game=<version>) or Steam.

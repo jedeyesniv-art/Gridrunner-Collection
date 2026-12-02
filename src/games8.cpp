@@ -27,6 +27,9 @@ const std::vector<Version>& All() {
        {"gridrunner-vic20-cart.prg"}, {}, false, {}, true, 1},
       {"gridrunner_a8", "gridrunner", "Gridrunner (Atari 8-bit)", System::Atari8, {"gridrunner-atari8.zip", "gridrunner.xex"},
        {{"atari800_system", "800XL (64K)"}, {"atari800_internalbasic", "disabled"}, {"atari800_ntscpal", "PAL"}}},
+      // Native (emulation++): the same disk booted on our 6502 in atarilite (an 800XL with AltirraOS); joystick 1.
+      {"gridrunner_a8_native", "gridrunner", "Gridrunner (Atari 8-bit, enhanced)", System::Atari8,
+       {"gridrunner-atari8.zip"}, {}, false, {}, true, 1},
       {"matrix_c64", "matrix", "Matrix (Commodore 64)", System::C64, {"matrix-c64.prg"},
        {{"vice_c64_model", "C64 PAL auto"}, {"vice_joyport", "1"}}},
       // Native (emulation++): the same program on our 6502 in c64lite (as Gridrunner's); joystick port 1 ($DC01).
@@ -70,13 +73,6 @@ const std::vector<Version>& All() {
       // of the last). Fire = joystick button 1 (RetroPad A), as Space.
       {"voidrunner_msx", "voidrunner", "Voidrunner (MSX)", System::Msx, {"voidrunner-msx.rom"},
        {{"bluemsx_msxtype", "MSX - C-BIOS"}}, false, {{0xFCAF, 2, "20", 50}}},
-      // ZX Spectrum (Fuse): a zip of zips (TAP, TZX, TZX [a], Z80) - the TZX, the original tape, loaded fast.
-      {"voidrunner_zx", "voidrunner", "Voidrunner (ZX Spectrum)", System::Spectrum, {"Voidrunner_ZX-Spectrum_EN.zip"},
-       {{"fuse_machine", "Spectrum 48K"}}, false,
-       // $8278: 0 on its menu, 1 from the start of a game to GAME OVER; $9C0F: the lives digit's character ($B5 = 5
-       // ... $B1 on the last life, $B0 only at GAME OVER) - found by RAM diffs (retro8 --ramdump). The menu comes back
-       // with KEYBOARD chosen: 2 each time; any key (not fire) leaves GAME OVER.
-       {{0x8278, 0, "20"}, {0x9C0F, 0xB0, " "}}},
   };
   return v;
 }
@@ -127,6 +123,7 @@ bool FillBox(const Version& v, int pic_w, int pic_h, Box* box) {
       {"gridrunner_vic20_native", {416, 232, 32, 19, 368, 178}},   // (vic20lite's picture: the screen at 32, 24)
       {"matrix_vic20_native", {416, 232, 32, 24, 352, 184}},   // (the whole 22 x 23 screen, as VICE's borderless)
       {"gridrunner_a8", {336, 240, 8, 24, 320, 176}},           // (the 320 x 192 playfield's top 22 rows)
+      {"gridrunner_a8_native", {336, 240, 8, 24, 320, 176}},    // (atarilite's picture: as atari800's)
   };
   for (const auto& b : boxes)
     if (std::string(v.id) == b.id && b.box.pic_w == pic_w && b.box.pic_h == pic_h) { *box = b.box; return true; }
@@ -158,6 +155,14 @@ bool NativePassClock(const Version& v, uint16_t* pc, int* cycles, bool* follow) 
   if (std::string(v.id) == "gridrunner_vic20_native") {
     *pc = 0xA208;
     *cycles = 228;
+    return true;
+  }
+  // Gridrunner Atari 8-bit: MainGameLoop $3543 (9 JSRs, JMP back; everything steps by passes - the ship every 144,
+  // the zappers 288, the droids 160, the laser's head 32). Over 6000 frames of busy play (two seeds), NTSC and PAL
+  // alike: 370 cycles a pass on average (median 339; UpdatePods' screen scan up to ~3,000) - 51 passes an NTSC frame.
+  if (std::string(v.id) == "gridrunner_a8_native") {
+    *pc = 0x3543;
+    *cycles = 370;
     return true;
   }
   // Matrix VIC-20: MainGameLoop $2343 (7 JSRs, JMP back; everything steps by passes - the ship and zappers on
@@ -236,7 +241,7 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr) {
     *y_addr = 0x07;
     return true;
   }
-  if (id == "gridrunner_a8") {   // previousX/YPosition
+  if (id == "gridrunner_a8" || id == "gridrunner_a8_native") {   // previousX/YPosition
     *x_addr = 0x81;
     *y_addr = 0x82;
     return true;

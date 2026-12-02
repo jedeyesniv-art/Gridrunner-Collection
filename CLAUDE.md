@@ -10,9 +10,9 @@ program per game (separate processes).
 ## The series and where each game comes from
 | Game | Source | What we ship |
 |---|---|---|
-| Gridrunner (1982) | C64, VIC-20 (HES cart), Atari 8-bit images | emulated (VICE / Atari800) + native VIC-20 and C64 "enhanced" |
+| Gridrunner (1982) | C64, VIC-20 (HES cart), Atari 8-bit images | emulated (VICE / Atari800) + native VIC-20, C64 and Atari "enhanced" |
 | Matrix (1983) | C64 (mwenge's original), VIC-20, C16 | emulated + native VIC-20, C64 and C16 |
-| Voidrunner (1987) | C16, C64 tape, ZX Spectrum (MSX parked) | emulated (VICE / Fuse) + native C16 and C64 |
+| Voidrunner (1987) | C16, C64 tape (ZX Spectrum removed - owner: "pretty bad"; MSX parked) | emulated (VICE) + native C16 and C64 |
 | Super Gridrunner (ST) | Llamatron's ST machine (C:\LlamatronRecomp), SGR only | sgr.exe |
 | Gridrunner++ | Frogacuda's Enhanced Edition (fetched source + our patches) | grpp\, Standard + Arse on Fire |
 | Gridrunner Revolution | Steam 27810 | link + our d3d9 helper + our menu over it |
@@ -45,7 +45,7 @@ program per game (separate processes).
 ## Game files here (not in git)
 gridrunner-c64.zip (+ gridrunner-c64.prg = mwenge's original, for the native port), gridrunner-vic20-cart.prg (the
 HES cartridge), gridrunner-atari8.zip, matrix-c64.prg (mwenge's original; the TOSEC t64 hangs), matrix-vic20.zip,
-matrix-c16.zip, voidrunner-c16.zip, Voidrunner_C64_EN.zip, Voidrunner_ZX-Spectrum_EN.zip, "Llamatron ST.msa"
+matrix-c16.zip, voidrunner-c16.zip, Voidrunner_C64_EN.zip (Voidrunner_ZX-Spectrum_EN.zip: no longer used), "Llamatron ST.msa"
 (Super Gridrunner's disk). art/gr2018 title.png etc. ARE in git (the owner's art picks).
 
 ## Layout and build
@@ -55,8 +55,8 @@ matrix-c16.zip, voidrunner-c16.zip, Voidrunner_C64_EN.zip, Voidrunner_ZX-Spectru
   Cores: `bash tools/build_cores.sh` (MinGW, LDFLAGS=-static) -> build\cores\*.dll. Gridrunner iOS: tools/get_grios.sh.
 - Sources: tools/get_third_party.sh fetches every pinned source and applies third_party/patches/<name>/.
 - src/launcher*.cpp (launcher: games, versions, Steam helpers, hosted menus), src/retro8_main.cpp + games8.cpp (the
-  version table and per-version rules), src/native/ (m6502, c64lite, vic20lite, c16lite, the views gr64 / gr20 /
-  mx / vr64 / vr16, glide.h), src/sgr/, src/ma/, src/grrev/; shared pieces from C:\Tempest2k (menu, crt, controls,
+  version table and per-version rules), src/native/ (m6502, c64lite, vic20lite, c16lite, atarilite (AltirraOS from
+  third_party/atari800), the views gr64 / gr20 / gra8 / mx / vr64 / vr16, glide.h), src/sgr/, src/ma/, src/grrev/; shared pieces from C:\Tempest2k (menu, crt, controls,
   pads, settings, volume, runlog, lr_host).
 - Art: tools/make_covers.py -> art/panels/<id>.png (3:4, 900x1200, crop or fit - never stretched; GR2018 composed);
   tools/more_art.py -> MORE LLAMASOFT pictures.
@@ -85,3 +85,4 @@ matrix-c16.zip, voidrunner-c16.zip, Voidrunner_C64_EN.zip, Voidrunner_ZX-Spectru
 - "Play folder": packaging, and the Steam Deck tests (gamescope shows the newest mapped window; GR++ desktop GL).
 - "Native Voidrunner C16": c16lite (TED timing, DMA lines, palette, sound) and the C16 addresses.
 - "Native Matrix C16": c16lite as a Plus/4, the packed start, our disassembly (C64 label -> C16 address).
+- "Native Gridrunner Atari 8-bit": atarilite (800XL + AltirraOS, SIO from the .atr, ANTIC / GTIA / POKEY), gra8_view.

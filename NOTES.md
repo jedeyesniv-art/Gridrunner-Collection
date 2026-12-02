@@ -691,3 +691,47 @@ sections in the order the work was done.
   cell; smooth ship 1-2 px a picture (120 Hz picdump), no jumps; save states exact (load at F + 1); 20,000 random
   frames: no jams, ship over every column and row, play through deaths and restarts. Not seen yet: cameloid levels
   (random play doesn't get there).
+
+## Native Gridrunner Atari 8-bit (2026-12-02, owner: "an interesting version")
+- gridrunner_a8_native ("Gridrunner (Atari 8-bit, enhanced)"): gridrunner-atari8.zip's "Grid Runner.atr" on
+  atarilite (src/native/atarilite.{h,cpp}), joystick 1; NTSC default, PAL works (49.86 fps). Launcher: ranks with the
+  C64 natives (after them, table order).
+- The disk: 3 boot sectors (a loader at $0700, init $0714) + mwenge's gridrunner.xex verbatim from byte 384 (segments
+  $2FE7-$40EC, RUNAD $3200); LaunchGame makes itself DOSINI. Display list at $1400: 3 x $70, $42 LMS $1000 (mode 2:
+  the status row), 21 x mode 4, JVB; screen $1000 (40 a row: row 0 status, the grid rows 2..20, the bottom zapper's
+  row 21, the left zapper's column 0); CHBAS $30; colours via the OS shadows; the deferred VBI at $3F00 (SETBV);
+  STICK0 / STRIG0 / CH (any key pauses); POKEY channels 1-4 (AUDCTL 1 = 15 kHz in play). No players / missiles, no
+  DLIs. The game cycles COLOR1's luminance ($A0..$AF) a frame at a time: the status text fades in and out - its own.
+- atarilite: an 800XL (64K, PORTB banking, the self-test ROM at $5000), the OS = AltirraOS XL 3.11 compiled in from
+  third_party/atari800 (roms/altirraos_xl.c, Avery Lee, permissive: keep its notice - release to-do), shim
+  src/native/a8os/atari.h. The disk: SIO answered at AltirraOS's $E7F7 (SIOV $E459 jumps there; its own callers use
+  $E459) from the .atr - read sector / status, Y = DSTATS, as an RTS. Boot unseen and silent (Option held for the
+  first 120 frames, as atari800's "BASIC disabled"; ~31 frames to the game's code). ANTIC per scan line: the display
+  list (blank, JMP / JVB, LMS; modes 2-7 drawn, map modes blank), DMA = 9 refresh + 1 instruction (+2 LMS / jump) +
+  the mode's bytes on its first line (character modes: 8 fewer - atari800's refresh overlap) + the character data each
+  line (modes 2-5); VBI NMI at line 248, DLIs, WSYNC, VCOUNT. GTIA: colours (atari800's NTSC palette formula at its
+  standard preset - the emulated version's picture differs only by its RGB565 rounding), TRIG0, CONSOL (F2-F4), PAL.
+  POKEY: 1.79 MHz cycle-stepped at the frame's end (64 / 15 kHz, fast clocks, 16-bit joins, high-pass, poly 4 / 5 /
+  9 / 17), AC coupled; RANDOM from the poly17 by machine cycle; keyboard code + IRQ. PIA: PORTA sticks, PORTB.
+- Checked against the emulated version (atari800 core, same disk, same presses): title picture identical (palette up
+  to RGB565); main-loop passes per frame at the start of play identical frame for frame (traced $85, the 32-pass
+  counter); sound pitch the same (126 / 30 Hz), level x1.2 of ours raised to match.
+- gra8_view (as gr64_view): ship $81 / $82 (char 3), bullet $87 / $88 while $86 = $FF (chars 9 / $0A), left zapper
+  row $8B (char 2), bottom zapper column $8A (char 4, row 21), laser head $90 / $8F while $91 = $FF (chars 5 / 6),
+  droids $0801.. / $0901.. up to $9B (chars $1F / $3B / $3C), falling pods' screen pointers $0681.. / $06C1.. (char
+  $0B; Hi 0 = none); grid char 1, space 0. Observer at MainGameLoop $3543. Steps: ship 144 passes, zappers 288,
+  droids 160, laser head 32, bullet / pods 64. The view draws the screen from memory at the frame's end (as its
+  tracks); the machine's own picture uses the bytes ANTIC fetched (with run-ahead the zapper showed twice otherwise).
+- Rules: pass clock {$3543, 370} (6000 busy frames, two seeds, NTSC and PAL: mean 369-370, median 339 - stable, fixed;
+  UpdatePods' screen scan makes some passes ~3,000); no free routine; PlayerPos $81 / $82 (grid stick); FillBox
+  320 x 176 at 8, 24 (as the emulated). No intro skip (as the other Gridrunners).
+- Checked: save states exact (load at F + 1); full push = a cell every ~2.8 frames; zapper glide 1-2 px a frame
+  with run-ahead 3. Not yet: the owner's pad test.
+- Owner (2026-12-02): "the ship sprite flickers a little when shooting" - the original's: a shot starts on the ship's
+  cell (a87 / a88 = the ship's), its first step writes the shot ($0A) there, its second the grid - the ship is gone
+  until its own next step (~2.8 frames). gra8_view draws the ship anyway when its cell holds a shot or the grid and
+  the main loop ran within a quarter frame (a death stops the loop: its grid and explosion stay the game's).
+  Firing every 12 frames for 200: ship missing 10 frames on look = original, 0 smooth.
+- Owner: the status line's pulsing is "hard to look at": setting text_colour (menu "Status line colour", Atari
+  natives only), default steady = ANTIC 2 text at luminance $0C (atarilite::SetSteadyText - mode 2 lines only, the
+  status line and the title's text; the droids' COLPF1 is untouched); cycling = the original.

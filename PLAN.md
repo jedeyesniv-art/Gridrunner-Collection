@@ -12,6 +12,11 @@
   the Steam games run but get no menu of ours there (Steam's own Exit game).
 - All committed (latest: the native Voidrunner C16, then these notes). Local git only, no remote.
 
+- 2026-12-02: Voidrunner ZX Spectrum removed (owner: "pretty bad"; its System::Spectrum code kept dormant, fuse not
+  built or packaged by default). Native Gridrunner Atari 8-bit started (atarilite + gra8_view): matches the
+  emulated version (picture, pace, sound), smooth look, grid stick, even pace, run-ahead, save states - owner to test
+  with a pad. Committed 2026-12-02.
+
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only
    the zappers glide), grid stick, even pace, its own run-ahead 1, save states. Owner: "much better but still a little
@@ -20,7 +25,8 @@
 1. Native Voidrunner C16 polish, if the owner wants more after playing it: NTSC runs 1.6% fast against VICE (PAL is
    exact) - tune the NTSC line timing; the Deck test of it.
 2. Release prep: licence notices for the outside code (Musashi, touchHLE (MPL-2.0), Frogacuda's code (0BSD), reSID /
-   VICE (GPL-2) - retro8.exe is GPL); a README with Frogacuda's credit and link; decide the repo's licence.
+   VICE (GPL-2) - retro8.exe is GPL; AltirraOS in retro8 (its notice kept: "Copyright (C) 2008-2018 Avery Lee",
+   permissive)); a README with Frogacuda's credit and link; decide the repo's licence.
 3. Launcher polish left from phase 1: sounds, program icon, "add to Steam" + Steam library art.
 4. Emulated versions' polish: owner pad test (deadzone, 8-way feel); the Start button's key per version; even-loudness
    gain for retro8 (volume.cpp has none yet).

@@ -4,7 +4,7 @@
 #   GridrunnerCollection.exe   the launcher (build\gridrunner.exe)
 #   retro8.exe                 the 8-bit versions (emulated + our native remasters)
 #   sgr.exe                    Super Gridrunner (Atari ST)
-#   cores\                     the libretro cores retro8 runs (VICE x64sc / xvic / xplus4, Atari800, Fuse, blueMSX)
+#   cores\                     the libretro cores retro8 runs (VICE x64sc / xvic / xplus4, Atari800, blueMSX)
 #   system\                    the cores' own files (VICE, blueMSX)
 #   roms\                      the C64 / VIC-20 ROMs our native machines boot
 #   grpp\                      Frogacuda's Gridrunner++ Enhanced Edition (with its licences)
@@ -53,7 +53,7 @@ foreach ($d in @("", "game", "cores", "art", "ma", "grrev", "grios")) {
 Copy-Item (Join-Path $build "gridrunner.exe") (Join-Path $dist "GridrunnerCollection.exe")
 Copy-Item (Join-Path $build "retro8.exe") $dist
 Copy-Item (Join-Path $build "sgr.exe") $dist
-Copy-Item (Join-Path $build "cores\*.dll") (Join-Path $dist "cores")
+Copy-Item (Join-Path $build "cores\*.dll") (Join-Path $dist "cores") -Exclude "fuse_libretro.dll"   # (Voidrunner ZX: removed)
 Copy-Item -Recurse (Join-Path $build "system") (Join-Path $dist "system")
 Copy-Item -Recurse (Join-Path $build "roms") (Join-Path $dist "roms")
 Copy-Item -Recurse (Join-Path $build "grpp") (Join-Path $dist "grpp")
@@ -68,7 +68,7 @@ Get-ChildItem (Join-Path $repo "art\panels") -Filter "*.png" | Copy-Item -Destin
 # The games (hard links: same disk, no second copy; copying the folder elsewhere copies them).
 $games = @("gridrunner-c64.zip", "gridrunner-c64.prg", "gridrunner-vic20-cart.prg", "gridrunner-atari8.zip",
            "matrix-c64.prg", "matrix-vic20.zip", "matrix-c16.zip", "voidrunner-c16.zip", "Voidrunner_C64_EN.zip",
-           "Voidrunner_ZX-Spectrum_EN.zip", "Llamatron ST.msa")
+           "Llamatron ST.msa")
 foreach ($g in $games) {
     $src = Join-Path $repo $g
     if (-not (Test-Path -LiteralPath $src)) { Write-Warning "missing: $g"; continue }
@@ -110,7 +110,7 @@ then the original versions emulated); A starts it. Each game runs fullscreen and
 you quit. Back (View) opens the game's menu (settings, save states, quit to the launcher) - in every game here,
 also the Steam ones and Gridrunner++ / iOS (the game pauses under it).
 
-  GRIDRUNNER / MATRIX / VOIDRUNNER   retro8.exe (C64, VIC-20, C16, Atari 8-bit, ZX Spectrum)   game\
+  GRIDRUNNER / MATRIX / VOIDRUNNER   retro8.exe (C64, VIC-20, C16, Atari 8-bit)   game\
   SUPER GRIDRUNNER (Atari ST)        sgr.exe                                                  game\Llamatron ST.msa
   GRIDRUNNER++                       grpp\ (Frogacuda's Enhanced Edition; UP / DOWN: Arse on Fire)
   GRIDRUNNER iOS                     grios\Gridrunner.exe (touchHLE; its saves beside it)

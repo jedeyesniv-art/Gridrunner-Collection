@@ -216,7 +216,7 @@ std::vector<Game> MakeGames(const fs::path& base) {
   std::vector<Game> g = {
       {"gridrunner", "GRIDRUNNER", "1982 - C64 - VIC-20 - ATARI 8-BIT", "LLAMASOFT", Kind::Versions},
       {"matrix", "MATRIX", "1983 - C64 - VIC-20 - C16 / PLUS/4", "LLAMASOFT", Kind::Versions},
-      {"voidrunner", "VOIDRUNNER", "1987 - C16 - C64 - ZX SPECTRUM", "LLAMASOFT", Kind::Versions},
+      {"voidrunner", "VOIDRUNNER", "1987 - C16 - C64", "LLAMASOFT", Kind::Versions},
       {"sgr", "SUPER GRIDRUNNER", "1989 - ATARI ST", "LLAMASOFT", Kind::Program, "sgr.exe"},
       {"grpp", "GRIDRUNNER++", "2002 - PC", "LLAMASOFT - ENHANCED EDITION BY FROGACUDA", Kind::Program,
        "grpp\\grpp_enhanced.exe"},

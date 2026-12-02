@@ -9,7 +9,7 @@ SB="${STRAWBERRY:-/c/Tempest2k/third_party/strawberry/c/bin}"
 export PATH="$SB:$PATH"
 mkdir -p "$ROOT/build/cores"
 targets=("$@")
-[ ${#targets[@]} -eq 0 ] && targets=(x64sc xvic xplus4 atari800 fuse bluemsx)
+[ ${#targets[@]} -eq 0 ] && targets=(x64sc xvic xplus4 atari800 bluemsx)   # (fuse: only Voidrunner ZX, removed - still builds by name)
 for t in "${targets[@]}"; do
   if [ "$t" = fuse ]; then   # ZX Spectrum (third_party/fuse-libretro; its ROMs are built in)
     (cd "$ROOT/third_party/fuse-libretro" && LDFLAGS=-static mingw32-make -f Makefile.libretro platform=win CC=gcc CXX=g++ \

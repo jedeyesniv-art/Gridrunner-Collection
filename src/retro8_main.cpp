@@ -58,6 +58,8 @@
 #include "libretro.h"
 #include "lr_host.h"
 #include "native/c16lite.h"
+#include "native/atarilite.h"
+#include "native/gra8_view.h"
 #include "native/c64lite.h"
 #include "native/gr64_view.h"
 #include "native/gr20_view.h"
@@ -115,6 +117,9 @@ pace = even
 # The native versions' smooth look: the ship in steps (cell to cell, as the original) or smooth (gliding); the other
 # things glide either way.
 ship_motion = steps
+# Gridrunner Atari 8-bit: the game cycles its status line's (and title's) text brightness every frame - steady keeps it
+# one colour; cycling = as the original.
+text_colour = steady
 # Left stick: the dead zone (no movement inside it, 0..1).
 stick_inner = 0.24
 # Left stick response: speed = (push past the dead zone) ^ curve (1..5) - 1 linear, higher gentler near the centre (a light push
@@ -170,6 +175,8 @@ const Ops kOpsVic20{[](uint16_t pc, int cycles, bool) { vic20lite::SetPassClock(
                     vic20lite::SetPassLog};
 const Ops kOpsC16{c16lite::SetPassClock, c16lite::SetFreeRoutine, c16lite::SyncCount, c16lite::SyncSound,
                   c16lite::RamW, 0x3FFF, c16lite::SetPassLog};
+const Ops kOpsAtari{atarilite::SetPassClock, atarilite::SetFreeRoutine, atarilite::SyncCount, atarilite::SyncSound,
+                    atarilite::RamW, 0xFFFF, atarilite::SetPassLog};
 const Ops kOpsPlus4{c16lite::SetPassClock, c16lite::SetFreeRoutine, c16lite::SyncCount, c16lite::SyncSound,
                     c16lite::RamW, 0xFFFF, c16lite::SetPassLog};
 // A native machine (src/native): c64lite, vic20lite or c16lite, behind one set of calls.
@@ -258,6 +265,15 @@ const Native kC16Matrix{
     mx16view::Install, mxview::Reset, mxview::Render, c16lite::Snapshot, c16lite::Restore, c16lite::SetQuiet,
     mxview::Snapshot, mxview::Restore, mxview::Reconcile, mxview::SetShipFrom, &kOpsPlus4};
 const Native* g_m = nullptr;   // the native machine, else null (a libretro core)
+// The Atari 8-bit: atarilite, Gridrunner's renderer.
+const Native kA8Gridrunner{
+    atarilite::SetNtsc, atarilite::Load, [] { return atarilite::Time().Fps(); }, atarilite::AspectRatio(),
+    [](uint16_t b) { atarilite::SetJoystick(g_ver->joy_port, b); }, atarilite::SetKeyboard, atarilite::RunFrame,
+    atarilite::Audio, atarilite::LastFrame, atarilite::SaveState, atarilite::LoadState, atarilite::Peek,
+    atarilite::Clock, atarilite::kPicW, atarilite::kPicH, {atarilite::kScreenX, 24, 320, 176},
+    gra8view::Install, gra8view::Reset, gra8view::Render, atarilite::Snapshot, atarilite::Restore,
+    atarilite::SetQuiet, gra8view::Snapshot, gra8view::Restore, gra8view::Reconcile, gra8view::SetShipFrom,
+    &kOpsAtari};
 bool IsVic20() { return g_m == &kVic20 || g_m == &kVic20Matrix; }
 bool g_native = false;
 std::string g_native_image;   // (Reset loads it again)
@@ -452,6 +468,8 @@ const lr::Frame& Picture(double alpha) {
     gr64view::SetShipSteps(steps);
     gr20view::SetShipSteps(steps);
     mxview::SetShipSteps(steps);
+    gra8view::SetShipSteps(steps);
+    atarilite::SetSteadyText(settings::Str("text_colour", "steady") == "cycling" ? -1 : 0x0C);
   }
   if (g_native && g_ahead_due) MakeAhead();
   if (!g_native || !g_have_ahead) {
@@ -1029,6 +1047,8 @@ void InstallMenu(bool from_launcher) {
     p.Choice("Laser slowdown (original pace)", "laser_slowdown", {"removed", "original"},
              {"Removed (even speed)", "Original"});
   if (g_ver->native) p.Choice("Ship motion (smooth look)", "ship_motion", {"steps", "smooth"}, {"Steps", "Smooth"});
+  if (g_ver->native && g_ver->system == games8::System::Atari8)
+    p.Choice("Status line colour", "text_colour", {"steady", "cycling"}, {"Steady", "Cycling (original)"});
   if (g_ver->native) p.Choice("Look", "look", {"smooth", "original"}, {"Smooth motion", "Original"});
   if (g_ver->system == games8::System::Spectrum)
     p.Choice("Spectrum joystick (on restart)", "zx_joystick", {"kempston", "cursor", "sinclair1", "sinclair2"},
@@ -1261,7 +1281,9 @@ int main(int argc, char** argv) {
     const bool vic20 = g_ver->system == games8::System::Vic20, matrix = std::string(g_ver->game) == "matrix";
     const bool voidrunner = std::string(g_ver->game) == "voidrunner";
     const bool c16 = g_ver->system == games8::System::C16;
-    emu::g_m = c16          ? (matrix ? &emu::kC16Matrix : &emu::kC16Voidrunner)
+    const bool a8 = g_ver->system == games8::System::Atari8;
+    emu::g_m = a8           ? &emu::kA8Gridrunner
+               : c16        ? (matrix ? &emu::kC16Matrix : &emu::kC16Voidrunner)
                : vic20      ? (matrix ? &emu::kVic20Matrix : &emu::kVic20)
                : voidrunner ? &emu::kC64Voidrunner
                             : (matrix ? &emu::kC64Matrix : &emu::kC64);

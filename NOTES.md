@@ -575,3 +575,17 @@ sections in the order the work was done.
   with the game's load kept (as the C64's). Skip rule {busy $1F29, lives $34EE, $2F, level end $15CC}. Direct
   control: full push = the original's top speed (col 20 -> 39 by the same frame), first step a frame sooner. Smooth
   look: lead ship 2-3 px a picture (120 Hz picdump) vs 8 px jumps.
+- Ships inverted (2026-12-02, owner: "a box with the arrow shape cut out"). c16lite reversed codes $80+ in hi-res
+  characters whenever $FF07 bit 7 was clear - but in multicolour text mode the TED never reverses (VICE ted-draw.c
+  _draw_mc_text: the code's top bit is just dropped, hi-res characters too); the game sets multicolour ($2D0B: $FF07
+  |= $10), its ships are $E0+. Fixed in GlyphBits (both looks); DrawGlyph now decodes with the line's own registers
+  (RowRegs), as RenderInto. Checked against VICE's picture: arrows.
+- Bounce on stopping (2026-12-02, owner: "bouncy on the stop"). Two causes in the pilot: a let-go axis settled to the
+  NEAREST cell (let go at 20.4 = pulled back up to half a cell), and each pass moved by the stick read NOW while the
+  pictures since the last pass had been drawn on at the old velocity (ease off / let go = a step back). Now each axis
+  keeps its motion (Pilot::Axis: moving at share v, or settling onto cell t): a pass applies the motion drawn since
+  the last one, then the stick steers from there; let go = on at the same speed (at least half) to the cell it is
+  moving into, and stop there. Measured (120 Hz picdump, 12 pushes / releases, tools in the scratchpad: lead ship
+  D0FFFD's box): 7 backward steps -> 0; 6000 busy frames: all 40 columns / 24 rows reached, lives / deaths fine.
+  Voidrunner C64's pilot (vr64_view, the same code) changed the same way: 5 backward steps -> 0 on the same script
+  (lead 588D43); 6000 busy frames fine.

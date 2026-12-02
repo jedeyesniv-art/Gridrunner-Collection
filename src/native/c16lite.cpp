@@ -384,9 +384,11 @@ const uint8_t* RowRegs(int py) {
   return now;
 }
 
-// One character's 8 pixels of row y (reverse: the TED's 128-character mode shows codes 128-255 inverted).
+// One character's 8 pixels of row y (reverse: the TED's 128-character mode shows codes 128-255 inverted - but not in
+// multicolour mode, hi-res characters there too: the code's top bit is just dropped (VICE ted-draw.c _draw_mc_text;
+// Voidrunner's ships, $E0+, are arrows, not boxes with arrows cut out)).
 uint8_t GlyphBits(uint8_t ch, int y, uint8_t ff07) {
-  const bool rev = !(ff07 & 0x80) && (ch & 0x80);
+  const bool rev = !(ff07 & 0x80) && !(ff07 & 0x10) && (ch & 0x80);
   const uint8_t c = (ff07 & 0x80) ? ch : uint8_t(ch & 0x7F);
   const uint8_t b = CharByte(uint16_t(CharBase() + c * 8 + y));
   return rev ? uint8_t(~b) : b;
@@ -677,13 +679,16 @@ int BgWriteLines(const uint16_t** lines, const uint8_t** values) {
   return g.bgw_last_n;
 }
 uint32_t Rgb(int color) { return g_pal[color & 0x7F]; }
+// (decoded with the registers of the line it lands on, as RenderInto: the current $FF07 is whatever the raster chain
+// left at the frame's end - its 128-character mode showed the ship's $E0+ characters inverted)
 void DrawGlyph(lr::Frame& out, int x0, int y0, uint8_t ch, uint8_t cl) {
-  const uint8_t ff07 = g.ted[0x07];
-  const bool multi = (ff07 & 0x10) && (cl & 8);
-  const uint32_t pal[4] = {0, g_pal[g.ted[0x16] & 0x7F], g_pal[g.ted[0x17] & 0x7F], g_pal[cl & 0x77]};
   for (int y = 0; y < 8; ++y) {
     const int py = kScreenY + y0 + y;
     if (py < 0 || py >= int(out.height)) continue;
+    const uint8_t* r = RowRegs(py);   // $FF15 $FF16 $FF17 $FF18 $FF19 $FF07
+    const uint8_t ff07 = r[5];
+    const bool multi = (ff07 & 0x10) && (cl & 8);
+    const uint32_t pal[4] = {0, g_pal[r[1] & 0x7F], g_pal[r[2] & 0x7F], g_pal[cl & 0x77]};
     const uint8_t bits = multi ? CharByte(uint16_t(CharBase() + ((ff07 & 0x80) ? ch : (ch & 0x7F)) * 8 + y))
                                : GlyphBits(ch, y, ff07);
     for (int x = 0; x < 8; ++x) {

@@ -44,10 +44,13 @@ struct Pilot {
   int sdx = 0, sdy = 0;                 // the step we asked for at the last pass
   int bx = 0, by = 0;                   // refused one way on an axis (held at the cell while pushed that way)
   float px = 0, py = 0;                 // the lead's position (cells)
+  // each axis's motion since the last pass (what was drawn past it): moving at v (share of full push), or settling
+  // (s) onto cell t at share v
+  struct Axis { float v = 0, t = 0; bool s = false; } ax, ay;
   int n = 0, at = 0;                    // history: count, next slot
   // (dt: since the pass before, 0 = after a gap; vx, vy: the velocity from it on, cells a frame - a settling axis
-  // (sx / sy) stops on its cell)
-  struct Sample { double clock; float x, y, dt, vx, vy; bool sx, sy; } hist[kHist];
+  // (sx / sy) stops on its cell tx / ty)
+  struct Sample { double clock; float x, y, dt, vx, vy, tx, ty; bool sx, sy; } hist[kHist];
   double dt_sum = 0;                    // the history's dts: passes a frame = counted / dt_sum
   int dt_n = 0;
 };
@@ -76,12 +79,13 @@ void PilotPass(double clock) {
     p.py = float(gy);
   } else if (gx != p.gx + p.sdx || gy != p.gy + p.sdy) {
     if (gx == p.gx && gy == p.gy) {   // the step refused: stay on the cell, pushing that way does nothing
-      if (p.sdx) p.px = float(gx), p.bx = p.sdx;
-      if (p.sdy) p.py = float(gy), p.by = p.sdy;
+      if (p.sdx) p.px = float(gx), p.bx = p.sdx, p.ax = {};
+      if (p.sdy) p.py = float(gy), p.by = p.sdy, p.ay = {};
     } else {                          // the game put the ship somewhere itself (a new life, a new wave)
       p.px = float(gx);
       p.py = float(gy);
       p.bx = p.by = 0;
+      p.ax = p.ay = {};
     }
   }
   if (gx != p.gx) p.bx = 0;
@@ -97,31 +101,37 @@ void PilotPass(double clock) {
   if (dt > 0) p.dt_sum += dt, ++p.dt_n;
   const float rate = p.dt_n >= 16 && p.dt_sum > 0 ? float(p.dt_n / p.dt_sum) : 37.f;   // passes a frame
   const float top = rate / 64 * dt;   // cells at full push in this pass's time
-  // this pass's move (a refusal lifts when the stick turns away); an axis let go settles onto its cell (half the top
-  // speed: the ship rests on the game's grid, where its shots start)
+  // This pass's move: the motion drawn since the last pass (the stick read now only steers from here on - moving by
+  // it at once stepped the ship back from where it had been drawn when the push eased or let go). Then the motion on:
+  // pushed = that share of full speed (a refusal lifts when the stick turns away); let go = on at the same speed to
+  // the cell it is moving into, and stop there (the ship rests on the game's grid, where its shots start - settling to
+  // the NEAREST cell pulled it back up to half a cell: the bounce on stopping)
   const float vx = std::clamp(g_vx, -1.f, 1.f), vy = std::clamp(g_vy, -1.f, 1.f);
   if (p.bx && !(vx * float(p.bx) > 0)) p.bx = 0;
   if (p.by && !(vy * float(p.by) > 0)) p.by = 0;
-  auto settle = [&](float& v) {
-    const float to = std::round(v), d = std::clamp(to - v, -top / 2, top / 2);
-    v += d;
+  auto axis = [&](float& pos, Pilot::Axis& a, float stick, int block) {
+    if (a.s) {
+      pos += std::clamp(a.t - pos, -a.v * top, a.v * top);
+    } else {
+      pos += a.v * top;
+    }
+    if (block) {
+      a = {};
+    } else if (stick != 0) {
+      a = {stick, 0, false};
+    } else if (!a.s && a.v != 0) {   // let go while moving: finish the cell it is moving into
+      a = {std::max(std::fabs(a.v), 0.5f), a.v > 0 ? std::ceil(pos - 1e-4f) : std::floor(pos + 1e-4f), true};
+    } else if (!a.s && pos != std::round(pos)) {   // (resting off the grid: onto the nearest cell)
+      a = {0.5f, std::round(pos), true};
+    }
+    if (a.s && pos == a.t) a = {};
   };
-  if (p.bx) {
-  } else if (vx != 0) {
-    p.px += vx * top;
-  } else {
-    settle(p.px);
-  }
-  if (p.by) {
-  } else if (vy != 0) {
-    p.py += vy * top;
-  } else {
-    settle(p.py);
-  }
+  axis(p.px, p.ax, vx, p.bx);
+  axis(p.py, p.ay, vy, p.by);
   // the velocity on from here (drawn past the last pass: none run while the frame's IRQ works)
   const float full = rate / 64;
-  const bool sx = !p.bx && vx == 0, sy = !p.by && vy == 0;
-  const float ux = p.bx ? 0 : sx ? full / 2 : vx * full, uy = p.by ? 0 : sy ? full / 2 : vy * full;
+  const bool sx = p.ax.s, sy = p.ay.s;
+  const float ux = p.ax.v * full, uy = p.ay.v * full;
   // the game keeps the lead on the screen (columns 0..39, rows 0..23: it refuses the whole step otherwise), and the
   // position never more than a cell from the game's
   p.px = std::clamp(p.px, std::max(0.f, float(gx) - 1), std::min(39.f, float(gx) + 1));
@@ -135,7 +145,7 @@ void PilotPass(double clock) {
   p.gy = gy;
   p.sdx = dx;
   p.sdy = dy;
-  p.hist[p.at] = {clock, p.px, p.py, dt, ux, uy, sx, sy};
+  p.hist[p.at] = {clock, p.px, p.py, dt, ux, uy, p.ax.t, p.ay.t, sx, sy};
   p.at = (p.at + 1) % kHist;
   p.n = std::min(p.n + 1, kHist);
 }
@@ -149,13 +159,12 @@ bool PilotAt(const Pilot& p, double clock, float* x, float* y) {
     if (s.clock <= clock) {
       if (!prev) {   // past the last pass: on at its velocity (a settling axis up to its cell), up to a frame
         const float t = float(std::min(clock - s.clock, 1.0));
-        auto on = [&](float v, float u, bool settling) {
+        auto on = [&](float v, float u, float to, bool settling) {
           if (!settling) return v + u * t;
-          const float to = std::round(v);
           return v + std::clamp(to - v, -u * t, u * t);
         };
-        *x = std::clamp(on(s.x, s.vx, s.sx), 0.f, 39.f);   // (the lead's limits, as PilotPass)
-        *y = std::clamp(on(s.y, s.vy, s.sy), 0.f, 23.f);
+        *x = std::clamp(on(s.x, s.vx, s.tx, s.sx), 0.f, 39.f);   // (the lead's limits, as PilotPass)
+        *y = std::clamp(on(s.y, s.vy, s.ty, s.sy), 0.f, 23.f);
         return true;
       }
       const double span = prev->clock - s.clock;

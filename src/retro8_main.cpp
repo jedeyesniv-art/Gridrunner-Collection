@@ -17,7 +17,8 @@
 //   --savestate=F:<file> / --loadstate=F:<file>
 //   --ramdump=F:<file>                    (headless) the machine's 64K at frame F (cores with a peek: Fuse)
 //   --timing=<file.csv>                   frame pacing: headless "frame,emu_us" per frame; in a window per present
-//                                         "present,t_us,frames_run,emu_us,present_us,alpha,audio_queued_ms"
+//                                         "present,t_us,frames_run,emu_us,present_us,alpha,audio_queued_ms,
+//                                         read_to_shown_us,late_margin_us"
 //   --picdump=F0:F1:N:<file>              (headless) every frame F0..F1, N pictures through it (as a display at N x the
 //                                         frame rate shows them), raw XRGB one after another
 //   --glide=F:N:<prefix>                  (headless) after frame F, N pictures through that frame (<prefix>K.bmp):
@@ -129,6 +130,10 @@ ship_curve = 1
 # Voidrunner C64 enhanced: on = fire (A) let go outside play skips to the play - the start of a game, each level's
 # intro (not deaths, not GAME OVER).
 skip_intros = on
+# Input lag: low = the controls are read as late as possible before each refresh (the frame run and drawn just in
+# time - the wait adjusts itself, backing off if a refresh is ever missed) and one frame in flight on the GPU;
+# normal = read straight after the last refresh, two frames in flight (as before).
+input_lag = low
 )";
 
 const games8::Version* g_ver = nullptr;
@@ -964,6 +969,7 @@ void InstallMenu(bool from_launcher) {
     p.Number("Ship speed curve (1 = proportional)", "ship_curve", 1.0, 4.0, 0.25, "%.2f", 1.0);
     p.Choice("Skip intros (A)", "skip_intros", {"on", "off"}, {"On (fire skips to the play)", "Off"});
   }
+  p.Choice("Input lag", "input_lag", {"low", "normal"}, {"Low (controls read just in time)", "Normal"});
   p.Binds();
   p.Header("PICTURE");
   p.Button("Fullscreen", menu::kToggleFullscreen);
@@ -1370,7 +1376,34 @@ int main(int argc, char** argv) {
     SDL_SetWindowFullscreen(win, on);
     settings::Save("fullscreen", on ? "1" : "0");
   };
+  // Low input lag (setting input_lag): with the refresh locked, each loop's work (controls, frame, picture) is ~1 ms,
+  // then it waited ~7 ms (120 Hz) for the refresh - the controls read straight after the last one. Now the loop
+  // first sleeps until just before the next refresh is due (the last present's return + a period - the work, as
+  // measured, - a margin), so what is shown was read that much later. A missed refresh (two periods between
+  // presents) widens the margin by 1 ms. And the GPU keeps one frame in flight, not two (a frame drawn doesn't wait
+  // behind another).
+  uint64_t t_presented = 0;          // when the last present returned (~the refresh)
+  double work_ns = 1.5e6;            // the loop's work, smoothed (top of the loop to the present)
+  double late_margin_ns = 2e6;
+  bool late_waited = false;
+  int late_clean = 0;                // presents since the margin last changed
+  int frames_in_flight = 0;
   while (running) {
+    const bool low_lag = settings::Str("input_lag", "low") != "normal";
+    if (const int want = low_lag ? 1 : 2; want != frames_in_flight) {
+      if (SDL_GPUDevice* d = SDL_GetGPURendererDevice(ren)) SDL_SetGPUAllowedFramesInFlight(d, Uint32(want));
+      frames_in_flight = want;
+    }
+    late_waited = false;
+    if (low_lag && lock_n > 0 && refresh_hz > 0 && t_presented && !menu::IsOpen()) {
+      const double period_ns = 1e9 / refresh_hz;
+      const double wait = period_ns - work_ns - late_margin_ns - double(SDL_GetTicksNS() - t_presented);
+      if (wait > 2e5) {
+        SDL_DelayPrecise(uint64_t(wait));
+        late_waited = true;
+      }
+    }
+    const uint64_t t_work0 = SDL_GetTicksNS();
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
       if (e.type == SDL_EVENT_QUIT) running = false;
@@ -1438,6 +1471,20 @@ int main(int argc, char** argv) {
         if (last_present) {
           const double period_ns = 1e9 / refresh_hz;
           vsyncs = std::clamp(int(std::lround(double(now - last_present) / period_ns)), 1, 4 * lock_n);
+          // Only misses that look like ours: two within half a second, the work short (the desktop's compositor
+          // drops the odd refresh as often with input_lag normal - ~10 in 20 s windowed; a skip's long frames
+          // miss either way), not in the first second (the window's creation stalls a few presents). After 5 s
+          // clean, 0.25 ms back.
+          const bool ours = vsyncs > 1 && late_waited && presents > int(refresh_hz) && work_ns < period_ns * 0.5;
+          if (ours && late_clean < int(refresh_hz / 2)) {
+            late_margin_ns = std::min(late_margin_ns + 1e6, period_ns * 0.6);
+            late_clean = 0;
+          } else if (ours) {
+            late_clean = 0;
+          } else if (++late_clean > int(refresh_hz * 5)) {
+            late_margin_ns = std::max(late_margin_ns - 2.5e5, 2e6);
+            late_clean = 0;
+          }
         }
         lock_phase += vsyncs;
         while (lock_phase >= lock_n && todo < 4) { lock_phase -= lock_n; ++todo; }
@@ -1554,17 +1601,22 @@ int main(int argc, char** argv) {
     }
     ++presents;
     const uint64_t t_present0 = SDL_GetTicksNS();
+    // (the work: a slow one counts at once, a quick one eases the estimate down)
+    const double work = double(t_present0 - t_work0);
+    work_ns = work > work_ns ? work : work_ns * 0.98 + work * 0.02;
     SDL_RenderPresent(ren);
+    t_presented = SDL_GetTicksNS();
     last_present = now;
     if (!timing_file.empty()) {
       static uint64_t t_start = t_present0;
       const uint64_t t_done = SDL_GetTicksNS();
-      char row[192];
+      char row[224];
       const double audio_ms = audio ? SDL_GetAudioStreamQueued(audio) / (4.0 * emu::SampleRate()) * 1000 : 0;
-      std::snprintf(row, sizeof row, "%d,%llu,%d,%llu,%llu,%.3f,%.1f", presents,
+      std::snprintf(row, sizeof row, "%d,%llu,%d,%llu,%llu,%.3f,%.1f,%llu,%.0f", presents,
                     (unsigned long long)((t_done - t_start) / 1000), todo,
                     (unsigned long long)((t_present0 - t_emu0) / 1000),
-                    (unsigned long long)((t_done - t_present0) / 1000), alpha, audio_ms);
+                    (unsigned long long)((t_done - t_present0) / 1000), alpha, audio_ms,
+                    (unsigned long long)((t_done - t_work0) / 1000), late_margin_ns / 1000);
       timing_rows.push_back(row);
     }
   }

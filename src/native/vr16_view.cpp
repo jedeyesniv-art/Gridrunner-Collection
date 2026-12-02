@@ -40,6 +40,7 @@ double g_shown_clock = -1;
 constexpr uint16_t kJoyRead = 0x3751;   // the mover's LDA $2F81 (AD 81 2F) -> LDA #dirs (A9 xx EA)
 constexpr int kMovePasses = 96;          // the mover runs every 96 passes ($373B)
 constexpr int kHist = 256;              // passes of position history (drawn at any moment of the last frames)
+constexpr float kOffAxis = 0.3f;         // a push within ~17 degrees of an axis moves along it
 struct Pilot {
   bool valid = false;
   int gx = 0, gy = 0;                   // the lead's cell at the last pass
@@ -96,19 +97,31 @@ void PilotPass(double clock) {
   // passes). The move goes by time at that rate, not by passes: passes bunch (none while the frame's raster IRQ does
   // its half-a-frame of work), and moving by them made the drawn ship lurch through each frame.
   const Pilot::Sample& last = p.hist[(p.at - 1 + kHist) % kHist];
-  float dt = p.n ? float(clock - last.clock) : 0.f;
-  if (dt < 0 || dt > 0.5f) dt = 0;   // (out of the loop a while: a new life, a level)
+  const float since = p.n ? std::max(0.f, float(clock - last.clock)) : 0.f;
+  // (out of the loop a while - a death's explosion, a new life, a level: not in the rate; the move goes on for up to
+  // a frame of it, as PilotAt drew it - none, and the ship stepped back from there when the loop came back)
+  const float dt = since > 0.5f ? 0.f : since;
+  const float move_dt = std::min(since, 1.f);
   const Pilot::Sample& gone = p.hist[p.at];   // (the slot this pass takes)
   if (p.n == kHist && gone.dt > 0) p.dt_sum -= gone.dt, --p.dt_n;
   if (dt > 0) p.dt_sum += dt, ++p.dt_n;
   const float rate = p.dt_n >= 16 && p.dt_sum > 0 ? float(p.dt_n / p.dt_sum) : 50.f;   // passes a frame
-  const float top = rate / kMovePasses * dt;   // cells at full push in this pass's time
+  const float top = rate / kMovePasses * move_dt;   // cells at full push in this pass's time
   // This pass's move: the motion drawn since the last pass (the stick read now only steers from here on - moving by
   // it at once stepped the ship back from where it had been drawn when the push eased or let go). Then the motion on:
-  // pushed = that share of full speed (a refusal lifts when the stick turns away); let go = on at the same speed to
-  // the cell it is moving into, and stop there (the ship rests on the game's grid, where its shots start - settling to
+  // pushed = that share of full speed (a refusal lifts when the stick turns away); let go = on at top speed to the
+  // cell it is moving into, and stop there (the ship rests on the game's grid, where its shots start - settling to
   // the NEAREST cell pulled it back up to half a cell: the bounce on stopping)
-  const float vx = std::clamp(g_vx, -1.f, 1.f), vy = std::clamp(g_vy, -1.f, 1.f);
+  float vx = std::clamp(g_vx, -1.f, 1.f), vy = std::clamp(g_vy, -1.f, 1.f);
+  {   // a push near an axis is along it: the smaller share eased in from kOffAxis of the larger (0 there, all of it on
+      // the diagonal) - a sideways push a little off level crept the ships up or down (owner: they "drifted up")
+    float& minor = std::fabs(vx) < std::fabs(vy) ? vx : vy;
+    const float major = std::max(std::fabs(vx), std::fabs(vy));
+    if (major > 0) {
+      const float r = std::fabs(minor) / major;
+      minor = r <= kOffAxis ? 0.f : minor * ((r - kOffAxis) / (1 - kOffAxis)) / r;
+    }
+  }
   if (p.bx && !(vx * float(p.bx) > 0)) p.bx = 0;
   if (p.by && !(vy * float(p.by) > 0)) p.by = 0;
   auto axis = [&](float& pos, Pilot::Axis& a, float stick, int block) {
@@ -121,8 +134,9 @@ void PilotPass(double clock) {
       a = {};
     } else if (stick != 0) {
       a = {stick, 0, false};
-    } else if (!a.s && a.v != 0) {   // let go while moving: finish the cell it is moving into
-      a = {std::max(std::fabs(a.v), 0.5f), a.v > 0 ? std::ceil(pos - 1e-4f) : std::floor(pos + 1e-4f), true};
+    } else if (!a.s && a.v != 0) {   // let go while moving: finish the cell it is moving into, at top speed (at half,
+                                     // the C16's slow top speed took up to 5 frames: it floated on by itself)
+      a = {1.f, a.v > 0 ? std::ceil(pos - 1e-4f) : std::floor(pos + 1e-4f), true};
     } else if (!a.s && pos != std::round(pos)) {   // (resting off the grid: onto the nearest cell)
       a = {0.5f, std::round(pos), true};
     }

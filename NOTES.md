@@ -97,6 +97,16 @@ sections in the order the work was done.
   (0.5% slow), sound resampled to match (SDL_SetAudioStreamFrequencyRatio + a +-0.3% nudge toward 50 ms queued, and
   a silence top-up when nearly dry). 60 s test: every frame exactly 2 refreshes. Otherwise (PAL on 60 / 120, 144 Hz)
   the old timer: PAL 50 on 120 Hz is an unavoidable 2-3 cadence.
+- Input lag (2026-12-02, owner wants a "true analog feel" on Voidrunner C16): setting input_lag = low (default; menu
+  CONTROLS), every retro8 version, display-locked only. Measured (--timing, windowed, 120 Hz): the loop's work is
+  ~0.9 ms, then it sat ~7.6 ms in SDL_RenderPresent - the controls read 8.3 ms before the present returned. Now the
+  loop sleeps first (SDL_DelayPrecise to last present's return + period - work (max-tracking, easing down) - margin)
+  -> read-to-present 3.5 ms (60 Hz: ~13 ms gained). Misses: 9 vs 7 with normal in 20 s of play - the compositor
+  drops the odd refresh windowed either way, so the margin (2 ms) widens 1 ms only on two misses within 0.5 s with
+  the work short, and narrows 0.25 ms after 5 s clean. Plus SDL_SetGPUAllowedFramesInFlight 1 (default 2: a drawn
+  frame could wait behind another - not measurable without a camera). Emulation unchanged (the picture was already
+  the frame just run: at 60 Hz alpha 1 = its end; 120 Hz: mid-frame then end). Not yet: the 120 Hz in-between
+  refresh still draws with the stick read a refresh earlier; Deck (gamescope / Vulkan) untested.
 - VIC-20 Gridrunner versions (2026-11-28): our tape GRIDRUNN.PRG ($1001, title "(C)1982JCM") = mwenge's original =
   the owner's download "Gridrunner.prg". The owner's "Gridrunner (1).prg" is the HES CARTRIDGE (4 KB at $A000,
   "A0CBM"; title "BY JEFF MINTER! (C) 1982 H.E.S. PRESS FIRE TO BEGIN"): the same program assembled at $A000 - 94%
@@ -589,6 +599,20 @@ sections in the order the work was done.
   D0FFFD's box): 7 backward steps -> 0; 6000 busy frames: all 40 columns / 24 rows reached, lives / deaths fine.
   Voidrunner C64's pilot (vr64_view, the same code) changed the same way: 5 backward steps -> 0 on the same script
   (lead 588D43); 6000 busy frames fine.
+- Float / drift (2026-12-02, owner: ships "drifted up without controlling them", "float and bounce quite often", the
+  C64 "a lot sharper"). Nothing else in the C16 game moves the ships (its other joystick reads: title, hi-score name,
+  game over); our pilot did, three ways - vr16_view only (the C64's left as approved): (1) let go = finish the cell at
+  half speed or more: the C16's top speed is about half the C64's (0.35 cells a frame vs 0.63 - the original's,
+  checked), so a light touch then drifted on up to ~5 frames by itself; now at top speed (<= 3 frames, about the
+  C64's). (2) Off-axis creep: the stick's direction is square-mapped, so a sideways push a little high (1, -0.2)
+  moved the ships up at 20% - rows over a long sweep; now a push within kOffAxis (0.3 of the larger share, ~17 deg)
+  of an axis is along it, eased in to the full diagonal. (3) After a death (the loop stops ~4 s, the ship respawns in
+  place) the pass after the gap moved nothing while PilotAt had drawn a frame on: a ~1/3-cell step back; now the
+  move goes on for up to a frame of a gap (move_dt; the rate still leaves gaps out). Measured (pilot log per pass +
+  per drawn ship, 120 Hz): scripted pushes - reversals 14 -> 6 (the script's own), the off-axis sweep stays on its
+  row; 6000 frames of random analog play: reversals the stick didn't ask for 12 -> 5 (2 at a common game event,
+  2 tiny, 1 below), all 24 rows / columns 0..29, no rest off the grid in play. Left: the first picture or two of a
+  new life is drawn unpiloted (the glide, then the pilot 0.76 cell back) - the old code too, once in 6000 frames.
 
 ## Native Matrix C16 (2026-12-02, owner: Jeff called the C16 Matrix the best version in an old newsletter)
 - matrix_c16_native ("Matrix (C16 / Plus/4, enhanced)"): matrix-c16.zip's matrix.prg (Aaron Liddiment's 1986

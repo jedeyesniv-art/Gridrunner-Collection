@@ -36,5 +36,7 @@ void Render(lr::Frame& out, double clock);       // the picture at `clock` (c64l
 // count runs (its no-move redraw every 64 passes) with no direction. on = false: the patch taken out, the original.
 // vx, vy: -1..1 (the stick's speed on each axis); once a frame, before it runs (held through run-ahead's frames).
 void SetPilot(bool on, float vx, float vy);
+// The stick read for the picture about to be drawn, and the lead (as vr16view::SetLive).
+void SetLive(bool on, float vx, float vy, double lead);
 
 }  // namespace vr64view

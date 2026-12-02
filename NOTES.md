@@ -105,8 +105,23 @@ sections in the order the work was done.
   drops the odd refresh windowed either way, so the margin (2 ms) widens 1 ms only on two misses within 0.5 s with
   the work short, and narrows 0.25 ms after 5 s clean. Plus SDL_SetGPUAllowedFramesInFlight 1 (default 2: a drawn
   frame could wait behind another - not measurable without a camera). Emulation unchanged (the picture was already
-  the frame just run: at 60 Hz alpha 1 = its end; 120 Hz: mid-frame then end). Not yet: the 120 Hz in-between
-  refresh still draws with the stick read a refresh earlier; Deck (gamescope / Vulkan) untested.
+  the frame just run: at 60 Hz alpha 1 = its end; 120 Hz: mid-frame then end). Deck (gamescope / Vulkan) untested.
+- Input lag on every display (2026-12-02, owner: "we shouldn't only optimise for my setup" - the Deck OLED is 90 Hz,
+  many users 60). (1) The late read also with the timer's pacing (unlocked: 90 / 144 Hz, PAL versions): vsync's
+  present still returns at the refresh. retro8 --fake-hz=N (window tests: vsync off, the present held to an N Hz
+  grid) - every version tried at 120 and fake 90: read-to-present 3.1-4.0 ms, no misses but the intro skip's.
+  (2) Voidrunner C16 / C64 direct control: every picture answers the stick, not only those a frame ran for (120 Hz:
+  every other one used a reading a refresh old; 90 Hz: frames on an uneven 1-2 refresh cadence). Per picture
+  retro8 reads the stick (LivePilot: as ReadPad + SetPilot) -> view SetLive(vx, vy, lead), lead = 1 - fps / refresh
+  (60 Hz 0, 90 Hz 1/3, 120 Hz 1/2; picdump N: 1 - 1/N): the lead ship drawn at its moment + lead, past the last pass
+  predicted as that stick steers the pilot's state (Pilot::full = cells a frame at full push; Steer / Move shared with
+  the pass) - over the usual gap only (<= lead + 0.6 frame: past it, a death / level, drawn as it stopped - first
+  version wandered with the stick while the game was out of its loop: 92 unasked reversals). Let go: the pass stops
+  at the cell past where the pictures had drawn it (pos + share x full x lead; the one before was a step back: a
+  release seen a picture late). Measured, 6000 frames random analog play, unasked reversals: C16 60 Hz 2, 120 Hz 7,
+  180 Hz 10 (normal: 5); C64 120 Hz 17 vs 16, 180 Hz 25 vs 14 (small, ~1-2 px; one big at a new life) - 144 Hz+ may
+  show the odd takeback. Windows at 120 / fake 90: speed and its spread (jitter) as normal (12 / 7 %), no backward
+  steps. The C64 keeps its feel (let-go at its own speed, no axis easing); input_lag = normal = all as before.
 - VIC-20 Gridrunner versions (2026-11-28): our tape GRIDRUNN.PRG ($1001, title "(C)1982JCM") = mwenge's original =
   the owner's download "Gridrunner.prg". The owner's "Gridrunner (1).prg" is the HES CARTRIDGE (4 KB at $A000,
   "A0CBM"; title "BY JEFF MINTER! (C) 1982 H.E.S. PRESS FIRE TO BEGIN"): the same program assembled at $A000 - 94%

@@ -28,5 +28,10 @@ void SetShipFrom(const std::vector<uint8_t>* tracks, double frames_back);
 void Render(lr::Frame& out, double clock);
 // Direct ship control (as vr64view::SetPilot; the mover's step every 96 passes here).
 void SetPilot(bool on, float vx, float vy);
+// The stick read for the picture about to be drawn (shares as SetPilot) and how far past the moment drawn to show
+// the lead ship (frames: 1 - frame rate / refresh rate - the refreshes between two frames): past the last pass of
+// the game the ship is predicted as that stick steers it - every picture answers the stick, not only those a frame
+// ran for. on = false: as before (velocity at the last pass).
+void SetLive(bool on, float vx, float vy, double lead);
 
 }  // namespace vr16view

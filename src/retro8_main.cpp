@@ -32,6 +32,8 @@
 //   --userdata=<dir>                      save folder (default userdata next to the program)
 //   --from-launcher                       started by the launcher ("Return to launcher"; log in userdata\logs)
 //   --winsize=WxH, --menu[=all], --winshot=N:<file.bmp>   (tests)
+//   --fake-hz=N                           (window, tests) pace as a display of N Hz (vsync off, the present held to
+//                                         an N Hz grid): the Deck OLED's 90, 144 ... on this one
 // Settings: userdata\retro8_settings.txt. Pad: left stick / d-pad = joystick, A / RT = fire (remappable), Start =
 // the game's start key, Back = settings menu (the game pauses). Keyboard: the machine's keyboard (Esc = menu, F11).
 #include <SDL3/SDL.h>
@@ -310,6 +312,14 @@ void SetPilot() {
   if (g_m == &kC16Voidrunner) vr16view::SetPilot(on, on ? vx : 0, on ? vy : 0);
   else vr64view::SetPilot(on, on ? vx : 0, on ? vy : 0);
 }
+// The stick for the picture about to be drawn, and the lead (frames past the moment drawn): see vr16view::SetLive.
+void SetLive(bool on, float vx, float vy, double lead) {
+  if (g_m == &kC16Voidrunner) vr16view::SetLive(on && Piloted(), vx, vy, lead);
+  else if (g_m == &kC64Voidrunner) vr64view::SetLive(on && Piloted(), vx, vy, lead);
+}
+// The lead for a display of refresh_hz (0: unknown - none): the refreshes between two frames show the moments the
+// next frame's stick reading would have steered.
+double LiveLead(double refresh_hz) { return refresh_hz > 0 ? std::max(0.0, 1.0 - Fps() / refresh_hz) : 0.0; }
 // Run-ahead (native versions, setting run_ahead 0..5 frames): after the real frames, a copy of the machine runs that
 // many more with the controls as they are now (no sound), and the picture is that copy's - what the game will show
 // if the controls stay as they are, so a press shows up that much sooner (the smooth look's glide trails a step: this
@@ -662,6 +672,38 @@ void PadKeys() {
     }
 }
 
+uint16_t Scripted(int f);
+// Direct ship control: the stick's speeds (its curve, ship_curve).
+void PilotSpeeds(float x, float y, float* sx, float* sy) {
+  stick::Curve c;
+  c.deadzone = float(std::clamp(settings::Num("stick_inner", 0.24), 0.02, 0.6));
+  c.power = float(std::clamp(settings::Num("ship_curve", 1.0), 1.0, 5.0));
+  stick::Speeds(x, y, c, sx, sy);
+}
+// ... the pilot's shares as the pad (or the script) has them now - stick and d-pad, as emu::SetPilot adds them - for
+// the picture about to be drawn (emu::SetLive).
+void LivePilot(SDL_Gamepad* pad, float* vx, float* vy) {
+  float x = 0, y = 0;
+  int dx = 0, dy = 0;
+  if (pad) {
+    x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.f;
+    y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.f;
+    dy = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP) ? -1 : SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN) ? 1 : 0;
+    dx = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT) ? -1 : SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT) ? 1 : 0;
+  }
+  for (const auto& s : g_sticks)
+    if (g_frame_now >= s.frame && g_frame_now < s.frame + s.len) x = s.x, y = s.y;
+  for (const auto& d : g_dpads)
+    if (g_frame_now >= d.frame && g_frame_now < d.frame + d.len) dx = d.dx, dy = d.dy;
+  float sx = 0, sy = 0;
+  PilotSpeeds(x, y, &sx, &sy);
+  // (scripted presses: the frame's buttons)
+  const uint16_t b = Scripted(g_frame_now);
+  auto bit = [&](int k) { return (b >> k & 1) ? 1.f : 0.f; };
+  *vx = std::clamp(sx + float(dx) + bit(lr::RIGHT) - bit(lr::LEFT), -1.f, 1.f);
+  *vy = std::clamp(sy + float(dy) + bit(lr::DOWN) - bit(lr::UP), -1.f, 1.f);
+}
+
 uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
   uint16_t b = 0;
   const uint32_t pad_held = controls::Held(pad);
@@ -699,10 +741,7 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
   for (const auto& d : g_dpads)
     if (g_frame_now >= d.frame && g_frame_now < d.frame + d.len) pad_dx = d.dx, pad_dy = d.dy;
   if (emu::Piloted()) {   // the stick's speeds to the pilot (emu::SetPilot); the d-pad as directions
-    stick::Curve c;
-    c.deadzone = float(std::clamp(settings::Num("stick_inner", 0.24), 0.02, 0.6));
-    c.power = float(std::clamp(settings::Num("ship_curve", 1.0), 1.0, 5.0));
-    stick::Speeds(stick_x, stick_y, c, &emu::g_pilot_sx, &emu::g_pilot_sy);
+    PilotSpeeds(stick_x, stick_y, &emu::g_pilot_sx, &emu::g_pilot_sy);
     g_grid_out = 0;
     if (pad_dy) b |= 1u << (pad_dy < 0 ? lr::UP : lr::DOWN);
     if (pad_dx) b |= 1u << (pad_dx < 0 ? lr::LEFT : lr::RIGHT);
@@ -1013,6 +1052,7 @@ int main(int argc, char** argv) {
   std::string image, wav, userdata, winshot_file, game_id;
   bool headless = false, from_launcher = false;
   int frames = -1, menu_test = 0, winshot_at = -1, win_w = 0, win_h = 0;
+  double fake_hz = 0;   // --fake-hz (tests)
   struct Shot { int frame; std::string path; };
   int glide_frame = -1, glide_n = 0;
   int pdump0 = -1, pdump1 = -1, pdump_n = 0;   // --picdump
@@ -1069,6 +1109,7 @@ int main(int argc, char** argv) {
     else if (a.rfind("--frames=", 0) == 0) frames = std::atoi(val("--frames=").c_str());
     else if (a.rfind("--wav=", 0) == 0) wav = val("--wav=");
     else if (a.rfind("--userdata=", 0) == 0) userdata = val("--userdata=");
+    else if (a.rfind("--fake-hz=", 0) == 0) fake_hz = std::atof(val("--fake-hz=").c_str());
     else if (a.rfind("--winsize=", 0) == 0) std::sscanf(val("--winsize=").c_str(), "%dx%d", &win_w, &win_h);
     else if (a.rfind("--winshot=", 0) == 0) { auto s = frame_file("--winshot="); winshot_at = s.frame; winshot_file = s.path; }
     else if (a.rfind("--shot=", 0) == 0) shots.push_back(frame_file("--shot="));
@@ -1321,6 +1362,11 @@ int main(int argc, char** argv) {
       if (f >= pdump0 && f <= pdump1) {
         static FILE* pf = std::fopen(pdump_file.c_str(), "wb");
         for (int k = 0; k < pdump_n && pf; ++k) {
+          if (settings::Str("input_lag", "low") != "normal") {   // (as a display at N x the frame rate draws them)
+            float lvx = 0, lvy = 0;
+            LivePilot(nullptr, &lvx, &lvy);
+            emu::SetLive(true, lvx, lvy, emu::LiveLead(emu::Fps() * pdump_n));
+          }
           const lr::Frame& p = emu::Picture(double(k + 1) / pdump_n);
           std::fwrite(p.pixels.data(), 4, p.pixels.size(), pf);
         }
@@ -1350,7 +1396,7 @@ int main(int argc, char** argv) {
   if (!crt::Init(ren)) std::fprintf(stderr, "crt: unavailable on renderer %s\n", SDL_GetRendererName(ren));
   SDL_Texture* crt_scene = nullptr;
   if (settings::Num("fullscreen", 1) != 0 && win_w <= 0) SDL_SetWindowFullscreen(win, true);
-  SDL_SetRenderVSync(ren, settings::Num("vsync", 1) != 0 ? 1 : 0);
+  SDL_SetRenderVSync(ren, settings::Num("vsync", 1) != 0 && fake_hz <= 0 ? 1 : 0);
   SDL_HideCursor();
   SDL_Texture* tex = nullptr;
   unsigned tw = 0, th = 0;
@@ -1395,7 +1441,9 @@ int main(int argc, char** argv) {
       frames_in_flight = want;
     }
     late_waited = false;
-    if (low_lag && lock_n > 0 && refresh_hz > 0 && t_presented && !menu::IsOpen()) {
+    // (the timer's pacing too - 90 Hz, 144 Hz, PAL: with vsync the present still returns at the refresh)
+    if (low_lag && (fake_hz > 0 || settings::Num("vsync", 1) != 0) && refresh_hz > 0 &&
+        t_presented && !menu::IsOpen()) {
       const double period_ns = 1e9 / refresh_hz;
       const double wait = period_ns - work_ns - late_margin_ns - double(SDL_GetTicksNS() - t_presented);
       if (wait > 2e5) {
@@ -1459,33 +1507,34 @@ int main(int argc, char** argv) {
       refresh_hz = mode && mode->refresh_rate_numerator > 0
                        ? double(mode->refresh_rate_numerator) / std::max(1, mode->refresh_rate_denominator)
                        : (mode ? double(mode->refresh_rate) : 0.0);
+      if (fake_hz > 0) refresh_hz = fake_hz;
       const int n = refresh_hz > 0 ? int(std::lround(refresh_hz / emu::Fps())) : 0;
       const bool vsync_on = settings::Num("vsync", 1) != 0;
       lock_n = vsync_on && n >= 1 && std::fabs(refresh_hz / n / emu::Fps() - 1.0) < 0.01 ? n : 0;
     }
     if (!menu::IsOpen()) {
       frame_ns = 1e9 / emu::Fps();
-      if (lock_n > 0) {
-        // the refreshes since the last present (1, or more when one was missed)
-        int vsyncs = 1;
-        if (last_present) {
-          const double period_ns = 1e9 / refresh_hz;
-          vsyncs = std::clamp(int(std::lround(double(now - last_present) / period_ns)), 1, 4 * lock_n);
-          // Only misses that look like ours: two within half a second, the work short (the desktop's compositor
-          // drops the odd refresh as often with input_lag normal - ~10 in 20 s windowed; a skip's long frames
-          // miss either way), not in the first second (the window's creation stalls a few presents). After 5 s
-          // clean, 0.25 ms back.
-          const bool ours = vsyncs > 1 && late_waited && presents > int(refresh_hz) && work_ns < period_ns * 0.5;
-          if (ours && late_clean < int(refresh_hz / 2)) {
-            late_margin_ns = std::min(late_margin_ns + 1e6, period_ns * 0.6);
-            late_clean = 0;
-          } else if (ours) {
-            late_clean = 0;
-          } else if (++late_clean > int(refresh_hz * 5)) {
-            late_margin_ns = std::max(late_margin_ns - 2.5e5, 2e6);
-            late_clean = 0;
-          }
+      // the refreshes since the last present (1, or more when one was missed)
+      int vsyncs = 1;
+      if (last_present && refresh_hz > 0) {
+        const double period_ns = 1e9 / refresh_hz;
+        vsyncs = std::clamp(int(std::lround(double(now - last_present) / period_ns)), 1, 4 * std::max(1, lock_n));
+        // Only misses that look like ours: two within half a second, the work short (the desktop's compositor
+        // drops the odd refresh as often with input_lag normal - ~10 in 20 s windowed; a skip's long frames
+        // miss either way), not in the first second (the window's creation stalls a few presents). After 5 s
+        // clean, 0.25 ms back.
+        const bool ours = vsyncs > 1 && late_waited && presents > int(refresh_hz) && work_ns < period_ns * 0.5;
+        if (ours && late_clean < int(refresh_hz / 2)) {
+          late_margin_ns = std::min(late_margin_ns + 1e6, period_ns * 0.6);
+          late_clean = 0;
+        } else if (ours) {
+          late_clean = 0;
+        } else if (++late_clean > int(refresh_hz * 5)) {
+          late_margin_ns = std::max(late_margin_ns - 2.5e5, 2e6);
+          late_clean = 0;
         }
+      }
+      if (lock_n > 0) {
         lock_phase += vsyncs;
         while (lock_phase >= lock_n && todo < 4) { lock_phase -= lock_n; ++todo; }
         if (lock_phase >= lock_n) lock_phase = 0;   // (far behind: don't run frames in a burst)
@@ -1534,6 +1583,14 @@ int main(int argc, char** argv) {
     const double alpha = menu::IsOpen() ? 1.0
                          : lock_n > 0 ? double(lock_phase + 1) / lock_n   // (refresh 1 of N shows 1/N of the frame ...)
                                       : 1.0 - double(int64_t(next - now)) / frame_ns;
+    // every picture answers the stick (input_lag low): read it now for the ship's prediction past the last pass
+    if (low_lag && !menu::IsOpen()) {
+      float lvx = 0, lvy = 0;
+      LivePilot(pad, &lvx, &lvy);
+      emu::SetLive(true, lvx, lvy, emu::LiveLead(refresh_hz));
+    } else {
+      emu::SetLive(false, 0, 0, 0);
+    }
     const lr::Frame& whole = emu::Picture(alpha);
     // the border option follows the fill setting as it changes (the cores take it on their next frame)
     static std::string applied_border;
@@ -1605,6 +1662,13 @@ int main(int argc, char** argv) {
     const double work = double(t_present0 - t_work0);
     work_ns = work > work_ns ? work : work_ns * 0.98 + work * 0.02;
     SDL_RenderPresent(ren);
+    if (fake_hz > 0) {   // (a display of that refresh: the present returns at its next refresh)
+      static uint64_t fake_next = 0;
+      const uint64_t period = uint64_t(1e9 / fake_hz), t = SDL_GetTicksNS();
+      if (!fake_next || t > fake_next + period) fake_next = t;
+      while (fake_next <= t) fake_next += period;
+      SDL_DelayPrecise(fake_next - t);
+    }
     t_presented = SDL_GetTicksNS();
     last_present = now;
     if (!timing_file.empty()) {

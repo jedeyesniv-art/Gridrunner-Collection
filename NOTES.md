@@ -628,6 +628,34 @@ sections in the order the work was done.
   row; 6000 frames of random analog play: reversals the stick didn't ask for 12 -> 5 (2 at a common game event,
   2 tiny, 1 below), all 24 rows / columns 0..29, no rest off the grid in play. Left: the first picture or two of a
   new life is drawn unpiloted (the glide, then the pilot 0.76 cell back) - the old code too, once in 6000 frames.
+- Voidrunner C64 sideways wiggles (2026-12-03, owner: "the stick continue to push after letting go ... tiny
+  adjustments on the stick ... translated into a full cell back and to the side ... it feels like I move, then the
+  ship does little wiggles after"; the C16 "feels great"). A real pad's stick springs back over 1-4 frames through
+  small, often more diagonal readings (owner's GR C64 input log: 1.0 -> 0.47 -> 0.24 -> 0.07, a little off level);
+  the minor axis crept a sliver past its cell and let go finished that whole cell. Scripted pushes (clean on / off)
+  never showed it - only the owner's own session did. vr64_view now has the C16's three fixes (Ease / kOffAxis,
+  let go at top speed, move_dt over a gap) plus: let go under kSliver (0.2 cell, < 2 px) past the cell it left =
+  back onto it, not a cell on (also a let go just after crossing into a cell). games8 PlayerPos now has both
+  Voidrunners (the input log's cell: slot 0's column / row). Measured on the owner's 87 s session (logs\vrlive,
+  --replay; cell moves on an axis the stick never pushed at >= 0.35 of the other in the 8 frames before): 76 -> 1.
+- Then (owner: "much better ... still some drifting ... complete, perfect control"): the rest was the stick's spring
+  back itself - 1-5 frames reading 0.7, 0.5, 0.3 on its way home, obeyed as a gentler push (median 0.9 cell, up to
+  2). retro8 CatchRelease (C64 Voidrunner only; per game frame in ReadPad, so replays match; LivePilot follows it):
+  a stick falling >= kDrop 0.2 in a frame from >= 0.4 = let go at once, until it rises kRise 0.05 over its lowest
+  or is held steady (< 0.03 change) 2 frames. Travel from the stick's first fall to rest, the owner's session
+  replayed: median 1.11 -> 0.65 cells, moving 3 -> 2 frames; from the frame it's caught the ship settles within a
+  frame (<= ~0.4 cell: the grid - it must rest on a cell, where its shots start). Cost: a deliberate slow-down (1.0
+  -> 0.5 held) pauses ~1.5 frames before going on at half speed. Taps: 0.45 / -0.4 / -0.36 for 2 frames = a cell.
+  6000 busy frames: all 40 columns / 24 rows. The C16 has neither (owner happy with it) - offer if the C64 wins.
+- Then (owner: left / right "exactly right", but up / down: "the ship continued down by itself", a small nudge down
+  went 2-3x further). The owner's 37 s session (logs\vrlive2): the stick sat at a light DOWN reading (0.15-0.45, x
+  under 0.1) 190 frames, against 24 up / 14 left / 9 right - a resting thumb, and the stick settling back slowly
+  after a push down (0.40 .37 .35 .31 .28 .26 .23 ...), just past stick_inner 0.24: the ship crept down, then
+  finished the row at top speed when the reading dipped under. Now setting ship_deadzone (C64 only, default 0.35 =
+  the other games' stick_deadzone; menu ENHANCED "Ship dead zone"); the C16 keeps stick_inner. Replayed: vertical
+  moves from light / resting readings only (stick never past 0.5 in the 10 frames before) 5 -> 2 (both 0.47-0.48
+  pushes: nudges). Nudges 0.45 / 0.55 / 0.5 down / -0.6 up for 2 frames = one cell; 0.3 down held 20 frames: still.
+  Open: a steady +0.52 held 32 frames (f1764) still moves the ship - deliberate or a thumb? ask if it recurs.
 
 ## Native Matrix C16 (2026-12-02, owner: Jeff called the C16 Matrix the best version in an old newsletter)
 - matrix_c16_native ("Matrix (C16 / Plus/4, enhanced)"): matrix-c16.zip's matrix.prg (Aaron Liddiment's 1986

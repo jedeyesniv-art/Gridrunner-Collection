@@ -137,6 +137,9 @@ stick_fast = 0.8
 # Voidrunner C64 enhanced: direct = the stick moves the ship itself (speed by how far it's pushed, up to the game's
 # own top speed; drawn where you put it, the game's cell always its nearest), original = the game's own steps.
 ship_control = direct
+# Voidrunner C64 direct control: the stick's dead zone for the ship (wider than stick_inner: a resting thumb reads a
+# little down).
+ship_deadzone = 0.35
 # ... and its response: speed = (push past the dead zone) ^ curve (1 = proportional).
 ship_curve = 1
 # Voidrunner C64 enhanced: on = fire (A) let go outside play skips to the play - the start of a game, each level's
@@ -720,9 +723,37 @@ uint16_t Scripted(int f);
 // Direct ship control: the stick's speeds (its curve, ship_curve).
 void PilotSpeeds(float x, float y, float* sx, float* sy) {
   stick::Curve c;
-  c.deadzone = float(std::clamp(settings::Num("stick_inner", 0.24), 0.02, 0.6));
+  // (Voidrunner C64: its own, wider - owner, 2026-12-03: the ship "continued down by itself". A thumb resting on the
+  // stick, or the stick settling back slowly after a push down, read +0.17..0.30 down - 190 frames of a 37 s session
+  // against ~10-25 for each other way - just past stick_inner: the ship crept down, then finished the row at top
+  // speed when it dipped under. 0.35 = the dead zone the other games' sticks use. The C16: stick_inner, as approved.)
+  const bool c64 = emu::g_m == &emu::kC64Voidrunner;
+  c.deadzone = float(std::clamp(c64 ? settings::Num("ship_deadzone", 0.35) : settings::Num("stick_inner", 0.24), 0.02, 0.6));
   c.power = float(std::clamp(settings::Num("ship_curve", 1.0), 1.0, 5.0));
   stick::Speeds(x, y, c, sx, sy);
+}
+// Direct ship control: a stick let go springs back to centre over 1-5 frames, reading on the way (1.0 -> 0.5 ->
+// 0.25 ...) - the ship went on through them as through a gentler push, most of a cell, up to 2 (owner, 2026-12-03:
+// wants "complete, perfect control"). A push that falls by kDrop or more in a frame (from kDropFrom up) is a
+// let go: the stick counts as centred at once, until it rises again (kRise over its lowest since) or is held steady
+// (within kSteady, kSteadyFrames frames: a lighter push meant). Once a frame (ReadPad: replays the same).
+struct ReleaseCatch { float last = 0, low = 0; bool on = false; int steady = 0; };
+ReleaseCatch g_release;
+constexpr float kDrop = 0.2f, kDropFrom = 0.4f, kRise = 0.05f, kSteady = 0.03f;
+constexpr int kSteadyFrames = 2;
+bool CatchRelease(float m) {
+  ReleaseCatch& r = g_release;
+  if (!r.on) {
+    if (r.last >= kDropFrom && r.last - m >= kDrop) r.on = true, r.low = m, r.steady = 0;
+  } else if (m > r.low + kRise) {
+    r.on = false;
+  } else {
+    r.steady = std::fabs(m - r.last) < kSteady ? r.steady + 1 : 0;
+    r.low = std::min(r.low, m);
+    if (r.steady >= kSteadyFrames) r.on = false;
+  }
+  r.last = m;
+  return r.on;
 }
 // ... the pilot's shares as the pad (or the script) has them now - stick and d-pad, as emu::SetPilot adds them - for
 // the picture about to be drawn (emu::SetLive).
@@ -739,6 +770,8 @@ void LivePilot(SDL_Gamepad* pad, float* vx, float* vy) {
     if (g_frame_now >= s.frame && g_frame_now < s.frame + s.len) x = s.x, y = s.y;
   for (const auto& d : g_dpads)
     if (g_frame_now >= d.frame && g_frame_now < d.frame + d.len) dx = d.dx, dy = d.dy;
+  // (springing back, as the last frame found it: centred - unless it has risen again since)
+  if (emu::g_m == &emu::kC64Voidrunner && g_release.on && std::hypot(x, y) <= g_release.low + kRise) x = y = 0;
   float sx = 0, sy = 0;
   PilotSpeeds(x, y, &sx, &sy);
   // (scripted presses: the frame's buttons)
@@ -826,7 +859,9 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
     if (r.fire) b |= 1u << (fire_a ? lr::A : lr::B);
   }
   if (emu::Piloted()) {   // the stick's speeds to the pilot (emu::SetPilot); the d-pad as directions
-    PilotSpeeds(stick_x, stick_y, &emu::g_pilot_sx, &emu::g_pilot_sy);
+    // (the C64 only for now: the owner is happy with the C16 as it is)
+    const bool released = emu::g_m == &emu::kC64Voidrunner && CatchRelease(std::hypot(stick_x, stick_y));
+    PilotSpeeds(released ? 0.f : stick_x, released ? 0.f : stick_y, &emu::g_pilot_sx, &emu::g_pilot_sy);
     g_grid_out = 0;
     if (pad_dy) b |= 1u << (pad_dy < 0 ? lr::UP : lr::DOWN);
     if (pad_dx) b |= 1u << (pad_dx < 0 ? lr::LEFT : lr::RIGHT);
@@ -1099,6 +1134,8 @@ void InstallMenu(bool from_launcher) {
     if (grid) p.Number("Stick fast zone (push past it)", "stick_fast", 0.5, 0.95, 0.05, "%.2f", 0.8);
     if (games8::NativePilot(*g_ver)) {
       p.Choice("Ship control", "ship_control", {"direct", "original"}, {"Direct (the stick moves it)", "Original steps"});
+      if (g_ver->id == std::string("voidrunner_c64_native"))
+        p.Number("Ship dead zone", "ship_deadzone", 0.1, 0.6, 0.05, "%.2f", 0.35);
       p.Number("Ship speed curve (1 = proportional)", "ship_curve", 1.0, 4.0, 0.25, "%.2f", 1.0);
       p.Choice("Skip intros (A)", "skip_intros", {"on", "off"}, {"On (fire skips to the play)", "Off"});
     }

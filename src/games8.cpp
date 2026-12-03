@@ -241,6 +241,16 @@ bool PlayerPos(const Version& v, uint16_t* x_addr, uint16_t* y_addr) {
     *y_addr = 0x07;
     return true;
   }
+  if (id == "voidrunner_c64" || id == "voidrunner_c64_native") {   // the lead ship's column / row (slot 0)
+    *x_addr = 0x659C;
+    *y_addr = 0x65A0;
+    return true;
+  }
+  if (id == "voidrunner_c16" || id == "voidrunner_c16_native") {
+    *x_addr = 0x3558;
+    *y_addr = 0x355C;
+    return true;
+  }
   if (id == "gridrunner_a8" || id == "gridrunner_a8_native") {   // previousX/YPosition
     *x_addr = 0x81;
     *y_addr = 0x82;

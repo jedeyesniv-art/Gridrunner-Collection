@@ -38,6 +38,8 @@ double g_shown_clock = -1;
 // Direct ship control (see vr64_view.h): the pilot's state, plain data (in the snapshots with the tracks).
 constexpr uint16_t kJoyRead = 0x6792;   // the mover's LDA $5FBA (AD BA 5F) -> LDA #dirs (A9 xx EA)
 constexpr int kHist = 256;              // passes of position history (drawn at any moment of the last frames)
+constexpr float kOffAxis = 0.3f;         // a push within ~17 degrees of an axis moves along it
+constexpr float kSliver = 0.2f;          // let go this far past a cell: back onto it
 struct Pilot {
   bool valid = false;
   int gx = 0, gy = 0;                   // the lead's cell at the last pass
@@ -65,15 +67,30 @@ double g_live_lead = 0;
 
 int Sign(int v) { return (v > 0) - (v < 0); }
 
+// The stick's shares (-1..1 each), clamped, a push near an axis along it: the smaller share eased in from kOffAxis
+// of the larger (0 there, all of it on the diagonal) - as vr16view (owner, 2026-12-03: a slight sideways touch, or
+// the stick springing back a little off centre, started the ship on the other axis, and letting go then finished
+// that cell: "a full cell back and to the side ... little wiggles after").
+void Ease(float* vx, float* vy) {
+  *vx = std::clamp(*vx, -1.f, 1.f);
+  *vy = std::clamp(*vy, -1.f, 1.f);
+  float& minor = std::fabs(*vx) < std::fabs(*vy) ? *vx : *vy;
+  const float major = std::max(std::fabs(*vx), std::fabs(*vy));
+  if (major > 0) {
+    const float r = std::fabs(minor) / major;
+    minor = r <= kOffAxis ? 0.f : minor * ((r - kOffAxis) / (1 - kOffAxis)) / r;
+  }
+}
+
 // One axis's motion by `top` cells of full push (settling: up to its cell).
 void Move(float& pos, const Pilot::Axis& a, float top) {
   if (a.s) pos += std::clamp(a.t - pos, -a.v * top, a.v * top);
   else pos += a.v * top;
 }
-// The stick steers one axis from here: pushed = that share of full speed; let go = on at the same speed (at least
-// half) to the cell it is moving into, and stop there (the ship rests on the game's grid, where its shots start -
-// settling to the NEAREST cell pulled it back up to half a cell: the bounce on stopping); refused that way (block) =
-// stopped. `ahead`: cells at full push the pictures show past the game (SetLive's lead) - let go, it stops at the
+// The stick steers one axis from here: pushed = that share of full speed; let go = on at top speed to the cell it
+// is moving into, and stop there (the ship rests on the game's grid, where its shots start - settling to the NEAREST
+// cell pulled it back up to half a cell: the bounce on stopping; at half speed a light touch drifted on by itself
+// for frames after it, as vr16view); refused that way (block) = stopped. `ahead`: cells at full push the pictures show past the game (SetLive's lead) - let go, it stops at the
 // cell past where they have drawn it (the one before: a step back).
 void Steer(float pos, Pilot::Axis& a, float stick, int block, float ahead) {
   if (block) {
@@ -82,7 +99,13 @@ void Steer(float pos, Pilot::Axis& a, float stick, int block, float ahead) {
     a = {stick, 0, false};
   } else if (!a.s && a.v != 0) {
     const float shown = pos + a.v * ahead;
-    a = {std::max(std::fabs(a.v), 0.5f), a.v > 0 ? std::ceil(shown - 1e-4f) : std::floor(shown + 1e-4f), true};
+    float t = a.v > 0 ? std::ceil(shown - 1e-4f) : std::floor(shown + 1e-4f);
+    // a sliver past the cell it left (<= kSliver, under 2 pixels) settles back onto that cell, not a whole cell on:
+    // the stick springing back through small, more diagonal readings nudged the other axis just over (owner,
+    // 2026-12-03: "little wiggles after" a move), and a let go just after crossing into a cell carried a cell on
+    const float left = t - (a.v > 0 ? 1.f : -1.f);
+    if (std::fabs(shown - left) < kSliver) t = left;
+    a = {1.f, t, true};
   } else if (!a.s && pos != std::round(pos)) {   // (resting off the grid: onto the nearest cell)
     a = {0.5f, std::round(pos), true};
   }
@@ -123,17 +146,21 @@ void PilotPass(double clock) {
   // passes). The move goes by time at that rate, not by passes: passes bunch (none while the frame's raster IRQ does
   // its half-a-frame of work), and moving by them made the drawn ship lurch through each frame.
   const Pilot::Sample& last = p.hist[(p.at - 1 + kHist) % kHist];
-  float dt = p.n ? float(clock - last.clock) : 0.f;
-  if (dt < 0 || dt > 0.5f) dt = 0;   // (out of the loop a while: a new life, a level)
+  const float since = p.n ? std::max(0.f, float(clock - last.clock)) : 0.f;
+  // (out of the loop a while - a death's explosion, a new life, a level: not in the rate; the move goes on for up to
+  // a frame of it, as PilotAt drew it - none, and the ship stepped back from there when the loop came back)
+  const float dt = since > 0.5f ? 0.f : since;
+  const float move_dt = std::min(since, 1.f);
   const Pilot::Sample& gone = p.hist[p.at];   // (the slot this pass takes)
   if (p.n == kHist && gone.dt > 0) p.dt_sum -= gone.dt, --p.dt_n;
   if (dt > 0) p.dt_sum += dt, ++p.dt_n;
   const float rate = p.dt_n >= 16 && p.dt_sum > 0 ? float(p.dt_n / p.dt_sum) : 37.f;   // passes a frame
-  const float top = rate / 64 * dt;   // cells at full push in this pass's time
+  const float top = rate / 64 * move_dt;   // cells at full push in this pass's time
   // This pass's move: the motion drawn since the last pass (the stick read now only steers from here on - moving by
   // it at once stepped the ship back from where it had been drawn when the push eased or let go), then the stick
   // steers (a refusal lifts when it turns away).
-  const float vx = std::clamp(g_vx, -1.f, 1.f), vy = std::clamp(g_vy, -1.f, 1.f);
+  float vx = g_vx, vy = g_vy;
+  Ease(&vx, &vy);
   if (p.bx && !(vx * float(p.bx) > 0)) p.bx = 0;
   if (p.by && !(vy * float(p.by) > 0)) p.by = 0;
   Move(p.px, p.ax, top);
@@ -175,7 +202,8 @@ bool PilotAt(const Pilot& p, double clock, float* x, float* y) {
       // frame's IRQ work, the lead); the game out of its loop longer (a death, a level) is drawn as it stopped
       if (!prev && g_live_on && clock - s.clock <= g_live_lead + 0.6) {
         const float t = float(clock - s.clock);
-        const float lx = std::clamp(g_live_vx, -1.f, 1.f), ly = std::clamp(g_live_vy, -1.f, 1.f);
+        float lx = g_live_vx, ly = g_live_vy;
+        Ease(&lx, &ly);
         auto on = [&](float pos, Pilot::Axis a, float stick, int block, int g, float lim) {
           if (block && !(stick * float(block) > 0)) block = 0;
           Steer(pos, a, stick, block, p.full * float(g_live_lead));

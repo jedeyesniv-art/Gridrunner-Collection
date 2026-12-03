@@ -882,9 +882,18 @@ sections in the order the work was done.
   keyboard, 50 drawn frames a second in play (frames per draw $646A8 = 1, the 8x CPU in play: checked, the ship moves
   every frame), the entry lane hidden with the look-ahead (checked: snakes in the lane at y 5 hidden until ~1.5 s
   before they leave it; the look-ahead's copies cost ~0.27 ms a frame), restart where you died, rumble, save states
-  (amiga::Machine::SaveState, round trip checked: identical frames after), STOCK AMIGA. Not yet: the remaster
-  (smooth sprites; it reads the ST's screen layout) and so no run-ahead. Its own settings (sgr_amiga_settings.txt:
-  the ST's defaults and the owner's CRT++ tuning, no remaster lines), states (states\sgr_amiga\), log.
+  (amiga::Machine::SaveState, round trip checked: identical frames after), STOCK AMIGA, the remaster with run-ahead
+  (below). Its own settings (sgr_amiga_settings.txt: the ST's defaults and the owner's CRT++ tuning), states
+  (states\sgr_amiga\), log.
+- The remaster on the Amiga (2026-12-03): remaster.cpp's machine parts are templates (IndexAt, RunAhead,
+  DrawInSandbox, DrawQueued, Return; st::Machine / amiga::Machine), the picture's height a setting (200 / 256: a
+  1280 x 1024 target), colours given per line as ARGB (the ST's from LinePalettes; the Amiga records the 16 colour
+  registers as each window line starts - copper rasters - amiga::Machine::LineColours, in its states: version 2).
+  The sandbox decodes the Amiga's screen as 4 separate planes $2800 apart. remaster_grid.cpp has an address table per
+  machine (amiga_hooks.md's): the Amiga's pass ends are "jsr $64386" / "bsr $64386" (the buffer step) - our end hook
+  does EndFrame and then makes the call. The screen shown = BPL1PT at the window's first line (FrameBpl1).
+  Checked: run-ahead 0 composes frames byte-identical to the plain ones (so every sprite image and position is
+  right); ~14-26 items a frame, ~99% slid.
 - High scores: the game keeps the table (the ST's HISCORES.COW layout, $216 bytes at $5E4B4, the best level byte
   at +$215) in RAM only; sgr.exe puts userdata\sgr_amiga\HISCORES.COW in once the game has unpacked and reached its
   title, and writes it when it changes outside play (checked: a name entered, restarted, the table back).

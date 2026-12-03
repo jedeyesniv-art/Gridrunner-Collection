@@ -236,7 +236,7 @@ void Machine::Hook(uint32_t addr, std::function<void(Machine&)> fn) {
 // ---- savestates ----
 
 namespace {
-constexpr uint32_t kStateVersion = 1;
+constexpr uint32_t kStateVersion = 2;  // (2: the line colours)
 struct StateWriter {
   std::vector<uint8_t>* out;
   template <class T>
@@ -300,7 +300,7 @@ void Machine::StateFields(Io& io) {
   io(chip_)(slow_)(speed_)(frames_)(line_)(cpu_line_start_);
   io(dmacon_)(intena_)(intreq_)(adkcon_)(r_)(bzero_);
   io(cop_pc_)(cop_waiting_)(cop_done_)(cop_w1_)(cop_w2_);
-  io(frame_)(bplpt_)(frame_bpl1_)(spr_)(diw_x0_)(diw_x1_)(diw_y0_)(diw_y1_);
+  io(frame_)(line_colours_)(drawing_colours_)(bplpt_)(frame_bpl1_)(spr_)(diw_x0_)(diw_x1_)(diw_y0_)(diw_y1_);
   io(bltpt_)(voice_)(audio_acc_)(led_)(rc_)(cia_)(keys_)(key_wait_);
   io(mouse_x_)(mouse_y_)(mouse_buttons_)(joy1_);
 }
@@ -522,7 +522,7 @@ bool Machine::RunFrame() {
       key_wait_ = kKeyTimeoutLines;
     }
   }
-  if (!sandbox) frame_ = drawing_;
+  if (!sandbox) frame_ = drawing_, line_colours_ = drawing_colours_;
   ++frames_;
   return true;
 }
@@ -571,6 +571,8 @@ void Machine::RenderLine(int line) {
   const bool in_v = line >= diw_y0_ && line < diw_y1_;
   const bool bpl = (dmacon_ & kDmaEn) && (dmacon_ & kDmaBpl) && planes > 0 && in_v;
   if (bpl && line == diw_y0_) frame_bpl1_ = bplpt_[0];
+  if (in_v && line - diw_y0_ < kLineColourRows)  // the colours as the line starts (the remaster's rasters)
+    for (int i = 0; i < 16; ++i) drawing_colours_[size_t(line - diw_y0_) * 16 + i] = Rgb12(col[i]);
   if (bpl) {
     const int ddf0 = r_[DDFSTRT] & 0xFC, ddf1 = r_[DDFSTOP] & 0xFC;
     const int words = std::max(0, (ddf1 - ddf0) / (hires ? 4 : 8) + 1) * (hires ? 1 : 1);

@@ -14,7 +14,7 @@
 // The Amiga version (--amiga; owner 2026-12-03: "match it as much as possible in terms of performance and control to
 // the ST version"): s-gridrunner from its disk (an .adf, or a zip holding one) on our own Amiga 500 (amiga.cpp), the
 // same game assembled for the Amiga - the same controls (gridrunner.cpp knows both machines' addresses), 50 frames a
-// second, the entry lane, the CRT look; no remaster (it knows only the ST's screen). Its high scores (kept in RAM by
+// second, the entry lane, the CRT look; the remaster too (remaster.cpp knows both screens). Its high scores (kept in RAM by
 // the game: the crack doesn't save them) go to userdata\sgr_amiga\HISCORES.COW. Settings sgr_amiga_settings.txt,
 // states userdata\states\sgr_amiga\, log sgr_amiga.
 //
@@ -113,19 +113,25 @@ crt_psy_trails = 0.1
 crt_psy_zoom = 0.65
 )";
 
-// The Amiga's: the ST's without the remaster (it knows only the ST's screen).
+// The Amiga's: the ST's, its own names.
 const char* kAmigaDefaults = R"(# Gridrunner Collection - Super Gridrunner, Amiga (sgr.exe --amiga) settings.
 
 # 1 = start fullscreen (F11 toggles and saves it).
 fullscreen = 1
 # The game's own volume, 0..1.5 (times the launcher's master volume).
 volume = 1
+# The remaster: the moving things drawn at 4x and moved smoothly between the game's frames (1), or as the Amiga drew
+# them (0).
+remaster = 1
+# Run-ahead (0..3 frames): the remaster shows the game that many frames on, as it will be if the controls stay as they
+# are - presses show sooner (the game itself is untouched).
+remaster_ahead = 2
 # 50 drawn frames a second in play (1), or the original 25 (0).
 grid_50fps = 1
 # The entry lane under the top rail: snakes hidden until they can be shot, shown 1.5 s before (1), or the original
 # (0: their lowest rows show while they can't be hit).
 entry_lane_hidden = 1
-# STOCK AMIGA: the A500 as it was - 7 MHz on every screen, the game's own 25 frames a second (1).
+# STOCK AMIGA: the A500 as it was - 7 MHz on every screen, the game's own 25 frames a second, no remaster (1).
 stock = 0
 # The level select starts where you died (1), or the original (0: the level before, from level 6).
 grid_unlock_level_died = 1
@@ -376,7 +382,7 @@ void InstallMenu(bool from_launcher, bool amiga) {
   p.Choice("Restart where you died", "grid_unlock_level_died", {"1", "0"}, {"On", "Off (the level before)"});
   p.Choice("Entry lane", "entry_lane_hidden", {"1", "0"},
            {"Hidden until they can be shot", "Original (their edges show)"});
-  if (amiga) p.Choice("STOCK AMIGA", "stock", {"0", "1"}, {"Off", "On (7 MHz, 25 fps)"});
+  if (amiga) p.Choice("STOCK AMIGA", "stock", {"0", "1"}, {"Off", "On (7 MHz, 25 fps, no remaster)"});
   else p.Choice("STOCK ST", "stock", {"0", "1"}, {"Off", "On (8 MHz, 25 fps, no remaster)"});
   p.Header("CONTROLS");
   p.Choice("Controller", "controller", {"auto"}, {"Any (last used)"})->refresh = pads::FillChoice;
@@ -386,10 +392,8 @@ void InstallMenu(bool from_launcher, bool amiga) {
   p.Binds();
   p.Header("PICTURE");
   p.Button("Fullscreen", menu::kToggleFullscreen);
-  if (!amiga) {
-    p.Choice("Remaster (smooth sprites)", "remaster", {"1", "0"}, {"On", "Off (as the ST drew them)"});
-    p.Number("Run-ahead (frames)", "remaster_ahead", 0.0, 3.0, 1.0, "%.0f", 2.0);
-  }
+  p.Choice("Remaster (smooth sprites)", "remaster", {"1", "0"}, {"On", amiga ? "Off (as the Amiga drew them)" : "Off (as the ST drew them)"});
+  p.Number("Run-ahead (frames)", "remaster_ahead", 0.0, 3.0, 1.0, "%.0f", 2.0);
   p.Choice("Frames a second in play", "grid_50fps", {"1", "0"}, {"50", "25 (the original)"});
   crt_menu::Add(p, 2, 2);   // CRT++ by default (the owner's tuning: kDefaults)
   p.Header("");
@@ -630,12 +634,12 @@ int Play(Host& h, Game& game) {
   bool stock = false;
   auto apply_settings = [&] {
     grid::LoadSettings();
-    if constexpr (kSt) remaster::LoadSettings();
+    remaster::LoadSettings();
     crt::LoadSettings();
     grid::SetHideEntryLane(settings::Num("entry_lane_hidden", 1) != 0);
     stock = settings::Num("stock", 0) != 0;
     grid::SetStock(stock);
-    if constexpr (kSt) remaster::SetStock(stock);
+    remaster::SetStock(stock);
   };
   auto start_machine = [&]() -> bool {
     machine = game.Start(h);
@@ -643,25 +647,45 @@ int Play(Host& h, Game& game) {
     grid::Reset();
     rumble::Start("gridrunner");
     machine->SetSampleRate(kRate);
-    if constexpr (kSt) {
-      remaster_grid::Start();
-      remaster::Stop();
-      remaster::FreeTextures();
-      remaster::SetRenderer(renderer != nullptr);
-    }
+    remaster_grid::Start();
+    remaster::Stop();
+    remaster::FreeTextures();
+    remaster::SetRenderer(renderer != nullptr);
+    remaster::SetScreenHeight(Game::kH);
     apply_settings();
     return true;
   };
   if (!start_machine()) return 1;
 
-  // The picture as shown (the remaster's sprites composed in on the ST).
-  auto shown_picture = [&](std::vector<uint32_t>* px) {
+  // The remaster's inputs: the colours per line (ARGB) and the picture (Game::kW x Game::kH, no gaps). The ST: its
+  // colour 0 as shown, too.
+  std::vector<uint32_t> line_colours, remaster_px;
+  auto remaster_inputs = [&]() -> const uint32_t* {
     if constexpr (kSt) {
-      if (remaster::Active() && machine->FrameWidth() == st::kScreenW) {
-        SetRemasterColour0(*machine);
-        remaster::ComposeSoftware(machine->Frame(), machine->LinePalettes(), machine->SteColours(), px);
-        return std::pair{int(st::kScreenW), int(st::kScreenH)};
-      }
+      SetRemasterColour0(*machine);
+      remaster::StLineColours(machine->LinePalettes(), machine->SteColours(), &line_colours);
+      return machine->Frame();
+    } else {
+      remaster::SetShownColour0(false, 0);
+      line_colours.assign(machine->LineColours(), machine->LineColours() + Game::kH * 16);
+      int pitch = 0;
+      const uint32_t* src = game.Picture(*machine, &pitch);
+      remaster_px.resize(size_t(Game::kW) * Game::kH);
+      for (int y = 0; y < Game::kH; ++y)
+        std::memcpy(remaster_px.data() + size_t(y) * Game::kW, src + size_t(y) * pitch, size_t(Game::kW) * 4);
+      return remaster_px.data();
+    }
+  };
+  auto remaster_fits = [&] {
+    if constexpr (kSt) return machine->FrameWidth() == st::kScreenW;
+    return true;
+  };
+  // The picture as shown (the remaster's sprites composed in).
+  auto shown_picture = [&](std::vector<uint32_t>* px) {
+    if (remaster::Active() && remaster_fits()) {
+      const uint32_t* frame_px = remaster_inputs();
+      remaster::ComposeSoftware(frame_px, line_colours.data(), px);
+      return std::pair{int(Game::kW), int(Game::kH)};
     }
     int pitch = 0;
     const uint32_t* src = game.Picture(*machine, &pitch);
@@ -783,10 +807,7 @@ int Play(Host& h, Game& game) {
     // Pacing (Llamasoft on the Atari's): a display refresh that is a whole multiple k of the game's rate = one frame
     // every k vsyncs; otherwise frames due by the clock (at most a few at once after a stall); the remaster draws the
     // moment between frames either way.
-    const bool remaster_on = [&] {
-      if constexpr (kSt) return remaster::Active();
-      return false;
-    }();
+    const bool remaster_on = remaster::Active();
     int run = 1;
     if (menu::IsOpen()) {
       run = 0;
@@ -867,15 +888,14 @@ int Play(Host& h, Game& game) {
       // The faster CPU only in play and the wave intro (the drawing keeps up; the logic is in the 50 Hz VBL either
       // way); other screens are timed by the CPU and keep the original. STOCK: the original CPU everywhere.
       machine->SetCpuSpeed(grid::FastCpu(grid::GameState(*machine)) && !stock ? opt.cpu : 1);
-      if constexpr (kSt) remaster_grid::Update(machine.get());
+      remaster_grid::Update(machine.get());
       if (!machine->RunFrame()) running = false;
       game.Frame(*machine);
       rumble::Frame(grid::GameState(*machine), pad);
-      if constexpr (kSt) {
-        remaster::DrawQueued(machine.get(), "first sight");
-        if (running) remaster::RunAhead(machine.get());
-        remaster::FrameShown(machine->FrameBase());
-      }
+      remaster::DrawQueued(machine.get(), "first sight");
+      if (running) remaster::RunAhead(machine.get());
+      if constexpr (kSt) remaster::FrameShown(machine->FrameBase());
+      else remaster::FrameShown(machine->FrameBpl1());
       ++frame;
       if (auto d = opt.ramdumps.find(frame); d != opt.ramdumps.end()) {   // the machine's RAM, raw
         if (FILE* f = fopen(d->second.c_str(), "wb")) {
@@ -928,24 +948,21 @@ int Play(Host& h, Game& game) {
       SDL_RenderClear(renderer);
       const SDL_FRect view{0, 0, float(Game::kW), float(view_h)};
       bool drawn = false;
-      if constexpr (kSt) {
-        if (remaster::Active()) {
-          // Between the last two frames: how far the clock (or the vsyncs) is into the frame shown last.
-          float alpha = 1;
-          if (lock_k > 0) alpha = float((vsyncs + lock_k - 1) % lock_k) / float(lock_k);
-          else if (lock_k == 0) alpha = float(double(SDL_GetTicksNS() - start) / 1e9 * machine->FrameHz() - frames_due);
-          if (menu::IsOpen()) alpha = 1;
-          SetRemasterColour0(*machine);
-          remaster::Draw(renderer, texture, view, std::clamp(alpha, 0.f, 1.f), machine->LinePalettes(),
-                         machine->SteColours(), machine->Frame());
-          drawn = true;
-        }
+      if (remaster::Active() && remaster_fits()) {
+        // Between the last two frames: how far the clock (or the vsyncs) is into the frame shown last.
+        float alpha = 1;
+        if (lock_k > 0) alpha = float((vsyncs + lock_k - 1) % lock_k) / float(lock_k);
+        else if (lock_k == 0) alpha = float(double(SDL_GetTicksNS() - start) / 1e9 * machine->FrameHz() - frames_due);
+        if (menu::IsOpen()) alpha = 1;
+        const uint32_t* frame_px = remaster_inputs();
+        remaster::Draw(renderer, texture, view, std::clamp(alpha, 0.f, 1.f), line_colours.data(), frame_px);
+        drawn = true;
       }
       if (!drawn) crt::DrawPicture(renderer, texture, view);
       SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
       if (!menu::IsOpen()) {
         const char* message = nullptr;
-        if constexpr (kSt) message = remaster::Message();
+        message = remaster::Message();
         DrawHint(renderer, message ? message : grid::Hint(machine.get(), pad != nullptr), ww, wh);
       }
       if (menu::Shown()) menu::Draw(renderer, ww, wh);
@@ -959,7 +976,7 @@ int Play(Host& h, Game& game) {
 
   LOG("ended after %d frames", frame);
   machine.reset();
-  if constexpr (kSt) remaster::Shutdown();
+  remaster::Shutdown();
   if (texture) SDL_DestroyTexture(texture);
   return 0;
 }

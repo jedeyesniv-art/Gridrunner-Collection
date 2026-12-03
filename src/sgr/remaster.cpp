@@ -17,7 +17,9 @@
 namespace remaster {
 namespace {
 
-constexpr int kScale = 4;  // the composed picture: 1280 x 800
+constexpr int kScale = 4;  // the composed picture: 1280 x 800 (the Amiga's 1280 x 1024)
+constexpr int kMaxH = 256;
+int g_h = 200;  // the picture's height (SetScreenHeight)
 constexpr float kTeleport = 40;  // moved further than this between two frames: drawn where it is, not slid
 
 bool g_enabled = true;
@@ -250,22 +252,22 @@ void DrawImage(SDL_Renderer* r, uint64_t id, const uint32_t* pal, const SDL_FRec
 
 // The frame's colours per line (ARGB), and which colour indices change between lines (rasters).
 struct LineColours {
-  uint32_t pal[200][16];
+  uint32_t pal[kMaxH][16];
   uint16_t varying = 0;
-  const uint32_t* At(int y) const { return pal[std::clamp(y, 0, 199)]; }
+  const uint32_t* At(int y) const { return pal[std::clamp(y, 0, g_h - 1)]; }
 };
 bool g_colour0_on = false;
 uint32_t g_colour0 = 0;
-void MakeLineColours(const uint16_t* line_palettes, bool ste, LineColours* out) {
+void MakeLineColours(const uint32_t* line_colours, LineColours* out) {
   out->varying = 0;
-  for (int y = 0; y < 200; ++y)
+  for (int y = 0; y < g_h; ++y)
     for (int i = 0; i < 16; ++i) {
-      uint16_t c = line_palettes[y * 16 + i];
-      out->pal[y][i] = Argb(c, ste);
-      if (c != line_palettes[i]) out->varying |= uint16_t(1u << i);
+      const uint32_t c = line_colours[y * 16 + i];
+      out->pal[y][i] = c;
+      if (c != line_colours[i]) out->varying |= uint16_t(1u << i);
     }
   if (g_colour0_on) {
-    for (int y = 0; y < 200; ++y) out->pal[y][0] = g_colour0;
+    for (int y = 0; y < g_h; ++y) out->pal[y][0] = g_colour0;
     out->varying &= uint16_t(~1u);
   }
 }
@@ -321,6 +323,13 @@ void Match() {
 }
 }  // namespace
 
+void SetScreenHeight(int h) { g_h = std::clamp(h, 1, kMaxH); }
+int ScreenHeight() { return g_h; }
+void StLineColours(const uint16_t* line_palettes, bool ste, std::vector<uint32_t>* out) {
+  out->resize(200 * 16);
+  for (int i = 0; i < 200 * 16; ++i) (*out)[i] = Argb(line_palettes[i], ste);
+}
+
 bool g_stock = false;
 bool Enabled() { return g_enabled && g_renderer && !g_stock; }
 void SetRenderer(bool have) { g_renderer = have; }
@@ -330,7 +339,7 @@ void LoadSettings() {
   g_ahead = std::clamp(int(settings::Num("remaster_ahead", 2)), 0, 3);
 }
 void ShowMessage() {
-  if (g_stock) std::snprintf(g_message, sizeof(g_message), "REMASTER OFF: STOCK ST");
+  if (g_stock) std::snprintf(g_message, sizeof(g_message), g_h == 200 ? "REMASTER OFF: STOCK ST" : "REMASTER OFF: STOCK AMIGA");
   else if (!g_enabled) std::snprintf(g_message, sizeof(g_message), "REMASTER OFF (F8)");
   else std::snprintf(g_message, sizeof(g_message), "REMASTER ON   RUN-AHEAD %d (F7)", g_ahead);
   g_message_until = SDL_GetTicks() + 2500;
@@ -362,7 +371,7 @@ int g_trace_pass = -1, g_passes = 0;
 uint32_t g_trace_screen = 0;
 std::vector<std::pair<uint32_t, int>> g_writers;
 void WriteWatch(uint32_t a, uint32_t pc) {
-  if (a < g_trace_screen || a >= g_trace_screen + 32000) return;
+  if (a < g_trace_screen || a >= g_trace_screen + 40960) return;
   for (auto& w : g_writers)
     if (w.first == (pc & ~15u)) return void(++w.second);
   g_writers.push_back({pc & ~15u, 1});
@@ -406,8 +415,38 @@ void Add(uint32_t screen, Item item) {
   g_cap->building[screen].push_back(item);
 }
 
-int IndexAt(const st::Machine& m, uint32_t screen, int x, int y) {
-  if (x < 0 || x > 319 || y < 0 || y > 199) return 0;
+namespace {
+// A screen's pixel (colour index) and its size in bytes, per machine.
+int ScreenPixel(const st::Machine& m, uint32_t screen, int x, int y) {
+  const uint8_t* p = const_cast<st::Machine&>(m).Ram() + ((screen + uint32_t(y) * 160 + uint32_t(x / 16) * 8) & 0xFFFFFF);
+  int s = 15 - x % 16, c = 0;
+  for (int k = 0; k < 4; ++k) c |= (((p[k * 2] << 8 | p[k * 2 + 1]) >> s) & 1) << k;
+  return c;
+}
+constexpr uint32_t kAmigaPlane = 0x2800;  // Super Gridrunner's planes: 40 bytes x 256 lines each, one after another
+int ScreenPixel(const amiga::Machine& m, uint32_t screen, int x, int y) {
+  const uint8_t* ram = const_cast<amiga::Machine&>(m).Ram();
+  const uint32_t at = screen + uint32_t(y) * 40 + uint32_t(x / 8);
+  int c = 0;
+  for (int k = 0; k < 4; ++k) c |= ((ram[(at + k * kAmigaPlane) & (amiga::kChipSize - 1)] >> (7 - x % 8)) & 1) << k;
+  return c;
+}
+uint32_t ScreenBytes(const st::Machine&) { return 32000; }
+uint32_t ScreenBytes(const amiga::Machine&) { return 4 * kAmigaPlane; }
+Image DecodeScreen(st::Machine& m, uint32_t screen) { return DecodePlanes(m.Ram() + screen, 20, 200); }
+Image DecodeScreen(amiga::Machine& m, uint32_t screen) {
+  return DecodeSeparatePlanes(m.Ram() + screen, 20, 256, kAmigaPlane);
+}
+uint32_t RamBytes(const st::Machine&) { return st::kRamSize; }
+uint32_t RamBytes(const amiga::Machine&) { return amiga::kChipSize; }
+// The sandbox's end: an ILLEGAL there (the ST's AddHook: ours is written by hand; the Amiga's Hook writes it).
+void EndHook(st::Machine& m, uint32_t at, std::function<void(st::Machine&)> fn) { m.AddHook(at, std::move(fn)); }
+void EndHook(amiga::Machine& m, uint32_t at, std::function<void(amiga::Machine&)> fn) { m.Hook(at, std::move(fn)); }
+}  // namespace
+
+template <class M>
+int IndexAt(const M& m, uint32_t screen, int x, int y) {
+  if (x < 0 || x > 319 || y < 0 || y >= g_h) return 0;
   if (auto b = g_cap->building.find(screen); b != g_cap->building.end())
     for (auto it = b->second.rbegin(); it != b->second.rend(); ++it) {
       if (x < std::max<int>(0, it->clip_left) || x > it->clip_right || y < it->clip_top || y > it->clip_bottom) continue;
@@ -422,10 +461,7 @@ int IndexAt(const st::Machine& m, uint32_t screen, int x, int y) {
       if (px < 0 || py < 0 || px >= im->second.w || py >= im->second.h) continue;
       if (uint8_t c = im->second.pixels[size_t(py) * size_t(im->second.w) + size_t(px)]) return c & 15;
     }
-  const uint8_t* p = m.Ram() + ((screen + uint32_t(y) * 160 + uint32_t(x / 16) * 8) & 0xFFFFFF);
-  int s = 15 - x % 16, c = 0;
-  for (int k = 0; k < 4; ++k) c |= (((p[k * 2] << 8 | p[k * 2 + 1]) >> s) & 1) << k;
-  return c;
+  return ScreenPixel(m, screen, x, y);
 }
 
 bool HaveImage(uint64_t id) { return g_images.count(id) != 0; }
@@ -456,12 +492,13 @@ void Stop() {
   if (g_cap == &g_real) g_have = false, g_prev.clear(), g_cur.clear(), g_match.clear(), g_fork = Capture{};
 }
 
-void RunAhead(st::Machine* m) {
+template <class M>
+void RunAhead(M* m) {
   g_fork.have_latest = false;
   int frames = g_ahead - 1;
   if (frames <= 0 || !Enabled() || !g_real.capturing || g_real.hold) return;
-  static std::unique_ptr<st::Machine> fork;
-  if (!fork) fork = std::make_unique<st::Machine>(*m);
+  static std::unique_ptr<M> fork;
+  if (!fork) fork = std::make_unique<M>(*m);
   else *fork = *m;
   fork->sandbox = fork->ahead = true;
   if (g_save) g_save();
@@ -500,22 +537,36 @@ Image DecodePlanes(const uint8_t* data, int groups, int rows) {
   return im;
 }
 
+Image DecodeSeparatePlanes(const uint8_t* data, int groups, int rows, uint32_t plane_bytes) {
+  Image im;
+  im.w = groups * 16, im.h = rows;
+  im.pixels.assign(size_t(im.w) * size_t(rows), 0);
+  for (int k = 0; k < 4; ++k)
+    for (int y = 0; y < rows; ++y)
+      for (int x = 0; x < im.w; ++x)
+        if ((data[k * plane_bytes + uint32_t(y) * groups * 2 + uint32_t(x / 8)] >> (7 - x % 8)) & 1)
+          im.pixels[size_t(y) * im.w + x] |= uint8_t(1 << k);
+  return im;
+}
+
 namespace {
 // One run of the call onto a screen filled with `fill` (0 or $FF): the screen afterwards (false: it didn't return).
-bool RunInSandbox(st::Machine* m, const SandboxCall& call, uint8_t fill, Image* all) {
+template <class M>
+bool RunInSandbox(M* m, const SandboxCall& call, uint8_t fill, Image* all) {
   uint32_t screen = call.regs[9] & 0xFFFFFE;
   uint32_t sp = (call.regs[15] & 0xFFFFFE) - 512;
-  auto fork = std::make_unique<st::Machine>(*m);
+  const uint32_t bytes = ScreenBytes(*m);
+  auto fork = std::make_unique<M>(*m);
   fork->sandbox = true;
   fork->ahead = false;  // (from a run-ahead copy: the hooks must only draw here)
   uint8_t* ram = fork->Ram();
-  std::memset(ram + screen, fill, 32000);
+  std::memset(ram + screen, fill, bytes);
   for (auto [a, v] : call.pokes) ram[a] = uint8_t(v >> 8), ram[a + 1] = uint8_t(v);
   // Its return lands on an ILLEGAL of ours just past the screen: the end.
-  const uint32_t magic = screen + 32000 + 16;
+  const uint32_t magic = screen + bytes + 16;
   ram[magic] = 0x4A, ram[magic + 1] = 0xFC;
   bool done = false;
-  fork->AddHook(magic, [&done, magic](st::Machine&) {
+  EndHook(*fork, magic, [&done, magic](M&) {
     done = true;
     cpu::Set(cpu::PC, magic);
     cpu::EndSlice();
@@ -534,15 +585,16 @@ bool RunInSandbox(st::Machine* m, const SandboxCall& call, uint8_t fill, Image* 
     LOG("remaster: sandbox call of $%06X didn't return", call.routine);
     return false;
   }
-  *all = DecodePlanes(ram + screen, 20, 200);
+  *all = DecodeScreen(*fork, screen);
   return true;
 }
 }  // namespace
 
-bool DrawInSandbox(st::Machine* m, const SandboxCall& call, Image* out) {
+template <class M>
+bool DrawInSandbox(M* m, const SandboxCall& call, Image* out) {
   uint32_t screen = call.regs[9] & 0xFFFFFE;
   uint32_t sp = (call.regs[15] & 0xFFFFFE) - 512;
-  if (screen + 32000 + 64 > st::kRamSize || sp < 0x1000) return false;
+  if (screen + ScreenBytes(*m) + 64 > RamBytes(*m) || sp < 0x1000) return false;
   Image all;
   if (!RunInSandbox(m, call, 0, &all)) return false;
   if (call.opaque_black) {  // again onto colour 15: what is the same both times was drawn (black too)
@@ -551,8 +603,9 @@ bool DrawInSandbox(st::Machine* m, const SandboxCall& call, Image* out) {
     for (size_t i = 0; i < all.pixels.size(); ++i)
       all.pixels[i] = all.pixels[i] != over15.pixels[i] ? 0 : all.pixels[i] ? all.pixels[i] : kBlack;
   }
-  int x0 = 320, y0 = 200, x1 = -1, y1 = -1;
-  for (int y = 0; y < 200; ++y)
+  const int rows = all.h;
+  int x0 = 320, y0 = rows, x1 = -1, y1 = -1;
+  for (int y = 0; y < rows; ++y)
     for (int x = 0; x < 320; ++x)
       if (all.pixels[size_t(y) * 320 + x]) x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
   Image im;
@@ -573,7 +626,8 @@ void QueueImage(uint64_t id, const SandboxCall& call) {
   if (g_cap == &g_real) ++g_first_sights;
 }
 
-void DrawQueued(st::Machine* m, const char* game) {
+template <class M>
+void DrawQueued(M* m, const char* game) {
   if (g_queue.empty()) return;
   uint64_t t0 = SDL_GetTicksNS();
   static int total = 0;
@@ -590,7 +644,8 @@ void DrawQueued(st::Machine* m, const char* game) {
     LOG("%s: %d sprite images drawn in the sandbox so far, %.2f ms each", game, total, ms / total);
 }
 
-void Return(st::Machine& m) {
+template <class M>
+void Return(M& m) {
   uint32_t sp = cpu::Get(cpu::A7);
   const uint8_t* r = m.Ram() + (sp & 0xFFFFFF);
   cpu::Set(cpu::PC, uint32_t(r[0]) << 24 | r[1] << 16 | r[2] << 8 | r[3]);
@@ -598,7 +653,7 @@ void Return(st::Machine& m) {
 }
 
 void Reveal(int x, int y, int old_colour, float at) {
-  if (x >= 0 && x < 320 && y >= 0 && y < 200) g_reveal_pending.push_back({int16_t(x), int16_t(y), uint8_t(old_colour & 15), at});
+  if (x >= 0 && x < 320 && y >= 0 && y < g_h) g_reveal_pending.push_back({int16_t(x), int16_t(y), uint8_t(old_colour & 15), at});
 }
 
 void FrameShown(uint32_t screen) {
@@ -695,8 +750,15 @@ void SetScroll(int x0, int y0, int x1, int y1) {
 void ClearScroll() { g_scroll.on = false; }
 
 void Draw(SDL_Renderer* r, SDL_Texture* st_texture, const SDL_FRect& view, float alpha,
-          const uint16_t* line_palettes, bool ste_colours, const uint32_t* st_pixels) {
-  const int W = 320 * kScale, H = 200 * kScale;
+          const uint32_t* line_colours, const uint32_t* st_pixels) {
+  const int W = 320 * kScale, H = g_h * kScale;
+  static int made_h = 0;  // (the textures below are made for one height)
+  if (made_h != g_h) {
+    if (g_target) SDL_DestroyTexture(g_target), g_target = nullptr;
+    if (g_over) SDL_DestroyTexture(g_over), g_over = nullptr;
+    if (g_fade_prev) SDL_DestroyTexture(g_fade_prev), g_fade_prev = nullptr;
+    made_h = g_h;
+  }
   ++g_draw_frame;
   g_bake_budget = kBakesPerFrame;
   Evict();  // before this frame's draws: nothing queued uses what goes
@@ -710,7 +772,7 @@ void Draw(SDL_Renderer* r, SDL_Texture* st_texture, const SDL_FRect& view, float
     SDL_SetTextureScaleMode(g_target, SDL_SCALEMODE_LINEAR);
   }
   static LineColours lines;
-  MakeLineColours(line_palettes, ste_colours, &lines);
+  MakeLineColours(line_colours, &lines);
 
   int lw = 0, lh = 0;
   SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
@@ -738,16 +800,16 @@ void Draw(SDL_Renderer* r, SDL_Texture* st_texture, const SDL_FRect& view, float
     if (g_fade.on && st_pixels) {  // the previous picture over this one, fading out as the frame goes on
       if (g_fade.frame != g_shown) {
         if (!g_fade_prev) {
-          g_fade_prev = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 320, 200);
+          g_fade_prev = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 320, g_h);
           if (g_fade_prev)
             SDL_SetTextureBlendMode(g_fade_prev, SDL_BLENDMODE_BLEND), SDL_SetTextureScaleMode(g_fade_prev, SDL_SCALEMODE_NEAREST);
         }
-        if (g_fade_prev && g_fade.cur.size() == 320 * 200) {
+        if (g_fade_prev && g_fade.cur.size() == size_t(320 * g_h)) {
           for (uint32_t& p : g_fade.cur) p |= 0xFF000000u;
           SDL_UpdateTexture(g_fade_prev, nullptr, g_fade.cur.data(), 320 * 4);
           g_fade.have_prev = true;
         }
-        g_fade.cur.assign(st_pixels, st_pixels + 320 * 200);
+        g_fade.cur.assign(st_pixels, st_pixels + 320 * g_h);
         g_fade.frame = g_shown;
       }
       float a = std::clamp(alpha, 0.0f, 1.0f);
@@ -757,10 +819,10 @@ void Draw(SDL_Renderer* r, SDL_Texture* st_texture, const SDL_FRect& view, float
       }
     }
   } else {  // colour 0 (line by line), then the items behind; the picture comes over them below
-    for (int y = 0; y < 200;) {
+    for (int y = 0; y < g_h;) {
       uint32_t c = lines.pal[y][0];
       int e = y + 1;
-      while (e < 200 && lines.pal[e][0] == c) ++e;
+      while (e < g_h && lines.pal[e][0] == c) ++e;
       SDL_SetRenderDrawColor(r, uint8_t(c >> 16), uint8_t(c >> 8), uint8_t(c), 255);
       SDL_FRect band{0, float(y * kScale), float(W), float((e - y) * kScale)};
       SDL_RenderFillRect(r, &band);
@@ -814,13 +876,13 @@ void Draw(SDL_Renderer* r, SDL_Texture* st_texture, const SDL_FRect& view, float
       if (g_cur[i].behind) draw_item(i);
     // The picture over them, colour 0 see-through.
     if (!g_over) {
-      g_over = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 320, 200);
+      g_over = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 320, g_h);
       if (g_over) SDL_SetTextureBlendMode(g_over, SDL_BLENDMODE_BLEND), SDL_SetTextureScaleMode(g_over, SDL_SCALEMODE_NEAREST);
     }
     void* px = nullptr;
     int pitch = 0;
     if (g_over && SDL_LockTexture(g_over, nullptr, &px, &pitch)) {
-      for (int y = 0; y < 200; ++y) {
+      for (int y = 0; y < g_h; ++y) {
         const uint32_t* src = st_pixels + y * 320;
         uint32_t* dst = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(px) + y * pitch);
         uint32_t c0 = lines.pal[y][0] & 0xFFFFFF;
@@ -852,7 +914,7 @@ void Draw(SDL_Renderer* r, SDL_Texture* st_texture, const SDL_FRect& view, float
   SDL_SetRenderTarget(r, nullptr);
   SDL_SetRenderLogicalPresentation(r, lw, lh, mode);
   SDL_SetTextureScaleMode(g_target, crt::Mode() > 0 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_PIXELART);
-  crt::DrawPicture(r, g_target, view, 320, 200);
+  crt::DrawPicture(r, g_target, view, 320, g_h);
 }
 
 void LogFrame() {
@@ -866,16 +928,16 @@ void LogFrame() {
   }
 }
 
-void ComposeSoftware(const uint32_t* st, const uint16_t* line_palettes, bool ste_colours, std::vector<uint32_t>* out) {
-  out->assign(st, st + 320 * 200);
+void ComposeSoftware(const uint32_t* st, const uint32_t* line_colours, std::vector<uint32_t>* out) {
+  out->assign(st, st + 320 * g_h);
   static LineColours lines;
-  MakeLineColours(line_palettes, ste_colours, &lines);
+  MakeLineColours(line_colours, &lines);
   for (int pass = 0; pass < 2; ++pass)  // the items behind the picture first (only where it is colour 0)
   for (const Item& it : g_cur) {
     if (it.behind != (pass == 0)) continue;
     auto put = [&](int x, int y, int c) {
       if (x >= std::max<int>(0, it.clip_left) && x <= std::min<int>(319, it.clip_right) && y >= std::max<int>(0, it.clip_top) &&
-          y <= std::min<int>(199, it.clip_bottom) && (!it.behind || (st[size_t(y) * 320 + x] & 0xFFFFFF) == (lines.pal[y][0] & 0xFFFFFF)))
+          y <= std::min<int>(g_h - 1, it.clip_bottom) && (!it.behind || (st[size_t(y) * 320 + x] & 0xFFFFFF) == (lines.pal[y][0] & 0xFFFFFF)))
         (*out)[size_t(y) * 320 + x] = lines.pal[y][c & 15];
     };
     int x = int(std::lround(it.x)) & -int(it.snap), y = int(std::lround(it.y));
@@ -906,5 +968,17 @@ void Shutdown() {
   if (g_over) SDL_DestroyTexture(g_over), g_over = nullptr;
   if (g_fade_prev) SDL_DestroyTexture(g_fade_prev), g_fade_prev = nullptr;
 }
+
+// The two machines.
+template int IndexAt(const st::Machine&, uint32_t, int, int);
+template int IndexAt(const amiga::Machine&, uint32_t, int, int);
+template void RunAhead(st::Machine*);
+template void RunAhead(amiga::Machine*);
+template bool DrawInSandbox(st::Machine*, const SandboxCall&, Image*);
+template bool DrawInSandbox(amiga::Machine*, const SandboxCall&, Image*);
+template void DrawQueued(st::Machine*, const char*);
+template void DrawQueued(amiga::Machine*, const char*);
+template void Return(st::Machine&);
+template void Return(amiga::Machine&);
 
 }  // namespace remaster

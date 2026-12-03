@@ -71,7 +71,11 @@ class Machine final : public cpu::Bus {
   uint8_t* Slow() { return slow_.data(); }
   // A custom register as last written ($DFF000 + offset), and the bitplane pointers as the last frame began.
   uint16_t Reg(uint32_t offset) const { return r_[(offset & 0x1FE) / 2]; }
-  uint32_t FrameBpl1() const { return frame_bpl1_; }
+  uint32_t FrameBpl1() const { return frame_bpl1_; }  // (= the screen shown: Super Gridrunner's plane 1)
+  // The 16 colours (ARGB) each line of the display window started with in the last frame (copper rasters change
+  // them): kLineColourRows x 16, from the window's first line.
+  static constexpr int kLineColourRows = 256;
+  const uint32_t* LineColours() const { return line_colours_.data(); }
 
   // Code hooks (as st::Machine's): the instruction at `addr` becomes ILLEGAL; reaching it runs `fn`, which does the
   // instruction's work and sets the PC. Savestates are written without the patches and put them back on a load.
@@ -138,6 +142,8 @@ class Machine final : public cpu::Bus {
   // Denise.
   std::vector<uint32_t> frame_ = std::vector<uint32_t>(kCanvasW * kCanvasH);    // (vectors: a look-ahead
   std::vector<uint32_t> drawing_ = std::vector<uint32_t>(kCanvasW * kCanvasH);  // copy may be on the stack)
+  std::vector<uint32_t> line_colours_ = std::vector<uint32_t>(kLineColourRows * 16);
+  std::vector<uint32_t> drawing_colours_ = std::vector<uint32_t>(kLineColourRows * 16);
   uint32_t bplpt_[6] = {};
   uint32_t frame_bpl1_ = 0;  // BPL1PT at the window's first line (tests)
   struct Sprite {

@@ -9,6 +9,9 @@
 // the object it belongs to): the same key in the previous frame shown = the same thing, moved.
 // Sprite images are the game's own: drawn once by its routine in a sandbox copy of the machine (DrawInSandbox)
 // and kept as colour indices (the palette is applied when drawn).
+// Two machines (the functions taking one are templates for st::Machine and amiga::Machine): the ST's screen is
+// 320 x 200, 4 planes interleaved a 16-pixel group at a time; the Amiga's (Super Gridrunner's) 320 x 256, 4 planes one
+// after another ($2800 apart, 40 bytes a line). SetScreenHeight says which.
 #pragma once
 
 #include <SDL3/SDL.h>
@@ -17,6 +20,7 @@
 #include <functional>
 #include <vector>
 
+#include "amiga.h"
 #include "machine.h"
 
 namespace remaster {
@@ -77,7 +81,8 @@ int Ahead();
 void SetAhead(int frames);
 void SetAheadState(std::function<void()> save, std::function<void()> restore);
 // After each RunFrame, before FrameShown.
-void RunAhead(st::Machine* m);
+template <class M>
+void RunAhead(M* m);
 // A line to show for a moment after F7 / F8 (nullptr: none).
 const char* Message();
 void Say(const char* text);  // a message line of our own for 2.5 s (savestates: "STATE 2 SAVED")
@@ -96,7 +101,8 @@ bool HaveImage(uint64_t id);
 const Image* FindImage(uint64_t id);  // nullptr: not decoded (yet)
 // The colour index at (x, y) of `screen` as drawn so far this pass: the last captured item over it (whole pixels,
 // as ComposeSoftware), else what the game drew into the screen itself. For pixels the game ORs into planes.
-int IndexAt(const st::Machine& m, uint32_t screen, int x, int y);
+template <class M>
+int IndexAt(const M& m, uint32_t screen, int x, int y);
 void SetImage(uint64_t id, Image image);
 // Pixels a game draws straight into the screen shown, as fast as the CPU goes (Llamatron's wave change zoom):
 // each one's colour before it was drawn and when in the frame (0..1, Machine::FramePhase). Between two frames
@@ -130,21 +136,33 @@ struct SandboxCall {
   // colour 15, and keep what it wrote, black (kBlack) included.
   bool opaque_black = false;
 };
-bool DrawInSandbox(st::Machine* m, const SandboxCall& call, Image* out);
+template <class M>
+bool DrawInSandbox(M* m, const SandboxCall& call, Image* out);
 // Helpers for the capture hooks (shared by the games).
 // A sprite seen for the first time: its image drawn in the sandbox between frames (DrawQueued, from the game's
 // Update, never inside the CPU's run: Musashi isn't re-entrant). Queued once per id.
 void QueueImage(uint64_t id, const SandboxCall& call);
-void DrawQueued(st::Machine* m, const char* game);
+template <class M>
+void DrawQueued(M* m, const char* game);
 // The machine is the sprite decoder's sandbox (not a run-ahead copy): hooks do only the original's work there.
-inline bool Decoding(const st::Machine& m) { return m.sandbox && !m.ahead; }
+template <class M>
+inline bool Decoding(const M& m) { return m.sandbox && !m.ahead; }
 // An item key from the drawing code (a return address) and the object (0: none).
 inline uint64_t Key(uint32_t caller, uint32_t object) { return uint64_t(caller & 0xFFFFFF) << 32 | (object & 0xFFFFFF); }
 // Hooks: return from the routine (the 68000's rts).
-void Return(st::Machine& m);
+template <class M>
+void Return(M& m);
 
 // Colour indices of a 4-plane block in RAM (ST interleaved, `groups` 16-pixel groups wide, `rows` high).
 Image DecodePlanes(const uint8_t* data, int groups, int rows);
+// The same from 4 planes one after another (the Amiga's: `plane_bytes` apart, `groups` * 2 bytes a row).
+Image DecodeSeparatePlanes(const uint8_t* data, int groups, int rows, uint32_t plane_bytes);
+
+// The picture's height: 200 (the ST, the default) or 256 (the Amiga). 320 wide either way.
+void SetScreenHeight(int h);
+int ScreenHeight();
+// The ST's colour registers per line (Machine::LinePalettes, 200 x 16; STE colours or not) as ARGB, for Draw.
+void StLineColours(const uint16_t* line_palettes, bool ste, std::vector<uint32_t>* out);
 
 // After every RunFrame: the screen the machine showed this frame (Machine::FrameBase).
 void FrameShown(uint32_t screen);
@@ -152,11 +170,11 @@ void FrameShown(uint32_t screen);
 bool Active();
 // Draws the picture into `view` (logical coordinates) through crt::DrawPicture: the ST frame `st_texture` at 4x
 // with the items over it, positions `alpha` (0..1) of the way from the previous frame shown to this one. The items
-// take the colours of the lines they are on (`line_palettes`: Machine::LinePalettes, 200 x 16): an image using a
-// colour that rasters change within the frame is drawn row by row. `st_pixels` (the frame, 320 x 200 ARGB) is
-// needed for items `behind` the picture: then colour 0, those items, the picture with colour 0 see-through, the rest.
+// take the colours of the lines they are on (`line_colours`: ARGB, ScreenHeight() x 16): an image using a
+// colour that rasters change within the frame is drawn row by row. `st_pixels` (the frame, 320 x ScreenHeight() ARGB)
+// is needed for items `behind` the picture: then colour 0, those items, the picture with colour 0 see-through, the rest.
 void Draw(SDL_Renderer* renderer, SDL_Texture* st_texture, const SDL_FRect& view, float alpha,
-          const uint16_t* line_palettes, bool ste_colours, const uint32_t* st_pixels = nullptr);
+          const uint32_t* line_colours, const uint32_t* st_pixels = nullptr);
 void Shutdown();
 // Frees every sprite texture (re-made as they are drawn again): at the start of each game.
 void FreeTextures();
@@ -164,8 +182,8 @@ void FreeTextures();
 // for every line's colour 0 (drawn black). Before Draw / ComposeSoftware.
 void SetShownColour0(bool on, uint32_t argb);
 // Tests: this frame composed in software at 1x, whole pixels, no rotation (alpha 1) over the ST frame `st`
-// (320 x 200 ARGB): what the game itself would have drawn, if the capture is right.
+// (320 x ScreenHeight() ARGB): what the game itself would have drawn, if the capture is right.
 void LogFrame();  // tests: this frame's items
-void ComposeSoftware(const uint32_t* st, const uint16_t* line_palettes, bool ste_colours, std::vector<uint32_t>* out);
+void ComposeSoftware(const uint32_t* st, const uint32_t* line_colours, std::vector<uint32_t>* out);
 
 }  // namespace remaster

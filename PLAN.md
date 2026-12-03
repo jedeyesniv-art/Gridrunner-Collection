@@ -27,9 +27,9 @@
   the PUAE reference in retro8 (--game=sgr_amiga). Then (same day): checked against PUAE (pictures, 25 fps, sound:
   the A500's filters added), in sgr.exe --amiga with every ST control, 50 fps, the entry lane, save states, CRT++,
   high scores kept; the launcher's panel: Up / Down = ATARI ST / AMIGA; packaged. Owner to try it with a pad.
-  Next: the remaster (smooth 4x sprites) for the Amiga - its hooks are mapped (amiga_hooks.md), the capture side
-  must learn the Amiga's screens (4 planes $2800 apart, 256 lines, triple buffers) - and with it run-ahead; an
-  Amiga box scan for its panel if the owner has one.
+  2026-12-03: the remaster (smooth 4x sprites) and run-ahead on the Amiga too (checked: run-ahead 0 composes frames
+  byte-identical to the Amiga's own; the ST's unchanged, byte-identical against the build before). Next: the owner's
+  pad test of both; an Amiga box scan for its panel if the owner has one.
 
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only

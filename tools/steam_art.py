@@ -303,13 +303,13 @@ def logo(out):
     prev.convert('RGB').save(os.path.join(out, 'preview_title.png'))
 
 
-def icon(out):
-    """The VIC-20 Gridrunner's ship (owner's pick, 2026-12-03), glowing, over the grid floor. Its pixels as the
-    VIC-20 shows them: art/ships/gridrunner_vic20.png is retro8's picture (each VIC pixel 2 wide), drawn at
-    vic20lite's PAL pixel shape (0.833 wide : 1 tall per picture pixel)."""
+def vic20_ship(width):
+    """The VIC-20 Gridrunner's ship, popped, as crisp blocks about `width` px wide (RGBA). Its pixels as the VIC-20
+    shows them: art/ships/gridrunner_vic20.png is retro8's picture (each VIC pixel 2 wide), drawn at vic20lite's PAL
+    pixel shape (0.833 wide : 1 tall per picture pixel)."""
     s = pop(Image.open(os.path.join(SHIPS, 'gridrunner_vic20.png')).convert('RGBA'), 0.62, 0.95)   # (owner: pop)
     aspect = 1.593 * 184.0 / 352.0   # (src/native/vic20lite.h kPixelAspect)
-    u = 212 / (s.width * aspect)      # picture-pixel height in icon px: the ship ~212 px wide
+    u = width / (s.width * aspect)
     xs = [round(c * u * aspect) for c in range(s.width + 1)]
     ys = [round(r * u) for r in range(s.height + 1)]
     sh = Image.new('RGBA', (xs[-1], ys[-1]), (0, 0, 0, 0))
@@ -319,11 +319,32 @@ def icon(out):
             c = s.getpixel((x, y))
             if c[3] > 127:
                 d.rectangle([xs[x], ys[y], xs[x + 1] - 1, ys[y + 1] - 1], fill=c[:3] + (255,))
-    img = Image.new('RGBA', (256, 256), (0, 0, 0, 255))
-    img.alpha_composite(grid_backdrop(256, 256, horizon=0.55))
-    g = glowing(sh, (60, 255, 200), 7)
-    img.alpha_composite(g, ((256 - g.width) // 2, (256 - g.height) // 2 + 10))
-    img.convert('RGB').save(os.path.join(out, 'icon_256.png'))
+    return sh
+
+
+def icon_image(size):
+    """The icon at `size`: 256 / 128 / 64 the ship glowing over the grid floor; smaller ones the ship alone on black
+    (crisp, every pixel readable)."""
+    img = Image.new('RGBA', (size, size), (0, 0, 0, 255))
+    if size >= 64:
+        img.alpha_composite(grid_backdrop(size, size, horizon=0.55))
+        sh = vic20_ship(size * 212 / 256)
+        g = glowing(sh, (60, 255, 200), max(2, round(size * 7 / 256)))
+        img.alpha_composite(g, ((size - g.width) // 2, (size - g.height) // 2 + round(size * 10 / 256)))
+    else:
+        sh = vic20_ship(size)
+        img.alpha_composite(sh, ((size - sh.width) // 2, (size - sh.height) // 2))
+    return img
+
+
+def icon(out):
+    """The VIC-20 Gridrunner's ship (owner's pick, 2026-12-03): icon_256.png (Steam's), and res/gridrunner.ico (the
+    launcher's program icon, res/gridrunner.rc - in git: the build needs it), 16 to 256 px."""
+    icon_image(256).convert('RGB').save(os.path.join(out, 'icon_256.png'))
+    sizes = [256, 128, 64, 48, 32, 24, 16]
+    ims = [icon_image(n) for n in sizes]
+    ims[0].save(os.path.join(ROOT, 'res', 'gridrunner.ico'), format='ICO', sizes=[(n, n) for n in sizes],
+                append_images=ims[1:])
 
 
 def main():

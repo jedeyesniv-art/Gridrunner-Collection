@@ -1,0 +1,2 @@
+// The launcher's program icon: the VIC-20 Gridrunner's ship (tools/steam_art.py makes gridrunner.ico).
+1 ICON "gridrunner.ico"

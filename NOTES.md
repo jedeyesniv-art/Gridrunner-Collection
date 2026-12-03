@@ -600,7 +600,8 @@ sections in the order the work was done.
   lines - VICE's rule: attributes (line & 7) == yscroll, codes the line after (a first guess, the line BEFORE, made
   Voidrunner's 4-line bands 6 / 2). Palettes measured off VICE (a colour-test .prg). Boot: BASIC's IMAIN ($0302)
   reached -> program in, RUN in the keyboard buffer ($0527 / $EF); warped until the game's code runs.
-- Checked: idle game passes a frame PAL 58.48 vs VICE 58.51, NTSC 39.76 vs 39.12 (+1.6%); pictures match VICE's;
+- Checked: idle game passes a frame PAL 58.48 vs VICE 58.51, NTSC 39.76 vs 39.12 (+1.6%) - FIXED 2026-12-03, below;
+  pictures match VICE's;
   save states exact (load at F + 1 of a save at F - the headless save is after the frame), with smooth look, direct
   control and run-ahead 3 too.
 - retro8: emu::Ops (pass clock, free routine, sync count, sound sync, RAM writes, pass log) per machine in Native.
@@ -748,7 +749,9 @@ sections in the order the work was done.
   The C16's grid is 2 rows taller: rows 3..23, the bottom zapper on row 24 (left zapper 3..23, the vertical laser
   23 -> 3); the ship's rows 7..23 (columns 1..38). Droid squads enter at columns 10 / 12 (C64: 26 / 28); the random
   numbers come from the raster ($FF1D, the C64's $D012).
-- Speed = VICE: idle in play, $2E's count gives 55.5 passes a frame vs VICE 55.1 (+0.8%).
+- Speed = VICE: idle in play, $2E's count gives 55.5 passes a frame vs VICE 55.1 (+0.8%) - with the DMA line's
+  steal fixed (2026-12-03, "C16 timing" below) ~1% fewer: ~54.9 (both paces move together: even / original
+  61.60 / 64.09 vs 62.23 / 64.78 before, the same ratio).
 - mx_view: the addresses, the grid's last row and the colours moved into its Config (Addrs: kMwenge for VIC-20 / C64,
   kC16Addrs); mx16view::Install. VIC-20 / C64 smooth pictures byte-identical before / after (picdumps of busy play,
   the old build checked rebuilt). Fixed on the way: with ship run-ahead every ship character on the screen was hidden
@@ -1017,3 +1020,19 @@ sections in the order the work was done.
   stdout in scripted runs.
 - Not done: launcher (owner: not yet), packaging, our menu's VICE-only items (Video NTSC hidden by pal_only; Border
   choice shows but has no effect on PUAE).
+
+## C16 timing: the DMA line's steal (2026-12-03)
+- Owner: "fix the C16 NTSC timing" (Voidrunner C16 NTSC ran ~1.6% fast). Measured with test programs put in place of
+  the game (the userdata cache's void_runner.prg, the same size - unzip keeps a cached file of the zip entry's size),
+  run as voidrunner_c16 (VICE) and voidrunner_c16_native, --trace of a counter at $10-$12 each frame:
+  - SEI + INC loop, screen on: ours gave the CPU ~200 cycles a frame more than VICE (NTSC 2190.2 vs 2165.3 loops,
+    PAL 2869.2 vs 2843.2); screen blanked: exact (3557.55 vs 3557.54). So the screen's steals: VICE's DMA line
+    takes (40 + 3) x 2 double-clock slots from the fetch cycle (ted-fetch.c) - c16lite took 40 more than a fetch line,
+    VICE ~44 (4 x 50 DMA lines = 200). kDmaSteal = 44: NTSC 2165.32 vs 2165.34, PAL 2844.2 vs 2843.2.
+  - + Voidrunner's raster chain (51 IRQs a frame, every 4 lines from 2, through the KERNAL's entry, the game's own
+    PLA/TAY/PLA/TAX/PLA/RTI exit): ours then +0.33% NTSC, +0.24% PAL; one more cycle per interrupt taken matched the
+    loop exactly (-0.07% / -0.03%) but made the game itself ~1% slow - left out.
+- The game (Enhanced off, frames an enemy step, types 8 / 2, same start): NTSC 4.69 / 4.95 vs VICE 4.66 / 4.93 (was
+  4.45 / 4.82), PAL 2.56 / 2.61 vs 2.55 / 2.61 (was 2.53 / 2.56). Enhanced (even pace, following) = the original pace
+  (NTSC 4.10 / 4.97 vs 4.11 / 4.97; PAL 2.34 / 2.51 vs 2.35 / 2.51). VICE on NTSC boots slower: --press=300:b:10
+  starts it (--fn=100:fire is too early). Matrix C16 (Plus/4, PAL) ~1% slower, as above. C64 machines untouched.

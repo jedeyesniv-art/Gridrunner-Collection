@@ -37,17 +37,18 @@
 - Even pace fixed (enemies ran ~12% fast and stepped early / late by turns), enemy glides last their real step (were
   slide-stop-slide), enemies drawn from their last-seen glyph through a frame or two, the background's dots glide in
   a 4x picture (NOTES "Voidrunner C64 enemies and background").
-- C16 the same (2026-12-03, not committed yet; shared code src/native/vr_smooth.h): its enemies ran ~28% fast and
+- C16 the same (2026-12-03, committed; shared code src/native/vr_smooth.h): its enemies ran ~28% fast and
   slid-stopped too. Background dots slowed to 0.3 (menu: Background dots speed). The laser one line
-  again (was the glide + the game's band, an entry apart). Owner to play it.
+  again (was the glide + the game's band, an entry apart).
+- 2026-12-03: owner pad-tested every game - all good, Matrix C16 good now. C16 timing fixed (the DMA line's steal 44,
+  was 40): Voidrunner C16 NTSC within ~0.6% of VICE (was ~4% fast in play), PAL within 0.4% (NOTES "C16 timing").
 
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only
    the zappers glide), grid stick, even pace, its own run-ahead 1, save states. Owner: "much better but still a little
    odd" - more play to find what; a shot seemed to kill a droid beside it once (check against VICE if it recurs);
    cameloid levels unseen in tests.
-1. Native Voidrunner C16 polish, if the owner wants more after playing it: NTSC runs 1.6% fast against VICE (PAL is
-   exact) - tune the NTSC line timing; the Deck test of it.
+1. (Done 2026-12-03: the C16's NTSC timing.) The Deck test of the newest versions.
 2. Release prep: licence notices for the outside code (Musashi, touchHLE (MPL-2.0), Frogacuda's code (0BSD), reSID /
    VICE (GPL-2) - retro8.exe is GPL; AltirraOS in retro8 (its notice kept: "Copyright (C) 2008-2018 Avery Lee",
    permissive)); a README with Frogacuda's credit and link; decide the repo's licence.

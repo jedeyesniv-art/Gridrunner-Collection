@@ -204,11 +204,18 @@ int PassShare() {
 // VICE (ted-fetch.c): the attributes on lines 0..$CA with (line & 7) == the vertical scroll, the codes on the line
 // after (1..$CB) - two a character row. (The line before, as first written, put a DMA line under every other step
 // of Voidrunner's 4-line raster chain: its bands came out 6 and 2 lines tall; VICE's are all 4.)
+// A DMA line's steal: VICE takes (40 + 3) x 2 double-clock slots from the fetch cycle (ted-fetch.c), on top of
+// the fetch line's every other cycle - 44 more than a fetch line, measured (a counting loop, SEI: 2165.32 loops a
+// frame NTSC vs VICE's 2165.34; PAL 2844.2 vs 2843.2). 40, as first written, gave the CPU ~200 cycles a frame too
+// many (+1.2% NTSC, +0.9% PAL). In play (Enhanced off, frames an enemy step, types 8 / 2): NTSC 4.69 / 4.95 vs
+// VICE 4.66 / 4.93 (was 4.45 / 4.82: ~4% fast), PAL 2.56 / 2.61 vs 2.55 / 2.61. (With a raster IRQ chain the loop
+// still ran ~0.3% fast - one cycle more an interrupt matched that, but made play ~1% slow: left out.)
+constexpr int kDmaSteal = 44;
 int LineCpu(int l) {
   const bool on = (g.ted[0x06] & 0x10) != 0;
   int c = (on && l < 0xCC) ? 65 : 109;
   const int ys = g.ted[0x06] & 7;
-  if (on && (((l & 7) == ys && l < 0xCB) || ((l & 7) == ((ys + 1) & 7) && l >= 1 && l <= 0xCB))) c -= 40;
+  if (on && (((l & 7) == ys && l < 0xCB) || ((l & 7) == ((ys + 1) & 7) && l >= 1 && l <= 0xCB))) c -= kDmaSteal;
   return c;
 }
 void MakeLineTable() {

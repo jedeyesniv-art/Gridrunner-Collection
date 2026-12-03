@@ -1581,6 +1581,7 @@ int main(int argc, char** argv) {
         }
       for (auto& s : savestates)
         if (s.frame == f && !SaveStateFile(s.path)) std::fprintf(stderr, "savestate %s failed\n", s.path.c_str());
+      mxview::SetFine(int(settings::Num("test_fine", 1)));   // (tests: --set=test_fine=4 = the CRT off's picture)
       for (auto& s : shots)
         if (s.frame == f && !WriteBmp(s.path, emu::Picture(1.0))) std::fprintf(stderr, "shot %s failed\n", s.path.c_str());
       if (f >= pdump0 && f <= pdump1) {
@@ -1815,7 +1816,11 @@ int main(int argc, char** argv) {
     } else {
       emu::SetLive(false, 0, 0, 0);
     }
+    // Matrix C16's picture 4x finer: its scrolling grid solid at quarter pixels (the CRT takes it as a supersampled
+    // picture; the same picture whatever the CRT setting - mx_view.cpp).
+    mxview::SetFine(4);
     const lr::Frame& whole = emu::Picture(alpha);
+    const int sc = int(std::max(1u, whole.scale));
     // the border option follows the fill setting as it changes (the cores take it on their next frame)
     static std::string applied_border;
     if (!emu::g_native && BorderSetting() != applied_border) {
@@ -1823,7 +1828,13 @@ int main(int argc, char** argv) {
       applied_border = BorderSetting();
     }
     // filling: the game's screen cut out of the picture (its aspect follows)
-    const SDL_Rect box = whole.width ? FillBox(whole) : SDL_Rect{0, 0, 0, 0};
+    SDL_Rect box{0, 0, 0, 0};
+    if (whole.width) {   // (the box in machine pixels, then in the frame's)
+      lr::Frame logical;
+      logical.width = whole.width / sc, logical.height = whole.height / sc;
+      box = FillBox(logical);
+      box = {box.x * sc, box.y * sc, box.w * sc, box.h * sc};
+    }
     static lr::Frame cut;
     const bool cropped = box.w > 0 && (box.w != int(whole.width) || box.h != int(whole.height));
     if (cropped) {
@@ -1863,10 +1874,11 @@ int main(int argc, char** argv) {
       float h = float(wh), w = h * aspect;
       if (w > ww) { w = float(ww); h = w / aspect; }
       const bool sharp = settings::Str("picture_filter", "sharp") == "sharp";
-      if (sharp && !use_crt && fill == "off" && h >= th) { h = std::floor(h / th) * th; w = h * aspect; }
+      const float lines = float(th / sc);
+      if (sharp && !use_crt && fill == "off" && h >= lines) { h = std::floor(h / lines) * lines; w = h * aspect; }
       SDL_FRect dst{std::floor((ww - w) / 2), std::floor((wh - h) / 2), w, h};
       SDL_SetTextureScaleMode(tex, sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
-      if (use_crt) crt::DrawPicture(ren, tex, dst, float(tw), float(th));
+      if (use_crt) crt::DrawPicture(ren, tex, dst, float(tw / sc), float(th / sc));   // (finer: supersampled)
       else SDL_RenderTexture(ren, tex, nullptr, &dst);
     }
     (void)crt_scene;

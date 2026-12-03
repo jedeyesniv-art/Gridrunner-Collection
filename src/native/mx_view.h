@@ -45,5 +45,8 @@ void Reconcile(const std::vector<uint8_t>& old_tracks);   // a new prediction: e
 void SetShipSteps(bool steps);                   // the ship in steps (as the original: sideways in half cells) or smooth
 void SetShipFrom(const std::vector<uint8_t>* tracks, double frames_back);   // as gr20view
 void Render(lr::Frame& out, double clock);       // the picture at `clock` (vic20lite::Clock() frames)
+// The picture's scale: Matrix C16's picture `scale` times finer, its scrolling grid solid at 1/scale pixels (1: the
+// grid's steps as the game draws them - headless tests). Other versions ignore it.
+void SetFine(int scale);
 
 }  // namespace mxview

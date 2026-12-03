@@ -177,8 +177,8 @@ bool PlaceOf(int i, int* x, int* y) {
 
 // The C16's scrolling grid: the zapper routine ($15E8) rotates the grid character ($3C00) a pixel down every other
 // half step of the zappers - every ~5.5 frames, by the pass clock - and with $3E bit 7 each byte a pixel left too
-// (a diagonal scroll). Drawn smoothly: each grid pixel mixed between this step's pattern and the next's by how far
-// the clock is into the step (a pixel's shift mixed in linearly = the pattern moved that fraction of a pixel).
+// (a diagonal scroll). Drawn smoothly: the pattern moved by how far the clock is into the step, in a finer picture
+// (FineGrid).
 struct GridScroll {
   uint8_t cur[8] = {};
   bool have = false;
@@ -193,13 +193,6 @@ void Down(const uint8_t* in, uint8_t* out) {
 }
 void Left(uint8_t* b) {
   for (int i = 0; i < 8; ++i) b[i] = uint8_t(b[i] << 1 | b[i] >> 7);
-}
-void Up(const uint8_t* in, uint8_t* out) {   // (Down undone)
-  for (int i = 0; i < 7; ++i) out[i] = in[i + 1];
-  out[7] = in[0];
-}
-void Right(uint8_t* b) {
-  for (int i = 0; i < 8; ++i) b[i] = uint8_t(b[i] >> 1 | b[i] << 7);
 }
 void ObserveGrid(double clock) {
   const uint8_t* now = g_c->ram() + g_c->grid_char;
@@ -251,53 +244,68 @@ bool SwapCell(int cell, uint8_t* ch, uint8_t* col) {
 }
 
 // After the screen is drawn: its grid cells (the grid character in a grid cell, or a hidden cell showing it). The
-// picture is drawn at a moment within the frame run last, which may be before the step that frame made: then mixed
+// picture is drawn at a moment within the frame run last, which may be before the step that frame made: then moved
 // back toward the step before (the pattern's place moves on evenly either side of a step).
-void SmoothGrid(lr::Frame& out, double clock) {
+// How far (-1..1 steps) the grid's pattern is from where the picture draws it at `clock` (false: not scrolling).
+bool GridShift(double clock, double* d) {
   const GridScroll& g = g_grid;
-  if (!g.have || !g.kind || g.t_step < 0 || g.period <= 0) return;
+  if (!g.have || !g.kind || g.t_step < 0 || g.period <= 0) return false;
   const uint8_t* shown = g_c->ram() + g_c->grid_char;   // (as the picture was drawn)
-  if (std::memcmp(shown, g.cur, 8) != 0) return;
-  const double d = std::clamp((clock - g.t_step) / g.period, -1.0, 1.0);
-  const float f = float(std::fabs(d));
-  if (f <= 0) return;
-  uint8_t next[8];   // the pattern mixed in: the next step's, or (before this one) the last
-  if (d > 0) {
-    Down(g.cur, next);
-    if (g.kind == 2) Left(next);
-  } else {
-    Up(g.cur, next);
-    if (g.kind == 2) Right(next);
+  if (std::memcmp(shown, g.cur, 8) != 0) return false;
+  *d = std::clamp((clock - g.t_step) / g.period, -1.0, 1.0);
+  return true;
+}
+// A grid cell's colours: the cell's (a hidden cell: the grid's) and the background under it (a pixel the pattern
+// leaves clear - every row has some). False: none clear.
+bool GridColours(const lr::Frame& out, int cell, int scale, uint32_t* fg, uint32_t* bg) {
+  const int cx = cell % g_c->cols, cy = cell / g_c->cols;
+  *fg = g_c->rgb(g_swap[cell] ? g_c->grid_color : g_c->screen_color(cell));
+  const int x0 = g_c->pic_x + cx * 8, y0 = g_c->pic_y + cy * 8;
+  for (int y = 0; y < 8; ++y)
+    for (int x = 0; x < 8; ++x)
+      if (!(g_grid.cur[y] & (0x80 >> x))) {
+        *bg = out.pixels[size_t((y0 + y) * scale) * out.width + size_t((x0 + x) * scale)];
+        return true;
+      }
+  return false;
+}
+bool IsGridCell(int cell) {
+  return InGrid(cell % g_c->cols, cell / g_c->cols) && (g_swap[cell] || g_c->screen_char(cell) == kGrid);
+}
+
+// The picture made `g_fine` times finer (each pixel a block), and the grid cells drawn again with the pattern moved
+// by the fraction of the step gone, in 1/g_fine pixels - solid colours. The CRT takes it as a supersampled picture.
+// (A mix of the two steps' patterns at the machine's size - in light, so it didn't dim - looked soft, and wrong with
+// the CRT off: owner 2026-12-03.)
+int g_fine = 1;
+void FineGrid(lr::Frame& out, double clock) {
+  const int S = g_fine, W = int(out.width), H = int(out.height);
+  static std::vector<uint32_t> src;
+  src.swap(out.pixels);
+  out.pixels.resize(size_t(W * S) * size_t(H * S));
+  for (int y = 0; y < H; ++y) {
+    uint32_t* row = &out.pixels[size_t(y * S) * size_t(W * S)];
+    for (int x = 0; x < W; ++x) std::fill(row + x * S, row + x * S + S, src[size_t(y) * W + x]);
+    for (int k = 1; k < S; ++k) std::memcpy(row + size_t(k) * W * S, row, size_t(W * S) * 4);
   }
-  auto mix = [f](uint32_t a, uint32_t b) {
-    uint32_t r = 0;
-    for (int sh = 0; sh < 24; sh += 8) {
-      const float ca = float(a >> sh & 255), cb = float(b >> sh & 255);
-      r |= uint32_t(std::lround(ca + (cb - ca) * f)) << sh;
-    }
-    return r | (a & 0xFF000000u);
-  };
+  out.width = unsigned(W * S), out.height = unsigned(H * S), out.scale = unsigned(S);
+  double d = 0;
+  if (!GridShift(clock, &d)) return;
+  const int q = int(std::lround(d * S));   // fine pixels moved (down; and left too when diagonal)
+  if (q == 0) return;
+  const bool diag = g_grid.kind == 2;
+  const int period = 8 * S;
   for (int cell = 0; cell < g_c->Cells(); ++cell) {
-    const int cx = cell % g_c->cols, cy = cell / g_c->cols;
-    if (!InGrid(cx, cy)) continue;
-    if (!g_swap[cell] && g_c->screen_char(cell) != kGrid) continue;
-    const uint32_t fg = g_c->rgb(g_swap[cell] ? g_c->grid_color : g_c->screen_color(cell));
-    const int x0 = g_c->pic_x + cx * 8, y0 = g_c->pic_y + cy * 8;
-    // the background: a pixel the pattern leaves clear (every row has some)
-    uint32_t bg = 0;
-    bool have_bg = false;
-    for (int y = 0; y < 8 && !have_bg; ++y)
-      for (int x = 0; x < 8 && !have_bg; ++x)
-        if (!(g.cur[y] & (0x80 >> x))) bg = out.pixels[size_t(y0 + y) * out.width + x0 + x], have_bg = true;
-    if (!have_bg) continue;
-    const uint32_t to[2] = {mix(bg, bg), mix(bg, fg)}, from_fg[2] = {mix(fg, bg), mix(fg, fg)};
-    for (int y = 0; y < 8; ++y) {
-      const uint8_t a = g.cur[y], b = next[y];
-      if (a == b) continue;
-      uint32_t* row = &out.pixels[size_t(y0 + y) * out.width + x0];
-      for (int x = 0; x < 8; ++x) {
-        const bool on = a & (0x80 >> x), will = b & (0x80 >> x);
-        if (on != will) row[x] = on ? from_fg[will] : to[will];
+    if (!IsGridCell(cell)) continue;
+    uint32_t fg = 0, bg = 0;
+    if (!GridColours(out, cell, S, &fg, &bg)) continue;
+    const int x0 = (g_c->pic_x + cell % g_c->cols * 8) * S, y0 = (g_c->pic_y + cell / g_c->cols * 8) * S;
+    for (int fy = 0; fy < period; ++fy) {
+      const uint8_t bits = g_grid.cur[((fy - q) % period + period) % period / S];
+      uint32_t* row = &out.pixels[size_t(y0 + fy) * out.width + x0];
+      for (int fx = 0; fx < period; ++fx) {
+        const int sx = diag ? ((fx + q) % period + period) % period / S : fx / S;
+        row[fx] = (bits & (0x80 >> sx)) ? fg : bg;
       }
     }
   }
@@ -437,7 +445,7 @@ void Render(lr::Frame& out, double clock) {
     }
   }
   g_c->render_screen(out, SwapCell);
-  if (g_c->grid_char) SmoothGrid(out, clock);
+  out.scale = 1;   // (FineGrid makes it finer)
   // bombs, cameloids and droids first, the ship last (on top)
   for (int n = nd - 1; n >= 0; --n) {
     const Draw& d = draws[n];
@@ -455,7 +463,10 @@ void Render(lr::Frame& out, double clock) {
     if (kKinds[KindOf(d.i)].half) { x *= 0.5f; y *= 0.5f; }   // half-cell units: 4 px each
     g_c->draw_glyph(out, int(std::lround(x)), int(std::lround(y)), d.ch, d.col);
   }
+  if (g_c->grid_char && g_fine > 1) FineGrid(out, clock);
 }
+
+void SetFine(int scale) { g_fine = std::clamp(scale, 1, 8); }
 
 }  // namespace mxview
 

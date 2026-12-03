@@ -14,6 +14,7 @@ namespace lr {
 struct Frame {
   std::vector<uint32_t> pixels;  // XRGB8888, width * height, top row first
   unsigned width = 0, height = 0;
+  unsigned scale = 1;  // frame pixels per machine pixel, each way (an enhanced renderer's finer picture: mx_view)
 };
 
 // RetroPad button bits (RETRO_DEVICE_ID_JOYPAD_*). Vita3K maps B = Cross, A = Circle, Y = Square, X = Triangle;

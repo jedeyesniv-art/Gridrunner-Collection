@@ -743,7 +743,14 @@ sections in the order the work was done.
   grid cell's pixels mixed between this step's pattern and the next's by the fraction of the step gone (before the
   frame's step: back toward the last) - a 1 px shift mixed linearly = the pattern moved that fraction. Its state is
   in the view's snapshot (run-ahead). Measured (4 pictures a frame, 1000 frames of play): the bar's centre moves
-  0.040-0.057 px a picture (5%-95%), was 1 px every 5-6 frames. The "Enter zone" screen's grid (a pixel every frame,
+  0.040-0.057 px a picture (5%-95%), was 1 px every 5-6 frames.
+  Drawn finer (owner: a value mix "flickering"; mixed in light - the CRT's v^2 curve, the light within 1% - "90%
+  right with CRT on, but very wrong with it off"): the picture is made 4x finer (mxview::SetFine(4) from retro8's
+  present; lr::Frame::scale = 4) and the grid cells drawn again with the pattern moved in quarter pixels - only the
+  grid's red and black (checked: a quarter pixel every ~1.25 frames). The same picture whatever the CRT setting
+  (owner: "the off setting is perfect"); the CRT takes it as a supersampled picture (src = the machine's size), as
+  the ST remaster's. retro8's fill box and "sharp" scaling work in machine pixels (box x scale). The mix is gone.
+  Headless pictures stay at the machine's size (the grid's own steps); --set=test_fine=4 for the finer one. The "Enter zone" screen's grid (a pixel every frame,
   outside the main loop) is left as it is.
 
 ## Native Gridrunner Atari 8-bit (2026-12-02, owner: "an interesting version")

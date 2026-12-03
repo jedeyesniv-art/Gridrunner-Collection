@@ -734,6 +734,17 @@ sections in the order the work was done.
   cell; smooth ship 1-2 px a picture (120 Hz picdump), no jumps; save states exact (load at F + 1); 20,000 random
   frames: no jams, ship over every column and row, play through deaths and restarts. Not seen yet: cameloid levels
   (random play doesn't get there).
+- The scrolling grid (2026-12-03, owner: "play is now excellent ... the scrolling grid in the background doesn't
+  appear to scroll smoothly"). The C16 conversion's own effect (the C64 grid only animates at a level's start): the
+  zapper routine $15E8, on every other zapper half step ($2E == $24, $23 from 2), calls $231D - the grid character
+  $3C00 rotated a pixel down (and with $3E bit 7 each byte rotated left too: diagonal, $239B). By the pass clock:
+  a step every 5 or 6 frames (~5.5), held when the left zapper wraps and while the ship is lost. mx_view
+  (Config::grid_char, C16 only) watches the steps at the main loop (their time, the period averaged) and draws each
+  grid cell's pixels mixed between this step's pattern and the next's by the fraction of the step gone (before the
+  frame's step: back toward the last) - a 1 px shift mixed linearly = the pattern moved that fraction. Its state is
+  in the view's snapshot (run-ahead). Measured (4 pictures a frame, 1000 frames of play): the bar's centre moves
+  0.040-0.057 px a picture (5%-95%), was 1 px every 5-6 frames. The "Enter zone" screen's grid (a pixel every frame,
+  outside the main loop) is left as it is.
 
 ## Native Gridrunner Atari 8-bit (2026-12-02, owner: "an interesting version")
 - gridrunner_a8_native ("Gridrunner (Atari 8-bit, enhanced)"): gridrunner-atari8.zip's "Grid Runner.atr" on

@@ -1,4 +1,4 @@
-// mx_view.cpp - see mx_view.h.
+﻿// mx_view.cpp - see mx_view.h.
 #include "mx_view.h"
 
 #include <algorithm>
@@ -60,6 +60,10 @@ struct Config {
   // from the one (run-ahead) picture - its steps, its half steps. The C16 game is fast (a shot ~20 px a frame, 3 x the
   // C64's): a ship drawn from another moment put shots beside it, and trailing droids seemed to dodge (owner).
   bool steps = false;
+  // The grid character's address, if the game scrolls the grid by rotating it (the C16: 0 elsewhere).
+  uint16_t grid_char = 0;
+  int pic_x = 0, pic_y = 0;   // where the screen is in the picture
+  uint32_t (*rgb)(int color) = nullptr;
   int Cells() const { return cols * rows; }
 };
 const Config kVic20{&kMwenge, 22, 23, 0x1000, 20, 21, 0x02, 0x05, 0x03, 0x07, 0x2343, 254, 128, vic20lite::Ram, vic20lite::ScreenChar,
@@ -81,7 +85,7 @@ const Config kC16{&kC16Addrs, 40, 25, 0x0C00, 38, 23, 0x22, 0x35, 0x33, 0x37, 0x
                   [](int cell) { return c16lite::Ram()[0x0800 + cell]; },
                   [](lr::Frame& out, bool (*swap)(int, uint8_t*, uint8_t*)) { c16lite::RenderScreen(out, swap); },
                   c16lite::DrawGlyph, c16lite::SetObserver, [] { return 0.9 * c16lite::FrameCpuCycles(); },
-                  /*steps*/ true};
+                  /*steps*/ true, /*grid_char*/ 0x3C00, c16lite::kScreenX, c16lite::kScreenY, c16lite::Rgb};
 const Config* g_c = &kVic20;
 int ZapperRow() { return g_c->grid_y1 + 1; }
 bool InGrid(int x, int y) { return x >= 1 && x <= g_c->grid_x1 && y >= 3 && y <= g_c->grid_y1; }
@@ -171,7 +175,55 @@ bool PlaceOf(int i, int* x, int* y) {
   return false;
 }
 
+// The C16's scrolling grid: the zapper routine ($15E8) rotates the grid character ($3C00) a pixel down every other
+// half step of the zappers - every ~5.5 frames, by the pass clock - and with $3E bit 7 each byte a pixel left too
+// (a diagonal scroll). Drawn smoothly: each grid pixel mixed between this step's pattern and the next's by how far
+// the clock is into the step (a pixel's shift mixed in linearly = the pattern moved that fraction of a pixel).
+struct GridScroll {
+  uint8_t cur[8] = {};
+  bool have = false;
+  int kind = 0;           // the last step: 0 not a rotation (no smoothing), 1 down, 2 down + left
+  double t_step = -1;     // the clock when the last step was seen
+  double period = 5.5;    // frames a step takes (averaged)
+};
+GridScroll g_grid;
+void Down(const uint8_t* in, uint8_t* out) {
+  out[0] = in[7];
+  for (int i = 1; i < 8; ++i) out[i] = in[i - 1];
+}
+void Left(uint8_t* b) {
+  for (int i = 0; i < 8; ++i) b[i] = uint8_t(b[i] << 1 | b[i] >> 7);
+}
+void Up(const uint8_t* in, uint8_t* out) {   // (Down undone)
+  for (int i = 0; i < 7; ++i) out[i] = in[i + 1];
+  out[7] = in[0];
+}
+void Right(uint8_t* b) {
+  for (int i = 0; i < 8; ++i) b[i] = uint8_t(b[i] >> 1 | b[i] << 7);
+}
+void ObserveGrid(double clock) {
+  const uint8_t* now = g_c->ram() + g_c->grid_char;
+  GridScroll& g = g_grid;
+  if (!g.have) {
+    std::memcpy(g.cur, now, 8);
+    g.have = true;
+    return;
+  }
+  if (std::memcmp(g.cur, now, 8) == 0) return;
+  uint8_t down[8], diag[8];
+  Down(g.cur, down);
+  std::memcpy(diag, down, 8);
+  Left(diag);
+  g.kind = std::memcmp(now, down, 8) == 0 ? 1 : std::memcmp(now, diag, 8) == 0 ? 2 : 0;
+  const double gap = clock - g.t_step;
+  if (g.kind && g.t_step >= 0 && gap > 0.2 && gap < 30)
+    g.period = gap < g.period * 0.5 ? gap : g.period + (gap - g.period) * 0.1;
+  g.t_step = clock;
+  std::memcpy(g.cur, now, 8);
+}
+
 void Observe(double clock) {
+  if (g_c->grid_char) ObserveGrid(clock);
   // the zappers lead (half a cell every ~8 frames, always the same way): the laser fires where the bottom one is drawn
   const glide::Lead kLeftLane{0, 0, 6, 2 * g_c->grid_y1 + 1},
       kBottomLane{2, 2 * g_c->grid_x1 + 1, 2 * ZapperRow(), 2 * ZapperRow()};
@@ -196,6 +248,59 @@ bool SwapCell(int cell, uint8_t* ch, uint8_t* col) {
     *ch = kSpace;
   }
   return true;
+}
+
+// After the screen is drawn: its grid cells (the grid character in a grid cell, or a hidden cell showing it). The
+// picture is drawn at a moment within the frame run last, which may be before the step that frame made: then mixed
+// back toward the step before (the pattern's place moves on evenly either side of a step).
+void SmoothGrid(lr::Frame& out, double clock) {
+  const GridScroll& g = g_grid;
+  if (!g.have || !g.kind || g.t_step < 0 || g.period <= 0) return;
+  const uint8_t* shown = g_c->ram() + g_c->grid_char;   // (as the picture was drawn)
+  if (std::memcmp(shown, g.cur, 8) != 0) return;
+  const double d = std::clamp((clock - g.t_step) / g.period, -1.0, 1.0);
+  const float f = float(std::fabs(d));
+  if (f <= 0) return;
+  uint8_t next[8];   // the pattern mixed in: the next step's, or (before this one) the last
+  if (d > 0) {
+    Down(g.cur, next);
+    if (g.kind == 2) Left(next);
+  } else {
+    Up(g.cur, next);
+    if (g.kind == 2) Right(next);
+  }
+  auto mix = [f](uint32_t a, uint32_t b) {
+    uint32_t r = 0;
+    for (int sh = 0; sh < 24; sh += 8) {
+      const float ca = float(a >> sh & 255), cb = float(b >> sh & 255);
+      r |= uint32_t(std::lround(ca + (cb - ca) * f)) << sh;
+    }
+    return r | (a & 0xFF000000u);
+  };
+  for (int cell = 0; cell < g_c->Cells(); ++cell) {
+    const int cx = cell % g_c->cols, cy = cell / g_c->cols;
+    if (!InGrid(cx, cy)) continue;
+    if (!g_swap[cell] && g_c->screen_char(cell) != kGrid) continue;
+    const uint32_t fg = g_c->rgb(g_swap[cell] ? g_c->grid_color : g_c->screen_color(cell));
+    const int x0 = g_c->pic_x + cx * 8, y0 = g_c->pic_y + cy * 8;
+    // the background: a pixel the pattern leaves clear (every row has some)
+    uint32_t bg = 0;
+    bool have_bg = false;
+    for (int y = 0; y < 8 && !have_bg; ++y)
+      for (int x = 0; x < 8 && !have_bg; ++x)
+        if (!(g.cur[y] & (0x80 >> x))) bg = out.pixels[size_t(y0 + y) * out.width + x0 + x], have_bg = true;
+    if (!have_bg) continue;
+    const uint32_t to[2] = {mix(bg, bg), mix(bg, fg)}, from_fg[2] = {mix(fg, bg), mix(fg, fg)};
+    for (int y = 0; y < 8; ++y) {
+      const uint8_t a = g.cur[y], b = next[y];
+      if (a == b) continue;
+      uint32_t* row = &out.pixels[size_t(y0 + y) * out.width + x0];
+      for (int x = 0; x < 8; ++x) {
+        const bool on = a & (0x80 >> x), will = b & (0x80 >> x);
+        if (on != will) row[x] = on ? from_fg[will] : to[will];
+      }
+    }
+  }
 }
 
 bool Shows(int x, int y, Kind k) {
@@ -234,30 +339,36 @@ void Install(const Config* c) {
 }  // namespace
 
 void Reset() {
+  g_grid = GridScroll{};
   for (glide::Track& t : g_tracks) t = glide::Track{};
   for (glide::Shown& s : g_shown) s = glide::Shown{};
   g_shown_clock = -1;
 }
 
+// (the tracks first: SetShipFrom and Reconcile read them from a snapshot; then the grid's scroll)
 void Snapshot(std::vector<uint8_t>& out) {
   const uint8_t* p = reinterpret_cast<const uint8_t*>(g_tracks);
   out.assign(p, p + sizeof g_tracks);
+  const uint8_t* q = reinterpret_cast<const uint8_t*>(&g_grid);
+  out.insert(out.end(), q, q + sizeof g_grid);
 }
 void Restore(const std::vector<uint8_t>& in) {
-  if (in.size() == sizeof g_tracks) std::memcpy(g_tracks, in.data(), sizeof g_tracks);
+  if (in.size() != sizeof g_tracks + sizeof g_grid) return;
+  std::memcpy(g_tracks, in.data(), sizeof g_tracks);
+  std::memcpy(&g_grid, in.data() + sizeof g_tracks, sizeof g_grid);
 }
 
 void SetShipSteps(bool steps) { g_ship_steps = steps; }
 
 void SetShipFrom(const std::vector<uint8_t>* tracks, double frames_back) {
-  g_ship_from_on = tracks && tracks->size() == sizeof g_tracks;
+  g_ship_from_on = tracks && tracks->size() >= sizeof g_tracks;
   if (!g_ship_from_on) return;
   g_ship_from = reinterpret_cast<const glide::Track*>(tracks->data())[kKShip];
   g_ship_back = frames_back;
 }
 
 void Reconcile(const std::vector<uint8_t>& old_tracks) {
-  if (old_tracks.size() != sizeof g_tracks || g_shown_clock < 0) return;
+  if (old_tracks.size() < sizeof g_tracks || g_shown_clock < 0) return;
   const glide::Track* old_t = reinterpret_cast<const glide::Track*>(old_tracks.data());
   for (int i = 0; i < kObjects; ++i) glide::Correct(g_shown[i], old_t[i], g_tracks[i], g_shown_clock);
 }
@@ -326,6 +437,7 @@ void Render(lr::Frame& out, double clock) {
     }
   }
   g_c->render_screen(out, SwapCell);
+  if (g_c->grid_char) SmoothGrid(out, clock);
   // bombs, cameloids and droids first, the ship last (on top)
   for (int n = nd - 1; n >= 0; --n) {
     const Draw& d = draws[n];

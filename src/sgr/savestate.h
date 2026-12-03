@@ -15,8 +15,8 @@
 #include <string>
 #include <vector>
 
-namespace st {
-class Machine;
+namespace cpu {
+class Bus;
 }
 
 namespace savestate {
@@ -102,11 +102,11 @@ struct Info {
   std::vector<uint32_t> pixels;
 };
 // Writes the machine's state (between frames). `game` / `program` identify it; false + why.
-// `picture`: what the slot shows (the remaster's sprites composed in); null or the wrong size: the machine's frame.
-bool Save(const std::filesystem::path& path, st::Machine& m, const std::string& game, const std::string& program,
+// `picture`: what the slot shows (the remaster's sprites composed in, or the machine's frame); null: none.
+bool Save(const std::filesystem::path& path, cpu::Bus& m, const std::string& game, const std::string& program,
           std::string* error, const Info* picture = nullptr);
 // Loads one into `m` (the same game, running). Nothing changes unless it all fits; false + why.
-bool Load(const std::filesystem::path& path, st::Machine& m, const std::string& game, const std::string& program,
+bool Load(const std::filesystem::path& path, cpu::Bus& m, const std::string& game, const std::string& program,
           std::string* error);
 
 bool Peek(const std::filesystem::path& path, const std::string& game, Info* info);

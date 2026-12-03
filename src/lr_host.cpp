@@ -56,6 +56,7 @@ bool (*g_keyboard)(unsigned) = nullptr;
 std::vector<unsigned> g_port_devices = {RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD};   // SetPortDevices
 int g_sticks[4] = {};
 int g_mouse[2] = {};   // relative mouse movement for the coming frame
+bool g_mouse_left = false, g_mouse_right = false;
 struct { bool down; int16_t x, y; } g_touch = {};   // a touch on the picture (RETRO_DEVICE_POINTER, -0x7FFF..0x7FFF)
 Frame g_frame;
 std::vector<int16_t> g_audio;
@@ -361,6 +362,8 @@ int16_t InputStateCb(unsigned port, unsigned device, unsigned index, unsigned id
   if (device == RETRO_DEVICE_MOUSE) {
     if (id == RETRO_DEVICE_ID_MOUSE_X) return int16_t(g_mouse[0]);
     if (id == RETRO_DEVICE_ID_MOUSE_Y) return int16_t(g_mouse[1]);
+    if (id == RETRO_DEVICE_ID_MOUSE_LEFT) return g_mouse_left ? 1 : 0;
+    if (id == RETRO_DEVICE_ID_MOUSE_RIGHT) return g_mouse_right ? 1 : 0;
     return 0;
   }
   if (device == RETRO_DEVICE_POINTER) {   // one touch (index 0): the Vita's front touchscreen in the Vita3K core
@@ -483,6 +486,11 @@ void SetTouch(bool down, float x, float y) {
 void SetMouse(int dx, int dy) {
   g_mouse[0] = dx;
   g_mouse[1] = dy;
+}
+
+void SetMouseButtons(bool left, bool right) {
+  g_mouse_left = left;
+  g_mouse_right = right;
 }
 
 void SetSticks(int lx, int ly, int rx, int ry) {

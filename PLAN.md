@@ -20,6 +20,17 @@
   mode" switch (on by default; off = every addition off, checked: pictures identical to each extra off by hand on
   GR C64 / VIC-20 / Atari and Voidrunner C64); the launcher offers only the native versions, named plainly.
 
+## Now: Super Gridrunner Amiga (2026-12-03)
+- Owner: "match it as much as possible in terms of performance and control to the ST version ... the control tweaks
+  we've made are key ... the same CRT++ effects". Done: the disk read, the decruncher run, every ST hook mapped
+  (src/sgr/amiga_hooks.md), our own Amiga machine (src/sgr/amiga.*) plays it headless (title, level select, level 1),
+  the PUAE reference in retro8 (--game=sgr_amiga). Then (same day): checked against PUAE (pictures, 25 fps, sound:
+  the A500's filters added), in sgr.exe --amiga with every ST control, 50 fps, the entry lane, save states, CRT++,
+  high scores kept; the launcher's panel: Up / Down = ATARI ST / AMIGA; packaged. Owner to try it with a pad.
+  Next: the remaster (smooth 4x sprites) for the Amiga - its hooks are mapped (amiga_hooks.md), the capture side
+  must learn the Amiga's screens (4 planes $2800 apart, 256 lines, triple buffers) - and with it run-ahead; an
+  Amiga box scan for its panel if the owner has one.
+
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only
    the zappers glide), grid stick, even pace, its own run-ahead 1, save states. Owner: "much better but still a little

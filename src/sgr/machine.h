@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "cpu.h"
 #include "disk.h"
 #include "ym2149.h"
 
@@ -29,9 +30,9 @@ constexpr int kFrameCapacity = kMaxFrameW * kScreenH;  // the frame buffer
 // Joystick bits as the IKBD reports them.
 enum : uint8_t { kJoyUp = 1, kJoyDown = 2, kJoyLeft = 4, kJoyRight = 8, kJoyFire = 0x80 };
 
-class Machine {
+class Machine final : public cpu::Bus {
  public:
-  uint32_t RamSize() const { return ram_size_; }
+  uint32_t RamSize() const override { return ram_size_; }
 
   // Files on the game disk; saves go to `save_dir` (files written by the game shadow the disk's).
   bool Load(const disk::Program& program, std::map<std::string, disk::Bytes> files, const std::string& save_dir,
@@ -91,16 +92,16 @@ class Machine {
   void MouseInput(int dx, int dy, uint8_t buttons);
 
   // Bus (used by the CPU).
-  uint32_t Read8(uint32_t a);
-  uint32_t Read16(uint32_t a);
-  void Write8(uint32_t a, uint8_t v);
-  void Write16(uint32_t a, uint16_t v);
-  uint8_t* Ram() { return ram_.data(); }
+  uint32_t Read8(uint32_t a) override;
+  uint32_t Read16(uint32_t a) override;
+  void Write8(uint32_t a, uint8_t v) override;
+  void Write16(uint32_t a, uint16_t v) override;
+  uint8_t* Ram() override { return ram_.data(); }
   const uint8_t* Ram() const { return ram_.data(); }
 
   // CPU callbacks.
-  int InterruptAck(int level);
-  bool IllegalOpcode(int opcode);
+  int InterruptAck(int level) override;
+  bool IllegalOpcode(int opcode) override;
 
   // Where the program's text was loaded.
   uint32_t TextBase() const { return kTextBase; }
@@ -116,8 +117,8 @@ class Machine {
   // Savestates (savestate.h): every part of the machine but the hooks, the files and the save folder (the live
   // ones stay) and the audio produced (cleared). RAM is written without the hooks' patches; after a load each
   // hook goes back where its instruction is (or waits until it is: code not unpacked yet).
-  void SaveState(std::vector<uint8_t>* out);
-  bool LoadState(const std::vector<uint8_t>& in, std::string* error);
+  void SaveState(std::vector<uint8_t>* out) override;
+  bool LoadState(const std::vector<uint8_t>& in, std::string* error) override;
 
   bool trace_tos = false;
   // A look-ahead copy (the machine is copyable; run it with cpu::SetMachine): no picture, no sound, no files.

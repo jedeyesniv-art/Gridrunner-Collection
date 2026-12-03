@@ -8,7 +8,7 @@
 
 namespace games8 {
 
-enum class System { C64, Vic20, C16, Atari8, Spectrum };
+enum class System { C64, Vic20, C16, Atari8, Spectrum, Amiga };
 
 struct Version {
   const char* id;        // gridrunner_c64 ...: --game=, the save-state / settings prefix

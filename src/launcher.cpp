@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,7 @@ struct Game {
     const char* art;    // its cover (art\<art>.png)
   };
   std::vector<Edition> editions;   // Program: its editions (Up / Down), when it has several
+  std::vector<std::string> missing;   // per edition: the game file it needs that isn't there ("" = there)
   // Program without our menu inside (Gridrunner iOS: touchHLE): the launcher hosts it - Back (or Esc) freezes the
   // program and shows our menu over its last picture (resume, settings for its next start, restart, return here).
   bool host_menu = false;
@@ -111,6 +113,13 @@ std::wstring GriosArgs() {
 const Game::Edition kGrppEditions[] = {
     {"standard", "STANDARD", "--edition standard", "grpp"},
     {"aof", "ARSE ON FIRE SPECIAL EDITION", "--edition aof", "grpp_aof"},
+};
+
+// Super Gridrunner: the Atari ST (the Llamatron disk) and the Amiga (sgr.exe --amiga: its own disk). The Amiga's box
+// was the ST's (the same cover).
+const Game::Edition kSgrEditions[] = {
+    {"st", "ATARI ST", "", "sgr"},
+    {"amiga", "AMIGA", "--amiga", "sgr"},
 };
 
 // The MORE LLAMASOFT list: Jeff's other games on Steam, then the free ones on GitHub.
@@ -172,6 +181,23 @@ bool HaveStDisk(const fs::path& base) {
   return false;
 }
 
+// Super Gridrunner's Amiga disk (sgr.exe --amiga): an .adf, or a .zip with one in it (its directory names it).
+bool HaveAmigaDisk(const fs::path& base) {
+  std::error_code ec;
+  for (const fs::path& d : {base / "game", base, base.parent_path().parent_path()})
+    for (const auto& e : fs::directory_iterator(d, ec)) {
+      std::string ext = e.path().extension().string();
+      for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+      if (ext == ".adf") return true;
+      if (ext != ".zip" || fs::file_size(e.path(), ec) > (8u << 20)) continue;
+      std::ifstream f(e.path(), std::ios::binary);
+      std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+      for (char& c : bytes) c = char(std::tolower(static_cast<unsigned char>(c)));
+      if (bytes.find(".adf") != std::string::npos) return true;
+    }
+  return false;
+}
+
 // Steam games' helpers (the Tempest Collection's way): DLLs we build, copied next to the game's program before Steam
 // starts it (when missing or different; Steam's "verify files" and updates leave extra DLLs alone). Under Proton a
 // helper DLL is only used with a native-first override in the game's launch options, which the launcher can't set
@@ -221,7 +247,7 @@ std::vector<Game> MakeGames(const fs::path& base) {
       {"gridrunner", "GRIDRUNNER", "1982 - C64 - VIC-20 - ATARI 8-BIT", "LLAMASOFT", Kind::Versions},
       {"matrix", "MATRIX", "1983 - C64 - VIC-20 - C16 / PLUS/4", "LLAMASOFT", Kind::Versions},
       {"voidrunner", "VOIDRUNNER", "1987 - C16 - C64", "LLAMASOFT", Kind::Versions},
-      {"sgr", "SUPER GRIDRUNNER", "1989 - ATARI ST", "LLAMASOFT", Kind::Program, "sgr.exe"},
+      {"sgr", "SUPER GRIDRUNNER", "1989 - ATARI ST - AMIGA", "LLAMASOFT", Kind::Program, "sgr.exe"},
       {"grpp", "GRIDRUNNER++", "2002 - PC", "LLAMASOFT - ENHANCED EDITION BY FROGACUDA", Kind::Program,
        "grpp\\grpp_enhanced.exe"},
       {"grrev", "GRIDRUNNER REVOLUTION", "2010 - PC - STEAM", "LLAMASOFT", Kind::Steam, "27810",
@@ -265,16 +291,20 @@ std::vector<Game> MakeGames(const fs::path& base) {
       }
     } else if (x.kind == Kind::Program) {
       if (std::strcmp(x.id, "grpp") == 0) x.editions.assign(std::begin(kGrppEditions), std::end(kGrppEditions));
+      if (std::strcmp(x.id, "sgr") == 0) {
+        x.editions.assign(std::begin(kSgrEditions), std::end(kSgrEditions));
+        x.missing = {HaveStDisk(base) ? "" : "Llamatron ST.msa", HaveAmigaDisk(base) ? "" : "the Amiga disk (.adf or .zip)"};
+      }
       x.host_menu = std::strcmp(x.id, "grios") == 0 || std::strcmp(x.id, "grpp") == 0;
       if (!fs::exists(base / x.target, ec)) {
         x.status = std::string(x.target) + " not found";
         if (std::strcmp(x.id, "grpp") == 0) x.help = {"Build it: tools\\build_grpp.bat (after tools/get_third_party.sh)."};
         if (std::strcmp(x.id, "grios") == 0)
           x.help = {"Copy Minotaur Project Remastered's Gridrunner.exe there: bash tools/get_grios.sh."};
-      } else if (std::strcmp(x.id, "sgr") == 0 && !HaveStDisk(base)) {
+      } else if (std::strcmp(x.id, "sgr") == 0 && !x.missing[0].empty() && !x.missing[1].empty()) {
         x.status = "game files needed";
-        x.help = {"Put the Llamatron disk (Llamatron ST.msa - Super Gridrunner is on it) in the game folder next",
-                  "to the launcher."};
+        x.help = {"Put the Llamatron disk (Llamatron ST.msa - Super Gridrunner is on it) or the Amiga disk (an",
+                  ".adf, or a .zip holding one) in the game folder next to the launcher."};
       }
     } else if (x.kind == Kind::Steam) {
       x.host_menu = std::strcmp(x.id, "gr2018") == 0 || std::strcmp(x.id, "grrev") == 0;   // (our menu over them)
@@ -345,6 +375,7 @@ std::vector<lview::Entry> ViewEntries(const std::vector<Game>& games, const fs::
         if (FindImage(v, base).empty()) e.status = std::string("game file missing: ") + v.files[0];
       } else {
         name = g.editions[k].name;
+        if (k < int(g.missing.size()) && !g.missing[k].empty()) e.status = "game file missing: " + g.missing[k];
       }
       e.variant = "^  " + name + "  v";
       e.variant_count = std::to_string(k + 1) + " OF " + std::to_string(Choices(g));
@@ -753,6 +784,10 @@ int main(int argc, char** argv) {
         message = std::string("put ") + v.files[0] + " in the game folder";
         return;
       }
+    }
+    if (const int k = LastChoice(g); k < int(g.missing.size()) && !g.missing[k].empty()) {
+      message = "put " + g.missing[k] + " in the game folder";
+      return;
     }
     go(i, LastChoice(g));
   };

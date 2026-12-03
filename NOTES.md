@@ -836,3 +836,103 @@ sections in the order the work was done.
   Atari sticks aren't on keyboard rows read by a scan the games act on.
 - tools/input_log.py over the owner's session (3,484 played frames): 117 moves by input, none by our controls alone,
   2 by the game (a death's placing) - the self-moving ship didn't show in it.
+
+## Super Gridrunner Amiga (2026-12-03, owner: "match it as much as possible ... to the ST version")
+- The disk: the owner's "Super Grid Runner.zip" (super-gridrunner-amiga.zip in the repo root, git-ignored): the Oracle
+  crack, OFS: s/startup-sequence = type s/oracool, intro (the crackers'), s-gridrunner (116764 bytes: CODE + BSS 1).
+  s-gridrunner is packed: its decruncher moves itself to $10000, unpacks the game (~61M cycles = ~430 PAL frames, the
+  background colour flickering) and jumps to $2C08A; the game takes the machine over (DMACON / INTENA off) and needs
+  no Kickstart or DOS after that. No disk access after loading: the crack bypassed the loader, so high scores aren't
+  saved (ours to keep: the block at $5E4B4).
+- Same source as the ST's, reassembled: 43,722 ST instructions align with the Amiga's (mostly at +$1BA76). Every ST
+  address gridrunner.cpp / remaster*.cpp use mapped, each code site checked in both disassemblies:
+  src/sgr/amiga_hooks.md (game state $62F5C, pointer $6CC62 / $6CC64, frames per draw $646A8, objects $5B454, entry
+  lane draw $324B6, best level read $3450E, ...). Differences: triple-buffered screens ($64386 steps the buffer index
+  $62C38, the interrupt switches the copper list), the game's interrupt = level 3 COPER from the copper at line $FF
+  ($6C -> $62D74, INTENA $C010; it does the ST VBL's work in the same order), mouse from JOY0DAT (deltas, clamped
+  0..318 / 0..254), left button CIA-A PRA bit 6, right POTGOR bit 10, no joystick; lowres 320 x 256, 4 planes $2800
+  apart; play clips to lines $0A..$D2 (ST $0A..$AA: the Amiga's playfield is 40 lines taller); sound = the ST's 3-voice
+  driver on Paula channels 0-2 (square-wave samples).
+- Tools: sgr.exe --ramdump=N:<file> (the ST's RAM after frame N) for the comparison; the decruncher was run by a
+  scratch Musashi harness.
+- Our machine: src/sgr/amiga.* (amiga::Machine, a cpu::Bus like st::Machine - cpu.h's Bus is the CPU's interface now;
+  the ST's frames checked byte-identical after that change). A500: 512K chip + 512K slow at $C00000, no ROM (vectors
+  -> an RTE stub at $F80000 until the game sets its own); the program loaded from the .adf (amiga::ReadAdf, OFS / FFS)
+  as DOS would (hunks relocated into slow RAM, user mode). Agnus: PAL 312 x 227 colour clocks, the CPU a line at a
+  time (454 cycles x speed); copper (line-granular: run to h $30, the line drawn, the CPU's line, copper to h $E2;
+  WAIT / SKIP / MOVE, COPCON danger, restart at COP1LC each frame); blitter at once on BLTSIZE (area with shifts,
+  masks, descending, inclusive / exclusive fill; line mode with octants, SING, texture), BLIT interrupt at once.
+  Denise: lowres / hires, dual playfield, EHB, HAM, scroll, DIW / DDF (first pixel x = DDFSTRT * 2 + 17), 8 sprites
+  with DMA (attached pairs). Paula: interrupts (levels 1-6), 4 DMA voices (latched on DMA on and at each loop, their
+  interrupts), stereo (0 + 3 left, 1 + 2 right), mouse / pots. CIAs: timers A / B (E clock, one-shot, B counting A),
+  TOD (A: frames, B: lines), ICR, keyboard (raw key -> SDR, SP interrupt). Canvas 352 x 286 lowres from beam x $71,
+  line $1A; the game's window 320 x 256 at 16,18 in it.
+- Test driver: build-amiga\amiga_test.exe <disk.adf | zip> --frames=N --shot=F:bmp [--canvas] --click=F[:len]
+  --mouse=F:dx,dy[:len] --key=F:hex --wav=<file> --log=N (custom register writes). Checked: decrunch, LLAMASOFT
+  PRESENTS, the Amiga title ("YAK SEZ: MINT SAUCE IS MURDER!", colour-cycling border), the level select (click at
+  1300), level 1 (click at 1600; play from ~2500), the ship on the grid. (build-amiga\ = my second build folder while
+  build\ was in use; git-ignored.)
+- In sgr.exe (sgr.exe --amiga; the launcher's Super Gridrunner panel, Up / Down: ATARI ST / AMIGA - editions, the
+  ST's cover for both, "game file missing" per edition): one loop for both machines (Play<M> in sgr_main.cpp; the
+  ST's frames byte-identical after the change). gridrunner.cpp is a template over the machine with a Platform table
+  (kSt / kAmiga: every address, the pointer's y limit 199 / 254, the name keyboard's top 80 / 100 - the Amiga's is
+  20 lines lower: $2C6CE "subi.w #$64" against the ST's $50 -, the keys as ST scancodes / Amiga raw codes: RShift
+  $61, LShift $60, Ctrl $63, LAlt $64, Space $40, Q $10, decoded at $6221C). So the Amiga has every control of the
+  ST's: the grid stick and its tuning, nosecone flicks, martyrdom, the shortcut screens, name entry by pad or
+  keyboard, 50 drawn frames a second in play (frames per draw $646A8 = 1, the 8x CPU in play: checked, the ship moves
+  every frame), the entry lane hidden with the look-ahead (checked: snakes in the lane at y 5 hidden until ~1.5 s
+  before they leave it; the look-ahead's copies cost ~0.27 ms a frame), restart where you died, rumble, save states
+  (amiga::Machine::SaveState, round trip checked: identical frames after), STOCK AMIGA. Not yet: the remaster
+  (smooth sprites; it reads the ST's screen layout) and so no run-ahead. Its own settings (sgr_amiga_settings.txt:
+  the ST's defaults and the owner's CRT++ tuning, no remaster lines), states (states\sgr_amiga\), log.
+- High scores: the game keeps the table (the ST's HISCORES.COW layout, $216 bytes at $5E4B4, the best level byte
+  at +$215) in RAM only; sgr.exe puts userdata\sgr_amiga\HISCORES.COW in once the game has unpacked and reached its
+  title, and writes it when it changes outside play (checked: a name entered, restarted, the table back).
+- Keyboard: a key waits for the program's handshake (CRA SPMODE pulsed) before the next - the game polls once a
+  frame, so a key's press and release sent 20 lines apart lost the press. AmigaOS leaves CIA-A with DDRA $03 and PRA
+  $FC (overlay off, the power LED bright): our machine starts so.
+- Sound against PUAE (the title's drone: the game leaves a looped square wave at volume 60 - not a fault): Paula's
+  voices averaged over each output sample (no point sampling), then the A500's fixed RC low-pass (4.4 kHz) and the
+  LED filter (12 dB / octave Butterworth at 3.3 kHz, on while the LED is bright, as the game leaves it). Spectrum
+  after that within ~1-2 dB of PUAE's (>2 kHz -19 / -20 dB, >4 kHz -32 / -31, >8 kHz -52 / -48); ours is 1.6x
+  PUAE's level (one channel at full = 0.5 a side). Loudness in play -8.36 LUFS (61 s, fire held: the drone is loud;
+  the ST's -17.7): volume.cpp's sgr_amiga entry evens it (x0.249).
+- Emulated reference: retro8 --game=sgr_amiga (PUAE):
+- Core: libretro/libretro-uae @ f239f064 (GPL-2), fetched by tools/get_third_party.sh into third_party/libretro-uae
+  (git-ignored), built by `bash tools/build_cores.sh puae` (MinGW, LDFLAGS=-static) -> build/cores/puae_libretro.dll
+  (17 MB; AROS Kickstart built in - no ROM needed). puae is in build_cores.sh's default list now. Not packaged yet.
+- Image: super-gridrunner-amiga.zip in the repo root (= the owner's "Super Grid Runner.zip": "Super Grid Runner.adf", the
+  Oracle crack - OFS, volume Oracle-Super-Gridrunner: s/startup-sequence = "type s/oracool", "intro", "s-gridrunner").
+  *.zip is git-ignored. Also found as "Super Grid Runner.adf" loose.
+- retro8: System::Amiga (games8: puae_libretro.dll, .adf / .ipf / .dms, "Amiga"); version sgr_amiga "Super Gridrunner
+  (Amiga, emulated)", game "super_gridrunner" (no launcher panel has that id: retro8 --game=sgr_amiga only), pal_only.
+  Options: puae_model A600OG, puae_kickstart aros, puae_video_standard PAL; SetCoreOptions: analog mouse off, physical
+  mouse on, lores, crop off, floppy speed 100 (real), statusbar bottom_minimal, ports RetroPad x2.
+- Why an A600 (ECS, 2M chip): AROS doesn't boot on 0.5M chip (A500OG: resets forever); on A500 (0.5M + 0.5M slow) /
+  A500ECS (1M chip) AROS boots but its LoadSeg refuses s-gridrunner ("s-gridrunner: file is not executable" =
+  ERROR_FILE_NOT_OBJECT; its protection bits are rwed, the hunk file is plain: CODE $71F8 longs + BSS 1, empty
+  RELOC32) - with 2M it loads and runs.
+- The crackers' intro (INTRO) jumps into Kickstart 1.3's ROM: on AROS an illegal instruction ($00F8 at $A54) and a
+  reset, over and over. retro8 AmigaWithoutIntro: a copy of the unpacked .adf in the cache, "<name> (no intro).adf",
+  with the startup-sequence's "\nintro\n" made "\n;ntro\n" (a comment; same length; the OFS data block's checksum
+  recomputed). The zip is never changed.
+- Input: the game is mouse-driven (as the ST's). retro8 AmigaMouse (ReadPad for System::Amiga): left stick -> mouse
+  (sgr's ST tuning: 6.5 px/frame at full push, curve 2, dead zone 0.15; d-pad 1 px/frame), fire = left button, Start =
+  right button; no RetroPad bits. lr_host gained SetMouseButtons (RETRO_DEVICE_ID_MOUSE_LEFT / RIGHT). Checked: --stick
+  moves the ship right then up.
+- Timeline (headless, from power on, intro skipped): AROS shell + "type s/oracool" text ~1200-2300; the decruncher's
+  colour bars ~2400; "LLAMASOFT PRESENTS" ~2600, the GRID RUNNER logo drawn in ~2800-3000; title "PRESS FIRE TO BEGIN"
+  ~3300 ("(C) 1982,1989 LLAMASOFT. CRACKED BY ORACLE 1990"); then the high-score table ("GRIDRUNNER GROOVY BLASTERS")
+  and the attract demo (~5000) if nothing is pressed.
+- To play: --fn=3400:fire:5 (title -> level select: "SELECT YOUR STARTING LEVEL", -/+ buttons, LET'S BLAST - the
+  pointer starts over LET'S BLAST), --fn=3800:fire:5 (clicks it) -> "WARNING, EARTHSLIME! ENTERING LEVEL 1, READY" ->
+  play from ~4400. Same screens as the ST.
+- Frame rate in play: 25 fps, as the ST original - objects change on odd frames only (pixel diffs 5001..5015: 397 / 0 /
+  326 / 0 / 823 / 0 ...; the logic is at 50 Hz, the picture every 2nd VBL).
+- Sound: stereo from Paula (L and R differ: R often ~2x L), silent until the game starts (the shell part), peaks about
+  -4 to -10 dBFS, no clipping; in play low sustained tones (FFT tops ~80-250 Hz) - the owner should listen to judge
+  (--wav=<file>). Measured: logs via --wav, 44.1 kHz.
+- Noise: PUAE prints "retro_vfs_file_open_impl ..." lines on stdout every frame or so (save-disk lookups) - redirect
+  stdout in scripted runs.
+- Not done: launcher (owner: not yet), packaging, our menu's VICE-only items (Video NTSC hidden by pal_only; Border
+  choice shows but has no effect on PUAE).

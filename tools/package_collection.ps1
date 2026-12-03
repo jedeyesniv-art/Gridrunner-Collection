@@ -79,7 +79,7 @@ if (Test-Path $steamart) {
 # The games (hard links: same disk, no second copy; copying the folder elsewhere copies them).
 $games = @("gridrunner-c64.zip", "gridrunner-c64.prg", "gridrunner-vic20-cart.prg", "gridrunner-atari8.zip",
            "matrix-c64.prg", "matrix-vic20.zip", "matrix-c16.zip", "voidrunner-c16.zip", "Voidrunner_C64_EN.zip",
-           "Llamatron ST.msa")
+           "Llamatron ST.msa", "super-gridrunner-amiga.zip")
 foreach ($g in $games) {
     $src = Join-Path $repo $g
     if (-not (Test-Path -LiteralPath $src)) { Write-Warning "missing: $g"; continue }
@@ -123,6 +123,7 @@ also the Steam ones and Gridrunner++ / iOS (the game pauses under it).
 
   GRIDRUNNER / MATRIX / VOIDRUNNER   retro8.exe (C64, VIC-20, C16, Atari 8-bit)   game\
   SUPER GRIDRUNNER (Atari ST)        sgr.exe                                                  game\Llamatron ST.msa
+  SUPER GRIDRUNNER (Amiga)           sgr.exe --amiga (UP / DOWN on its panel)          game\super-gridrunner-amiga.zip
   GRIDRUNNER++                       grpp\ (Frogacuda's Enhanced Edition; UP / DOWN: Arse on Fire)
   GRIDRUNNER iOS                     grios\Gridrunner.exe (touchHLE; its saves beside it)
   GRIDRUNNER REVOLUTION              your Steam copy; the launcher puts grrev\d3d9.dll next to it

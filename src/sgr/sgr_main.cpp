@@ -11,8 +11,16 @@
 // repo root. Its high scores (HISCORES.COW) are written to userdata\sgr\ and read from there over the disk's.
 // Settings userdata\sgr_settings.txt; save states userdata\states\sgr\slot<N>.state.
 //
-// Options: --from-launcher, --userdata=<dir>, --disk=<image>, --window=WxH, --set=key=value, --cpu=N (CPU multiple in
-// play, 8). Tests: --headless --frames=N, --shot=N:<bmp> (the ST frame), --rshot=N:<bmp> (the window),
+// The Amiga version (--amiga; owner 2026-12-03: "match it as much as possible in terms of performance and control to
+// the ST version"): s-gridrunner from its disk (an .adf, or a zip holding one) on our own Amiga 500 (amiga.cpp), the
+// same game assembled for the Amiga - the same controls (gridrunner.cpp knows both machines' addresses), 50 frames a
+// second, the entry lane, the CRT look; no remaster (it knows only the ST's screen). Its high scores (kept in RAM by
+// the game: the crack doesn't save them) go to userdata\sgr_amiga\HISCORES.COW. Settings sgr_amiga_settings.txt,
+// states userdata\states\sgr_amiga\, log sgr_amiga.
+//
+// Options: --from-launcher, --amiga, --userdata=<dir>, --disk=<image>, --window=WxH, --set=key=value, --cpu=N (CPU
+// multiple in play, 8). Tests: --headless --frames=N, --shot=N:<bmp> (the ST frame), --rshot=N:<bmp> (the window),
+// --ramdump=N:<file> (the machine's RAM after frame N, raw; the Amiga's chip RAM),
 // --save-state=N / --load-state=N (slot state_slot before frame N), --menu[=all]
 // (open at the start; --rshot then shows it), --press=N:<what>[:frames] (mleft, mright, mx<dx>, my<dy>, gl<deg>@<push>,
 // gry<v>, glt, grt, ga, gb, gx, gy, glb, grb, gstart, gup, gdown, gleft, gright; an SDL key name), --log=<file> (the
@@ -31,6 +39,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "../controls.h"
@@ -41,7 +50,9 @@
 #include "../pixfont.h"
 #include "../runlog.h"
 #include "../settings.h"
+#include "../unzip.h"
 #include "../volume.h"
+#include "amiga.h"
 #include "cpu.h"
 #include "crash.h"
 #include "disk.h"
@@ -60,7 +71,6 @@ namespace {
 
 constexpr int kRate = 48000;
 constexpr const char* kProgram = "GRIDRUNR.PRG";
-constexpr const char* kStateId = "sgr";
 
 const char* kDefaults = R"(# Gridrunner Collection - Super Gridrunner (sgr.exe) settings.
 
@@ -103,6 +113,42 @@ crt_psy_trails = 0.1
 crt_psy_zoom = 0.65
 )";
 
+// The Amiga's: the ST's without the remaster (it knows only the ST's screen).
+const char* kAmigaDefaults = R"(# Gridrunner Collection - Super Gridrunner, Amiga (sgr.exe --amiga) settings.
+
+# 1 = start fullscreen (F11 toggles and saves it).
+fullscreen = 1
+# The game's own volume, 0..1.5 (times the launcher's master volume).
+volume = 1
+# 50 drawn frames a second in play (1), or the original 25 (0).
+grid_50fps = 1
+# The entry lane under the top rail: snakes hidden until they can be shot, shown 1.5 s before (1), or the original
+# (0: their lowest rows show while they can't be hit).
+entry_lane_hidden = 1
+# STOCK AMIGA: the A500 as it was - 7 MHz on every screen, the game's own 25 frames a second (1).
+stock = 0
+# The level select starts where you died (1), or the original (0: the level before, from level 6).
+grid_unlock_level_died = 1
+# Which way a flick of the right stick turns the nosecone shot (1 = swapped).
+grid_fire_mode_swap = 0
+# Ship speed: pixels a frame with the stick pushed all the way (the screen is 320 wide).
+grid_stick_speed = 6
+# Rumble when a life is lost (1).
+rumble = 1
+# The CRT look: 0 off, 1 CRT+, 2 CRT++ - the owner's tuning of CRT++ for Super Gridrunner (the ST's).
+crt = 2
+crt_psy_bleed = 0.9
+crt_psy_cycle = 0
+crt_psy_gain = 1.1
+crt_psy_glow = 5.5
+crt_psy_hue = 0.64
+crt_psy_length = 0.1
+crt_psy_saturation = 1.15
+crt_psy_tint = 0.3
+crt_psy_trails = 0.1
+crt_psy_zoom = 0.65
+)";
+
 struct Press {
   int frame;
   std::string what;
@@ -110,7 +156,7 @@ struct Press {
 };
 
 struct Options {
-  bool from_launcher = false, headless = false;
+  bool from_launcher = false, headless = false, amiga = false;
   std::string userdata, disk, log;
   int win_w = 0, win_h = 0;
   int frames = 0;
@@ -118,7 +164,7 @@ struct Options {
   int menu_test = 0;
   int save_at = -1, load_at = -1;   // tests: the menu's slot saved / loaded before that frame
   std::vector<std::pair<std::string, std::string>> sets;
-  std::map<int, std::string> shots, rshots;
+  std::map<int, std::string> shots, rshots, ramdumps;
   std::vector<Press> presses;
 };
 
@@ -136,6 +182,7 @@ Options ParseArgs(int argc, char** argv) {
     };
     if (a == "--from-launcher") o.from_launcher = true;
     else if (a == "--headless") o.headless = true;
+    else if (a == "--amiga") o.amiga = true;
     else if (a == "--menu") o.menu_test = 1;
     else if (a == "--menu=all") o.menu_test = 2;
     else if (const char* v = val("--userdata=")) o.userdata = v;
@@ -148,6 +195,7 @@ Options ParseArgs(int argc, char** argv) {
     else if (const char* v = val("--window=")) std::sscanf(v, "%dx%d", &o.win_w, &o.win_h);
     else if (const char* v = val("--shot=")) frame_file(v, &o.shots);
     else if (const char* v = val("--rshot=")) frame_file(v, &o.rshots);
+    else if (const char* v = val("--ramdump=")) frame_file(v, &o.ramdumps);
     else if (const char* v = val("--set=")) {
       const std::string kv = v;
       const size_t eq = kv.find('=');
@@ -275,18 +323,6 @@ void SetRemasterColour0(const st::Machine& m) {
   remaster::SetShownColour0(m.CalmBackground(), 0xFF000000u | b(c[0]) << 16 | b(c[1]) << 8 | b(c[2]));
 }
 
-// A save state's picture: the frame as shown, the remaster's sprites composed in.
-savestate::Info StatePicture(const st::Machine& m) {
-  savestate::Info pic;
-  pic.w = m.FrameWidth(), pic.h = m.FrameHeight();
-  if (remaster::Active() && m.FrameWidth() == st::kScreenW) {
-    SetRemasterColour0(m);
-    remaster::ComposeSoftware(m.Frame(), m.LinePalettes(), m.SteColours(), &pic.pixels);
-  }
-  if (pic.pixels.size() != size_t(pic.w) * size_t(pic.h)) pic.pixels.assign(m.Frame(), m.Frame() + pic.w * pic.h);
-  return pic;
-}
-
 void SaveBmp(const uint32_t* px, int w, int h, const std::string& path) {
   if (SDL_Surface* s = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_ARGB8888, const_cast<uint32_t*>(px), w * 4)) {
     SDL_SaveBMP(s, path.c_str());
@@ -312,11 +348,11 @@ float DisplayRefresh(SDL_Window* window) {
   return m ? m->refresh_rate : 0.0f;
 }
 
-std::string SlotInfo(const fs::path& udir) {
+std::string SlotInfo(const fs::path& udir, const std::string& id) {
   const int slot = int(settings::Num("state_slot", 1));
   savestate::Info info;
   std::string s = "slot " + std::to_string(slot);
-  if (!savestate::Peek(savestate::SlotPath(udir, kStateId, slot), kStateId, &info)) return s + ": empty";
+  if (!savestate::Peek(savestate::SlotPath(udir, id, slot), id, &info)) return s + ": empty";
   char buf[64];
   std::strftime(buf, sizeof buf, "%d %b %H:%M", std::localtime(&info.when));
   return s + ": " + buf;
@@ -326,7 +362,7 @@ std::string SlotInfo(const fs::path& udir) {
 
 enum Action { kRestart = menu::kGameAction };
 
-void InstallMenu(bool from_launcher) {
+void InstallMenu(bool from_launcher, bool amiga) {
   menu::SetAccent(1.f, 220 / 255.f, 70 / 255.f);   // the launcher's Super Gridrunner colour
   menu::Page p;
   p.Button("Resume", menu::kClose, true);
@@ -340,7 +376,8 @@ void InstallMenu(bool from_launcher) {
   p.Choice("Restart where you died", "grid_unlock_level_died", {"1", "0"}, {"On", "Off (the level before)"});
   p.Choice("Entry lane", "entry_lane_hidden", {"1", "0"},
            {"Hidden until they can be shot", "Original (their edges show)"});
-  p.Choice("STOCK ST", "stock", {"0", "1"}, {"Off", "On (8 MHz, 25 fps, no remaster)"});
+  if (amiga) p.Choice("STOCK AMIGA", "stock", {"0", "1"}, {"Off", "On (7 MHz, 25 fps)"});
+  else p.Choice("STOCK ST", "stock", {"0", "1"}, {"Off", "On (8 MHz, 25 fps, no remaster)"});
   p.Header("CONTROLS");
   p.Choice("Controller", "controller", {"auto"}, {"Any (last used)"})->refresh = pads::FillChoice;
   p.Number("Ship speed (pixels a frame)", "grid_stick_speed", 2.0, 12.0, 0.5, "%.1f", 6.0);
@@ -349,13 +386,15 @@ void InstallMenu(bool from_launcher) {
   p.Binds();
   p.Header("PICTURE");
   p.Button("Fullscreen", menu::kToggleFullscreen);
-  p.Choice("Remaster (smooth sprites)", "remaster", {"1", "0"}, {"On", "Off (as the ST drew them)"});
-  p.Number("Run-ahead (frames)", "remaster_ahead", 0.0, 3.0, 1.0, "%.0f", 2.0);
+  if (!amiga) {
+    p.Choice("Remaster (smooth sprites)", "remaster", {"1", "0"}, {"On", "Off (as the ST drew them)"});
+    p.Number("Run-ahead (frames)", "remaster_ahead", 0.0, 3.0, 1.0, "%.0f", 2.0);
+  }
   p.Choice("Frames a second in play", "grid_50fps", {"1", "0"}, {"50", "25 (the original)"});
   crt_menu::Add(p, 2, 2);   // CRT++ by default (the owner's tuning: kDefaults)
   p.Header("");
   p.Button(from_launcher ? "Return to launcher" : "Quit", menu::kQuit, true);
-  menu::SetPage("SUPER GRIDRUNNER - SETTINGS", std::move(p));
+  menu::SetPage(amiga ? "SUPER GRIDRUNNER (AMIGA) - SETTINGS" : "SUPER GRIDRUNNER - SETTINGS", std::move(p));
 }
 
 // The in-game hint (grid::Hint: shortcuts on the point-and-click screens) at the picture's bottom, our font.
@@ -381,111 +420,258 @@ void DrawHint(SDL_Renderer* ren, const char* hint, int ww, int wh) {
   }
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
-  Options opt = ParseArgs(argc, argv);
-  if (!SDL_Init(SDL_INIT_VIDEO | (opt.headless ? 0 : SDL_INIT_AUDIO | SDL_INIT_GAMEPAD))) {
-    std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
-    return 1;
-  }
-  const fs::path base(SDL_GetBasePath());
-  std::error_code ec;
-  const fs::path udir = opt.userdata.empty() ? base / "userdata" : fs::absolute(opt.userdata);
-  const fs::path save_dir = udir / "sgr";
-  fs::create_directories(save_dir, ec);
-  if (opt.from_launcher) runlog::Start(udir, "sgr");
-  if (!opt.log.empty()) logging::Open(opt.log.c_str());   // (else stderr: the run log when the launcher starts us)
-  InstallCrashHandler();
-  settings::SetDefaultText(kDefaults);
-  settings::Load((udir / "sgr_settings.txt").string());
-  for (auto& [k, v] : opt.sets) settings::Set(k, v);
-  volume::Init(udir, "sgr");
-  sgrpad::Setup();
-  InstallMenu(opt.from_launcher);
-  menu::SetSlotInfo([&] { return SlotInfo(udir); });
-
-  std::map<std::string, disk::Bytes> disk_files;
-  const std::string disk_path = FindDisk(base, opt.disk, &disk_files);
-  if (disk_path.empty()) {
-    const char* msg = "Put the Llamatron disk (Llamatron ST.msa, with Super Gridrunner on it: GRIDRUNR.PRG) in the "
-                      "game folder next to the program.";
-    LOG("%s", msg);
-    if (!opt.headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Super Gridrunner", msg, nullptr);
-    SDL_Quit();
-    return 1;
-  }
-  LOG("disk %s", disk_path.c_str());
-
-  // The window (not headless): the picture 320 wide and 217 high in the ST's PAL pixel shape (14.75 / 8 / 2 = 0.92).
-  const int view_h = int(std::lround(st::kScreenH * 2.0 * 8.0 / 14.75));
+// What both machines' loops share: the window and the rest main sets up.
+struct Host {
+  Options opt;
+  fs::path base, udir, save_dir;
+  std::string state_id;
   SDL_Window* window = nullptr;
   SDL_Renderer* renderer = nullptr;
-  SDL_Texture* texture = nullptr;
   SDL_AudioStream* audio = nullptr;
-  if (!opt.headless) {
-    window = SDL_CreateWindow("Super Gridrunner", opt.win_w > 0 ? opt.win_w : st::kScreenW * 4,
-                              opt.win_h > 0 ? opt.win_h : st::kScreenH * 4,
-                              SDL_WINDOW_RESIZABLE | (opt.win_w > 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY));
-    renderer = window ? crt::CreateRenderer(window) : nullptr;
-    if (!renderer) {
-      LOG("window: %s", SDL_GetError());
-      return 1;
+};
+
+// ---- the ST ----
+
+struct StGame {
+  std::map<std::string, disk::Bytes> disk_files;
+  std::unique_ptr<st::Machine> Start(Host& h) {
+    disk::Program program;
+    std::string error;
+    auto files = WithSaves(disk_files, h.save_dir);
+    if (!disk::LoadPrg(files[kProgram], &program, &error)) {
+      LOG("%s: %s", kProgram, error.c_str());
+      return nullptr;
     }
-    crt::SetModeDefault(2, 2);
-    if (!crt::Init(renderer)) LOG("crt: unavailable on renderer %s", SDL_GetRendererName(renderer));
-    SDL_SetRenderVSync(renderer, 1);
-    if (settings::Num("fullscreen", 1) != 0 && opt.win_w <= 0) SDL_SetWindowFullscreen(window, true);
-    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, st::kScreenW,
-                                st::kScreenH);
+    auto m = std::make_unique<st::Machine>();
+    if (!m->Load(program, std::move(files), h.save_dir.string(), &error)) {
+      LOG("load failed: %s", error.c_str());
+      return nullptr;
+    }
+    LOG("started %s: %zu bytes, %zu relocations", kProgram, program.text.size(), program.relocs.size());
+    return m;
+  }
+  static constexpr int kW = st::kScreenW, kH = st::kScreenH;
+  // The ST's PAL pixel shape (14.75 / 8 / 2 = 0.92): 320 x 217.
+  static constexpr double kPixelClock = 8.0;
+  const uint32_t* Picture(const st::Machine& m, int* pitch) const { return *pitch = m.FrameWidth(), m.Frame(); }
+  void Frame(st::Machine&) {}
+  uint8_t Key(SDL_Scancode k) const { return StScancode(k); }
+};
+
+// ---- the Amiga ----
+
+constexpr const char* kAmigaProgram = "/s-gridrunner";
+constexpr uint32_t kAmigaHiscores = 0x5E4B4;  // the ST's HISCORES.COW, in RAM (the crack never saves it)
+constexpr size_t kHiscoresSize = 0x216;
+constexpr uint32_t kAmigaUnpacked = 0x3450E;  // code the game has once unpacked (grid's best level hook site)
+
+// Amiga raw key codes for the PC's keys.
+uint8_t AmigaRawKey(SDL_Scancode k) {
+  static const char* kRow1 = "QWERTYUIOP", *kRow2 = "ASDFGHJKL", *kRow3 = "ZXCVBNM";
+  if (k >= SDL_SCANCODE_1 && k <= SDL_SCANCODE_9) return uint8_t(0x01 + (k - SDL_SCANCODE_1));
+  if (k >= SDL_SCANCODE_F1 && k <= SDL_SCANCODE_F10) return uint8_t(0x50 + (k - SDL_SCANCODE_F1));
+  if (k >= SDL_SCANCODE_A && k <= SDL_SCANCODE_Z) {
+    const char c = char('A' + (k - SDL_SCANCODE_A));
+    if (const char* p = std::strchr(kRow1, c)) return uint8_t(0x10 + (p - kRow1));
+    if (const char* p = std::strchr(kRow2, c)) return uint8_t(0x20 + (p - kRow2));
+    if (const char* p = std::strchr(kRow3, c)) return uint8_t(0x31 + (p - kRow3));
+  }
+  switch (k) {
+    case SDL_SCANCODE_GRAVE: return 0x00;
+    case SDL_SCANCODE_0: return 0x0A;
+    case SDL_SCANCODE_MINUS: return 0x0B;
+    case SDL_SCANCODE_EQUALS: return 0x0C;
+    case SDL_SCANCODE_BACKSLASH: return 0x0D;
+    case SDL_SCANCODE_LEFTBRACKET: return 0x1A;
+    case SDL_SCANCODE_RIGHTBRACKET: return 0x1B;
+    case SDL_SCANCODE_SEMICOLON: return 0x29;
+    case SDL_SCANCODE_APOSTROPHE: return 0x2A;
+    case SDL_SCANCODE_COMMA: return 0x38;
+    case SDL_SCANCODE_PERIOD: return 0x39;
+    case SDL_SCANCODE_SLASH: return 0x3A;
+    case SDL_SCANCODE_SPACE: return 0x40;
+    case SDL_SCANCODE_BACKSPACE: return 0x41;
+    case SDL_SCANCODE_TAB: return 0x42;
+    case SDL_SCANCODE_KP_ENTER: return 0x43;
+    case SDL_SCANCODE_RETURN: return 0x44;
+    case SDL_SCANCODE_ESCAPE: return 0x45;
+    case SDL_SCANCODE_DELETE: return 0x46;
+    case SDL_SCANCODE_KP_MINUS: return 0x4A;
+    case SDL_SCANCODE_UP: return 0x4C;
+    case SDL_SCANCODE_DOWN: return 0x4D;
+    case SDL_SCANCODE_RIGHT: return 0x4E;
+    case SDL_SCANCODE_LEFT: return 0x4F;
+    case SDL_SCANCODE_PAGEUP: return 0x5F;  // Help
+    case SDL_SCANCODE_LSHIFT: return 0x60;
+    case SDL_SCANCODE_RSHIFT: return 0x61;
+    case SDL_SCANCODE_CAPSLOCK: return 0x62;
+    case SDL_SCANCODE_LCTRL: case SDL_SCANCODE_RCTRL: return 0x63;
+    case SDL_SCANCODE_LALT: return 0x64;
+    case SDL_SCANCODE_RALT: return 0x65;
+    default: return 0xFF;
+  }
+}
+
+// The Amiga disk: the given .adf / .zip, else the first one holding s-gridrunner in game\, next to the program, or the
+// repo root. Its files in *files.
+std::string FindAmigaDisk(const fs::path& base, const std::string& given,
+                          std::map<std::string, std::vector<uint8_t>>* files) {
+  auto try_image = [&](const fs::path& p) {
+    std::vector<uint8_t> adf = disk::ReadHostFile(p.string());
+    if (adf.size() > 4 && adf[0] == 'P' && adf[1] == 'K') {
+      std::string zerr;
+      adf.clear();
+      for (auto& e : unzip::ReadAll(p, &zerr))
+        if (e.name.size() > 4 && _stricmp(e.name.c_str() + e.name.size() - 4, ".adf") == 0) {
+          adf = std::move(e.data);
+          break;
+        }
+    }
+    std::map<std::string, std::vector<uint8_t>> f;
+    std::string error;
+    if (adf.empty() || !amiga::ReadAdf(adf, &f, &error) || !f.count(kAmigaProgram)) return false;
+    *files = std::move(f);
+    return true;
+  };
+  if (!given.empty()) return try_image(given) ? given : std::string();
+  std::error_code ec;
+  for (const fs::path& dir : {base / "game", base, base.parent_path().parent_path()}) {
+    if (!fs::is_directory(dir, ec)) continue;
+    std::vector<fs::path> found;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+      std::string ext = e.path().extension().string();
+      for (char& ch : ext) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+      if (ext == ".adf" || ext == ".zip") found.push_back(e.path());
+    }
+    std::sort(found.begin(), found.end());
+    for (const fs::path& p : found)
+      if (try_image(p)) return p.string();
+  }
+  return {};
+}
+
+struct AmigaGame {
+  std::map<std::string, std::vector<uint8_t>> disk_files;
+  fs::path hiscores_path;
+  std::vector<uint8_t> hiscores;  // as saved (empty: none yet)
+  bool hiscores_placed = false;
+  int frames = 0;
+  std::unique_ptr<amiga::Machine> Start(Host& h) {
+    auto m = std::make_unique<amiga::Machine>();
+    std::string error;
+    if (!m->LoadProgram(disk_files[kAmigaProgram], &error)) {
+      LOG("%s: %s", kAmigaProgram, error.c_str());
+      return nullptr;
+    }
+    hiscores_path = h.save_dir / "HISCORES.COW";
+    hiscores = disk::ReadHostFile(hiscores_path.string());
+    if (hiscores.size() != kHiscoresSize) hiscores.clear();
+    hiscores_placed = false;
+    frames = 0;
+    LOG("started %s (Amiga): %zu bytes%s", kAmigaProgram + 1, disk_files[kAmigaProgram].size(),
+        hiscores.empty() ? "" : ", saved high scores");
+    return m;
+  }
+  static constexpr int kW = 320, kH = 256;
+  static constexpr double kPixelClock = amiga::kCpuHz / 1e6;  // lowres: the CPU clock (PAL 7.09 MHz)
+  // The game's display window (320 x 256), cropped from the machine's canvas.
+  const uint32_t* Picture(const amiga::Machine& m, int* pitch) const {
+    *pitch = amiga::kCanvasW;
+    const int x = std::clamp(m.WindowX(), 0, amiga::kCanvasW - kW), y = std::clamp(m.WindowY(), 0, amiga::kCanvasH - kH);
+    return m.Frame() + size_t(y) * amiga::kCanvasW + x;
+  }
+  // High scores: the game keeps the table (and the level select's best) in RAM only; we put the saved one in once it
+  // has unpacked itself and reached its title, and write it out when it changes (not in play).
+  void Frame(amiga::Machine& m) {
+    ++frames;
+    uint8_t* block = m.Ram() + kAmigaHiscores;
+    static const uint8_t kCode[6] = {0x30, 0x39, 0x00, 0x05, 0xDD, 0x22};
+    const bool unpacked = std::memcmp(m.Ram() + kAmigaUnpacked, kCode, 6) == 0 ||
+                          (m.Ram()[kAmigaUnpacked] == 0x4A && m.Ram()[kAmigaUnpacked + 1] == 0xFC);  // (hooked)
+    const int state = grid::GameState(m);
+    if (!hiscores_placed) {
+      if (!unpacked || state != grid::kTitle) return;
+      hiscores_placed = true;
+      if (!hiscores.empty()) std::memcpy(block, hiscores.data(), kHiscoresSize), LOG("amiga: high scores put back");
+      else hiscores.assign(block, block + kHiscoresSize);
+      return;
+    }
+    if (frames % 50 || state == grid::kPlay || std::memcmp(block, hiscores.data(), kHiscoresSize) == 0) return;
+    hiscores.assign(block, block + kHiscoresSize);
+    if (FILE* f = _wfopen(hiscores_path.wstring().c_str(), L"wb")) {
+      std::fwrite(hiscores.data(), 1, hiscores.size(), f);
+      std::fclose(f);
+      LOG("amiga: high scores saved");
+    }
+  }
+  uint8_t Key(SDL_Scancode k) const { return AmigaRawKey(k); }
+};
+
+// ---- the loop ----
+
+template <class M, class Game>
+int Play(Host& h, Game& game) {
+  constexpr bool kSt = std::is_same_v<M, st::Machine>;
+  const Options& opt = h.opt;
+  SDL_Window* window = h.window;
+  SDL_Renderer* renderer = h.renderer;
+  SDL_AudioStream* audio = h.audio;
+  const fs::path& udir = h.udir;
+  // The picture in its PAL pixel shape: 14.75 MHz square pixels over the machine's pixel clock.
+  const int view_h = int(std::lround(Game::kH * 2.0 * Game::kPixelClock / 14.75));
+  SDL_Texture* texture = nullptr;
+  if (renderer) {
+    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, Game::kW, Game::kH);
     SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_PIXELART);
-    SDL_AudioSpec spec{SDL_AUDIO_S16, 2, kRate};
-    audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-    if (audio) SDL_ResumeAudioStreamDevice(audio);
-    else LOG("no audio: %s", SDL_GetError());
-    SDL_SetWindowRelativeMouseMode(window, true);   // the mouse plays (the original's controller)
   }
 
   // ---- the machine ----
-  std::unique_ptr<st::Machine> machine;
+  std::unique_ptr<M> machine;
   bool stock = false;
   auto apply_settings = [&] {
     grid::LoadSettings();
-    remaster::LoadSettings();
+    if constexpr (kSt) remaster::LoadSettings();
     crt::LoadSettings();
     grid::SetHideEntryLane(settings::Num("entry_lane_hidden", 1) != 0);
     stock = settings::Num("stock", 0) != 0;
     grid::SetStock(stock);
-    remaster::SetStock(stock);
+    if constexpr (kSt) remaster::SetStock(stock);
   };
   auto start_machine = [&]() -> bool {
-    disk::Program program;
-    std::string error;
-    auto files = WithSaves(disk_files, save_dir);
-    if (!disk::LoadPrg(files[kProgram], &program, &error)) {
-      LOG("%s: %s", kProgram, error.c_str());
-      return false;
-    }
-    machine = std::make_unique<st::Machine>();
-    if (!machine->Load(program, std::move(files), save_dir.string(), &error)) {
-      LOG("load failed: %s", error.c_str());
-      return false;
-    }
-    remaster_grid::Start();
+    machine = game.Start(h);
+    if (!machine) return false;
     grid::Reset();
     rumble::Start("gridrunner");
     machine->SetSampleRate(kRate);
-    remaster::Stop();
-    remaster::FreeTextures();
-    remaster::SetRenderer(renderer != nullptr);
+    if constexpr (kSt) {
+      remaster_grid::Start();
+      remaster::Stop();
+      remaster::FreeTextures();
+      remaster::SetRenderer(renderer != nullptr);
+    }
     apply_settings();
-    LOG("started %s: %zu bytes, %zu relocations", kProgram, program.text.size(), program.relocs.size());
     return true;
   };
-  if (!start_machine()) {
-    SDL_Quit();
-    return 1;
-  }
+  if (!start_machine()) return 1;
+
+  // The picture as shown (the remaster's sprites composed in on the ST).
+  auto shown_picture = [&](std::vector<uint32_t>* px) {
+    if constexpr (kSt) {
+      if (remaster::Active() && machine->FrameWidth() == st::kScreenW) {
+        SetRemasterColour0(*machine);
+        remaster::ComposeSoftware(machine->Frame(), machine->LinePalettes(), machine->SteColours(), px);
+        return std::pair{int(st::kScreenW), int(st::kScreenH)};
+      }
+    }
+    int pitch = 0;
+    const uint32_t* src = game.Picture(*machine, &pitch);
+    int w = Game::kW;
+    if constexpr (kSt) w = machine->FrameWidth();
+    const int hh = Game::kH;
+    px->resize(size_t(w) * hh);
+    for (int y = 0; y < hh; ++y) std::memcpy(px->data() + size_t(y) * w, src + size_t(y) * pitch, size_t(w) * 4);
+    return std::pair{w, hh};
+  };
 
   auto set_fullscreen = [&](bool on) {
     SDL_SetWindowFullscreen(window, on);
@@ -494,18 +680,24 @@ int main(int argc, char** argv) {
   // Save states (the menu's slot): between frames.
   auto do_state = [&](bool save) {
     const int slot = int(settings::Num("state_slot", 1));
-    const fs::path path = savestate::SlotPath(udir, kStateId, slot);
+    const fs::path path = savestate::SlotPath(udir, h.state_id, slot);
+    const char* program = kSt ? kProgram : kAmigaProgram + 1;
     std::string error;
-    const savestate::Info picture = save ? StatePicture(*machine) : savestate::Info{};
-    const bool ok = save ? savestate::Save(path, *machine, kStateId, kProgram, &error, &picture)
-                         : savestate::Load(path, *machine, kStateId, kProgram, &error);
+    savestate::Info picture;
+    if (save) {
+      auto [w, hh] = shown_picture(&picture.pixels);
+      picture.w = w, picture.h = hh;
+    }
+    const bool ok = save ? savestate::Save(path, *machine, h.state_id, program, &error, &picture)
+                         : savestate::Load(path, *machine, h.state_id, program, &error);
     if (ok && !save) {
       rumble::Start("gridrunner");
-      machine->Audio().clear(), machine->AudioSide().clear();
+      machine->Audio().clear();
+      if constexpr (kSt) machine->AudioSide().clear();
       if (audio) SDL_ClearAudioStream(audio);
     }
     if (!ok) LOG("savestate: slot %d not %s: %s", slot, save ? "saved" : "loaded", error.c_str());
-    menu::Toast(ok ? std::string(save ? "State saved (" : "State loaded (") + SlotInfo(udir) + ")"
+    menu::Toast(ok ? std::string(save ? "State saved (" : "State loaded (") + SlotInfo(udir, h.state_id) + ")"
                    : std::string(save ? "Save failed: " : "Load failed: ") + error,
                 SDL_GetTicksNS());
     return ok;
@@ -534,8 +726,9 @@ int main(int argc, char** argv) {
     }
     if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) {
       if (grid::HandleEvent(e, machine.get())) return;
-      if (!e.key.repeat)
-        if (uint8_t code = StScancode(e.key.scancode)) machine->KeyEvent(code, e.type == SDL_EVENT_KEY_DOWN);
+      if (e.key.repeat) return;
+      const uint8_t code = game.Key(e.key.scancode);
+      if (kSt ? code != 0 : code != 0xFF) machine->KeyEvent(code, e.type == SDL_EVENT_KEY_DOWN);
     }
   };
 
@@ -550,7 +743,7 @@ int main(int argc, char** argv) {
       else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !menu::IsOpen() &&
                (e.key.scancode == SDL_SCANCODE_ESCAPE || e.key.scancode == SDL_SCANCODE_F1)) menu::Open();
       else if (menu::IsOpen()) {
-        if (e.type == SDL_EVENT_KEY_UP) game_event(e);   // (no key left held on the ST)
+        if (e.type == SDL_EVENT_KEY_UP) game_event(e);   // (no key left held in the machine)
       } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
         // (opened below from the held state)
       } else {
@@ -585,10 +778,15 @@ int main(int argc, char** argv) {
         if (window) SDL_SetWindowRelativeMouseMode(window, true);
       }
     }
+    if (!running) break;
 
     // Pacing (Llamasoft on the Atari's): a display refresh that is a whole multiple k of the game's rate = one frame
     // every k vsyncs; otherwise frames due by the clock (at most a few at once after a stall); the remaster draws the
     // moment between frames either way.
+    const bool remaster_on = [&] {
+      if constexpr (kSt) return remaster::Active();
+      return false;
+    }();
     int run = 1;
     if (menu::IsOpen()) {
       run = 0;
@@ -608,7 +806,7 @@ int main(int argc, char** argv) {
       } else {
         if (t * hz - frames_due > 6) frames_due = t * hz;
         run = std::max(0, std::min(int(t * hz - frames_due), 3));
-        if (run == 0 && !remaster::Active()) {
+        if (run == 0 && !remaster_on) {
           const double wait = (frames_due + 1 - t * hz) / hz;
           if (wait > 0) SDL_DelayPrecise(uint64_t(std::min(wait, 0.02) * 1e9));
           continue;
@@ -667,71 +865,89 @@ int main(int argc, char** argv) {
       mouse_x -= float(dx), mouse_y -= float(dy);
       grid::Update(machine.get(), pad, dx, dy, buttons);
       // The faster CPU only in play and the wave intro (the drawing keeps up; the logic is in the 50 Hz VBL either
-      // way); other screens are timed by the CPU and keep the original. STOCK ST: 8 MHz everywhere.
+      // way); other screens are timed by the CPU and keep the original. STOCK: the original CPU everywhere.
       machine->SetCpuSpeed(grid::FastCpu(grid::GameState(*machine)) && !stock ? opt.cpu : 1);
-      remaster_grid::Update(machine.get());
+      if constexpr (kSt) remaster_grid::Update(machine.get());
       if (!machine->RunFrame()) running = false;
-      rumble::Frame(*machine, pad);
-      remaster::DrawQueued(machine.get(), "first sight");
-      if (running) remaster::RunAhead(machine.get());
-      remaster::FrameShown(machine->FrameBase());
+      game.Frame(*machine);
+      rumble::Frame(grid::GameState(*machine), pad);
+      if constexpr (kSt) {
+        remaster::DrawQueued(machine.get(), "first sight");
+        if (running) remaster::RunAhead(machine.get());
+        remaster::FrameShown(machine->FrameBase());
+      }
       ++frame;
-      if (auto s = opt.shots.find(frame); s != opt.shots.end()) {
-        if (remaster::Active() && machine->FrameWidth() == st::kScreenW) {
-          std::vector<uint32_t> px;
-          SetRemasterColour0(*machine);
-          remaster::ComposeSoftware(machine->Frame(), machine->LinePalettes(), machine->SteColours(), &px);
-          SaveBmp(px.data(), st::kScreenW, st::kScreenH, s->second);
-        } else {
-          SaveBmp(machine->Frame(), machine->FrameWidth(), machine->FrameHeight(), s->second);
+      if (auto d = opt.ramdumps.find(frame); d != opt.ramdumps.end()) {   // the machine's RAM, raw
+        if (FILE* f = fopen(d->second.c_str(), "wb")) {
+          fwrite(machine->Ram(), 1, machine->RamSize(), f);
+          fclose(f);
         }
+      }
+      if (auto s = opt.shots.find(frame); s != opt.shots.end()) {
+        std::vector<uint32_t> px;
+        auto [w, hh] = shown_picture(&px);
+        SaveBmp(px.data(), w, hh, s->second);
       }
       if (opt.frames && frame >= opt.frames) running = false;
     }
 
-    // Sound: the machine's mono (+ side) at 48 kHz -> stereo, the collection's gain and limiter (volume::Put); ~50 ms
-    // kept queued, played up to 0.5% faster or slower (a vsync-locked game runs at the display's rate).
+    // Sound: the ST's mono (+ side) or the Amiga's stereo at 48 kHz, the collection's gain and limiter (volume::Put);
+    // ~50 ms kept queued, played up to 0.5% faster or slower (a vsync-locked game runs at the display's rate).
     std::vector<float>& samples = machine->Audio();
-    std::vector<float>& side = machine->AudioSide();
     if (audio && !samples.empty()) {
+      static std::vector<int16_t> lr;
+      if constexpr (kSt) {
+        std::vector<float>& side = machine->AudioSide();
+        lr.resize(samples.size() * 2);
+        for (size_t i = 0; i < samples.size(); ++i) {
+          const float sd = i < side.size() ? side[i] : 0.0f;
+          lr[2 * i] = int16_t(std::clamp(samples[i] + sd, -1.0f, 1.0f) * 32767);
+          lr[2 * i + 1] = int16_t(std::clamp(samples[i] - sd, -1.0f, 1.0f) * 32767);
+        }
+      } else {
+        lr.resize(samples.size());
+        for (size_t i = 0; i < samples.size(); ++i) lr[i] = int16_t(std::clamp(samples[i], -1.0f, 1.0f) * 32767);
+      }
       int queued = SDL_GetAudioStreamQueued(audio) / 4;
       if (queued > kRate / 5) SDL_ClearAudioStream(audio), queued = 0;
       const double target = kRate * 0.05;
       SDL_SetAudioStreamFrequencyRatio(audio, float(std::clamp(1.0 + (queued - target) / target * 0.005, 0.995, 1.005)));
-      static std::vector<int16_t> lr;
-      lr.resize(samples.size() * 2);
-      for (size_t i = 0; i < samples.size(); ++i) {
-        const float sd = i < side.size() ? side[i] : 0.0f;
-        lr[2 * i] = int16_t(std::clamp(samples[i] + sd, -1.0f, 1.0f) * 32767);
-        lr[2 * i + 1] = int16_t(std::clamp(samples[i] - sd, -1.0f, 1.0f) * 32767);
-      }
       volume::Put(audio, lr.data(), lr.size());
     }
     samples.clear();
-    side.clear();
+    if constexpr (kSt) machine->AudioSide().clear();
 
     if (renderer) {
       int ww = 0, wh = 0;
       SDL_GetRenderOutputSize(renderer, &ww, &wh);
-      SDL_SetRenderLogicalPresentation(renderer, st::kScreenW, view_h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
-      SDL_UpdateTexture(texture, nullptr, machine->Frame(), machine->FrameWidth() * 4);
+      SDL_SetRenderLogicalPresentation(renderer, Game::kW, view_h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+      int pitch = 0;
+      const uint32_t* px = game.Picture(*machine, &pitch);
+      SDL_UpdateTexture(texture, nullptr, px, pitch * 4);
       SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
       SDL_RenderClear(renderer);
-      const SDL_FRect view{0, 0, float(st::kScreenW), float(view_h)};
-      if (remaster::Active()) {
-        // Between the last two frames: how far the clock (or the vsyncs) is into the frame shown last.
-        float alpha = 1;
-        if (lock_k > 0) alpha = float((vsyncs + lock_k - 1) % lock_k) / float(lock_k);
-        else if (lock_k == 0) alpha = float(double(SDL_GetTicksNS() - start) / 1e9 * machine->FrameHz() - frames_due);
-        if (menu::IsOpen()) alpha = 1;
-        SetRemasterColour0(*machine);
-        remaster::Draw(renderer, texture, view, std::clamp(alpha, 0.f, 1.f), machine->LinePalettes(),
-                       machine->SteColours(), machine->Frame());
-      } else {
-        crt::DrawPicture(renderer, texture, view);
+      const SDL_FRect view{0, 0, float(Game::kW), float(view_h)};
+      bool drawn = false;
+      if constexpr (kSt) {
+        if (remaster::Active()) {
+          // Between the last two frames: how far the clock (or the vsyncs) is into the frame shown last.
+          float alpha = 1;
+          if (lock_k > 0) alpha = float((vsyncs + lock_k - 1) % lock_k) / float(lock_k);
+          else if (lock_k == 0) alpha = float(double(SDL_GetTicksNS() - start) / 1e9 * machine->FrameHz() - frames_due);
+          if (menu::IsOpen()) alpha = 1;
+          SetRemasterColour0(*machine);
+          remaster::Draw(renderer, texture, view, std::clamp(alpha, 0.f, 1.f), machine->LinePalettes(),
+                         machine->SteColours(), machine->Frame());
+          drawn = true;
+        }
       }
+      if (!drawn) crt::DrawPicture(renderer, texture, view);
       SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
-      if (!menu::IsOpen()) DrawHint(renderer, remaster::Message() ? remaster::Message() : grid::Hint(machine.get(), pad != nullptr), ww, wh);
+      if (!menu::IsOpen()) {
+        const char* message = nullptr;
+        if constexpr (kSt) message = remaster::Message();
+        DrawHint(renderer, message ? message : grid::Hint(machine.get(), pad != nullptr), ww, wh);
+      }
       if (menu::Shown()) menu::Draw(renderer, ww, wh);
       menu::DrawToast(renderer, ww, wh, SDL_GetTicksNS());
       if (auto s = opt.rshots.find(presents); s != opt.rshots.end()) SaveRenderShot(renderer, s->second);
@@ -743,13 +959,85 @@ int main(int argc, char** argv) {
 
   LOG("ended after %d frames", frame);
   machine.reset();
-  remaster::Shutdown();
-  if (audio) SDL_DestroyAudioStream(audio);
+  if constexpr (kSt) remaster::Shutdown();
   if (texture) SDL_DestroyTexture(texture);
+  return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  Host h;
+  h.opt = ParseArgs(argc, argv);
+  const Options& opt = h.opt;
+  const bool amiga = opt.amiga;
+  if (!SDL_Init(SDL_INIT_VIDEO | (opt.headless ? 0 : SDL_INIT_AUDIO | SDL_INIT_GAMEPAD))) {
+    std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+    return 1;
+  }
+  // The Amiga version keeps its own settings, saves, states and log (sgr_amiga*).
+  const std::string id = amiga ? "sgr_amiga" : "sgr";
+  h.state_id = id;
+  h.base = fs::path(SDL_GetBasePath());
+  std::error_code ec;
+  h.udir = opt.userdata.empty() ? h.base / "userdata" : fs::absolute(opt.userdata);
+  h.save_dir = h.udir / id;
+  fs::create_directories(h.save_dir, ec);
+  if (opt.from_launcher) runlog::Start(h.udir, id.c_str());
+  if (!opt.log.empty()) logging::Open(opt.log.c_str());   // (else stderr: the run log when the launcher starts us)
+  InstallCrashHandler();
+  settings::SetDefaultText(amiga ? kAmigaDefaults : kDefaults);
+  settings::Load((h.udir / (id + "_settings.txt")).string());
+  for (auto& [k, v] : opt.sets) settings::Set(k, v);
+  volume::Init(h.udir, id.c_str());
+  sgrpad::Setup();
+  InstallMenu(opt.from_launcher, amiga);
+  menu::SetSlotInfo([&] { return SlotInfo(h.udir, h.state_id); });
+
+  StGame st_game;
+  AmigaGame amiga_game;
+  const std::string disk_path = amiga ? FindAmigaDisk(h.base, opt.disk, &amiga_game.disk_files)
+                                      : FindDisk(h.base, opt.disk, &st_game.disk_files);
+  if (disk_path.empty()) {
+    const char* msg = amiga ? "Put the Amiga Super Gridrunner disk (an .adf, or a .zip holding one, with s-gridrunner "
+                              "on it) in the game folder next to the program."
+                            : "Put the Llamatron disk (Llamatron ST.msa, with Super Gridrunner on it: GRIDRUNR.PRG) in "
+                              "the game folder next to the program.";
+    LOG("%s", msg);
+    if (!opt.headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Super Gridrunner", msg, nullptr);
+    SDL_Quit();
+    return 1;
+  }
+  LOG("disk %s", disk_path.c_str());
+
+  const int win_w = amiga ? AmigaGame::kW : StGame::kW, win_h = amiga ? AmigaGame::kH : StGame::kH;
+  if (!opt.headless) {
+    h.window = SDL_CreateWindow("Super Gridrunner", opt.win_w > 0 ? opt.win_w : win_w * 4,
+                                opt.win_h > 0 ? opt.win_h : win_h * 4,
+                                SDL_WINDOW_RESIZABLE | (opt.win_w > 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY));
+    h.renderer = h.window ? crt::CreateRenderer(h.window) : nullptr;
+    if (!h.renderer) {
+      LOG("window: %s", SDL_GetError());
+      return 1;
+    }
+    crt::SetModeDefault(2, 2);
+    if (!crt::Init(h.renderer)) LOG("crt: unavailable on renderer %s", SDL_GetRendererName(h.renderer));
+    SDL_SetRenderVSync(h.renderer, 1);
+    if (settings::Num("fullscreen", 1) != 0 && opt.win_w <= 0) SDL_SetWindowFullscreen(h.window, true);
+    SDL_AudioSpec spec{SDL_AUDIO_S16, 2, kRate};
+    h.audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+    if (h.audio) SDL_ResumeAudioStreamDevice(h.audio);
+    else LOG("no audio: %s", SDL_GetError());
+    SDL_SetWindowRelativeMouseMode(h.window, true);   // the mouse plays (the original's controller)
+  }
+
+  const int result = amiga ? Play<amiga::Machine>(h, amiga_game) : Play<st::Machine>(h, st_game);
+
+  if (h.audio) SDL_DestroyAudioStream(h.audio);
   pixfont::Shutdown();
   crt::Shutdown();
-  if (renderer) SDL_DestroyRenderer(renderer);
-  if (window) SDL_DestroyWindow(window);
+  if (h.renderer) SDL_DestroyRenderer(h.renderer);
+  if (h.window) SDL_DestroyWindow(h.window);
   SDL_Quit();
-  return 0;
+  return result;
 }

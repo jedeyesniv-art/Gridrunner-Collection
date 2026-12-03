@@ -1,6 +1,6 @@
 // Rumble (rumble.h) - from Llamasoft on the Atari (C:\LlamatronRecomp src/rumble.cpp), Super Gridrunner's part only:
-// a long, heavy pulse when a life is lost - the game's state ($4B632) turning from play (1) to the ship-lost screen
-// (4), read after every frame. Not for attract demos (nobody at the pad for 15 s). Setting rumble (1).
+// a long, heavy pulse when a life is lost - the game's state (grid::GameState) turning from play (1) to the ship-lost
+// screen (4), read after every frame. Not for attract demos (nobody at the pad for 15 s). Setting rumble (1).
 #include "rumble.h"
 
 #include <algorithm>
@@ -13,8 +13,6 @@
 
 namespace rumble {
 namespace {
-
-constexpr uint32_t kState = 0x4B632;
 
 bool g_on = false;
 int g_prev = -1;
@@ -48,14 +46,13 @@ void Start(const std::string& game_id) {
   g_pulses.clear();
 }
 
-void Frame(const st::Machine& m, SDL_Gamepad* pad) {
+void Frame(int v, SDL_Gamepad* pad) {
   if (!g_on) return;
   ++g_frames;
   if (PadUsed(pad)) g_touched = g_frames;
   const bool idle = g_frames - g_touched > 750;  // nobody at the pad for 15 s: an attract demo
   const bool settled = g_frames >= 100;  // (the program unpacks itself first: packed data sits there before)
-  const uint8_t* p = m.Ram() + kState;
-  const int v = p[0] << 8 | p[1], was = g_prev;
+  const int was = g_prev;
   g_prev = v;
   if (was == 1 && v == 4 && settled) {
     LOG("rumble: life lost at frame %d%s", g_frames, idle ? " (idle)" : "");

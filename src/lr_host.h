@@ -48,6 +48,8 @@ void SetPortDevices(const std::vector<unsigned>& devices);
 void SetSticks(int lx, int ly, int rx, int ry);
 // Relative mouse movement for the coming frame (RETRO_DEVICE_MOUSE; MAME's dial / spinner with mame_mouse_enable).
 void SetMouse(int dx, int dy);
+// The mouse's buttons for the coming frames (RETRO_DEVICE_MOUSE left / right; PUAE's Amiga mouse).
+void SetMouseButtons(bool left, bool right);
 // A touch on the game's picture for the coming frames (RETRO_DEVICE_POINTER, one point; the Vita3K core's front
 // touchscreen): x, y from 0 (left / top) to 1 (right / bottom); down = false lifts it.
 void SetTouch(bool down, float x, float y);

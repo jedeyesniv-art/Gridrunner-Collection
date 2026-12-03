@@ -15,41 +15,62 @@
 namespace grid {
 namespace {
 
-// Gridrunner's variables (absolute: the program unpacks itself where TOS loaded it, at $10100).
-constexpr uint32_t kStateVar = 0x4B632, kPointerX = 0x54DD0, kPointerY = 0x54DD2;
-// Frames per drawn frame: the main loop only draws (the game logic runs in the VBL, $4B55A) and waits for this
-// many VBLs between frames (set to 2 once at $4B2C8: 25 frames/s). 1 = a new picture every VBL.
-constexpr uint32_t kFramesPerDraw = 0x4D2E4;
+// Where things are: the ST's GRIDRUNR.PRG and the Amiga's s-gridrunner are the same source assembled for each
+// (src/sgr/amiga_hooks.md maps every address below; the code at each hook site checked in both).
+struct Platform {
+  // The game state, the pointer (as its mouse handler keeps it; clamped to 0..319 / 0..max_y).
+  uint32_t state, pointer_x, pointer_y;
+  int max_y;
+  // Frames per drawn frame: the main loop only draws (the game logic runs in the VBL / the copper's level-3
+  // interrupt) and waits for this many VBLs between frames (set to 2 once: 25 frames/s). 1 = a new picture every VBL.
+  uint32_t frames_per_draw;
+  // Name entry: the 10 x 4 on-screen keyboard (cells of 20 pixels from (65, name_y), the characters a-z ! . ? -,
+  // ^ = delete, _ = done); its "letter flying to the name" animation runs while busy1 or busy2 is set.
+  uint32_t name_keys, name_busy1, name_busy2;
+  int name_y;  // the keyboard's top (ST $50 at $106B4, Amiga $64 at $2C6CE: 20 lines lower)
+  // The entry lane (below): the object draw routine ("cmpi.w #$1D,6(a3); beq rts": skip = that rts).
+  uint32_t draw_object, draw_object_next, draw_object_skip;
+  // Restart best (below): "move.w level,d0" at best_read.
+  uint32_t best_read, best_read_next, level;
+  uint8_t best_expect[6];
+  uint32_t objects;  // 15 objects of $B4 bytes
+  // Keys we press for the player (ST scancodes / Amiga raw key codes).
+  uint8_t rshift, lshift, ctrl, alt, space, q;
+};
+// The ST: absolute addresses (the program unpacks itself where TOS loaded it, at $10100). The VBL logic $4B55A, the
+// frames-per-draw setter $4B2C8, the level select's clicks $11F06, the options' $10A70.
+constexpr Platform kSt = {0x4B632, 0x54DD0, 0x54DD2, 199, 0x4D2E4, 0x1096E, 0x10966, 0x105BC, 80, 0x1655E, 0x16568,
+                          0x12C3C, 0x1865C, 0x18662, 0x48BCE, {0x30, 0x39, 0x00, 0x04, 0x8B, 0xCE}, 0x46770,
+                          0x36, 0x2A, 0x1D, 0x38, 0x39, 0x10};
+// The Amiga: the game unpacks itself to $2C08A. Its playfield is 40 lines taller (the pointer to 254).
+constexpr Platform kAmiga = {0x62F5C, 0x6CC62, 0x6CC64, 254, 0x646A8, 0x2C978, 0x2C970, 0x2C5DC, 100, 0x324B6, 0x324C0,
+                             0x2EC2C, 0x3450E, 0x34514, 0x5DD22, {0x30, 0x39, 0x00, 0x05, 0xDD, 0x22}, 0x5B454,
+                             0x61, 0x60, 0x63, 0x64, 0x40, 0x10};
+const Platform* g_plat = &kSt;
+const Platform& PlatformOf(const st::Machine&) { return kSt; }
+const Platform& PlatformOf(const amiga::Machine&) { return kAmiga; }
 
-// Name entry: the 10 x 4 on-screen keyboard (cells of 20 pixels from (65, 80), characters at $1096E: a-z ! . ? -,
-// ^ = delete, _ = done); its "letter flying to the name" animation runs while $10966 or $105BC is set.
-constexpr uint32_t kNameKeys = 0x1096E, kNameBusy1 = 0x10966, kNameBusy2 = 0x105BC;
-// The other screens' click areas (from their code): level select $11F06, options $10A70.
+// The other screens' click areas (from their code; the same on both): level select, options.
 constexpr int kMinusX = 115, kPlusX = 200, kLevelButtonsY = 120, kBlastX = 157, kBlastY = 172;
 constexpr int kOptionRows[4] = {84, 104, 134, 186};  // pause mode demo, freeze, reset message, quit (back)
 
 // The entry lane: snakes come in along a lane at y = 5 under the top rail, hidden by design - shots only hit at
-// y >= 20 ($1345E) - but the bottom of their sprites (y + 6) shows below the rail. The object draw routine
-// ($1655E, a3 = the object; "cmpi.w #$1D,6(a3); beq rts") is hooked to skip objects whose lowest row is above
-// line 20, i.e. y < 14: invisible until they can be hit.
-constexpr uint32_t kDrawObject = 0x1655E, kDrawObjectNext = 0x16568, kDrawObjectSkip = 0x12C3C;
-// Restart best: the level select's [+] stops at the byte $49735 (HISCORES.COW byte $215, 4 on the disk). At game
-// over ($18638) on level N >= 5 the game drops the level to N - 1 ($1864C; the completion path $10222 joins after
-// that with $40) and $1865C reads it to raise the best. Hooked there: the level you died on (owner 2026-11-01),
-// at most $40; the level variable itself keeps the original's value (the $40 check at $1881E = completed).
-constexpr uint32_t kBestRead = 0x1865C, kBestReadNext = 0x18662, kLevel = 0x48BCE;
+// y >= 20 (ST $1345E, Amiga $2F438) - but the bottom of their sprites (y + 6) shows below the rail. The object draw
+// routine (a3 = the object) is hooked to skip objects whose lowest row is above line 20, i.e. y < 14: invisible
+// until they can be hit.
 constexpr int kLaneHiddenBelowY = 14;
+// Restart best: the level select's [+] stops at the best level byte (ST $49735 = HISCORES.COW byte $215, 4 on the
+// disk; Amiga $5E6C9). At game over on level N >= 5 the game drops the level to N - 1 (the completion path joins
+// after that with $40) and best_read reads it to raise the best. Hooked there: the level you died on (owner
+// 2026-11-01), at most $40; the level variable itself keeps the original's value (its $40 check = completed).
 
 // "Show them 1.5 s before they can be hit" (owner): the game doesn't decide in advance when a snake leaves the
 // lane, so we look ahead - every 15 frames in play, while something is in the lane, a copy of the whole machine
 // runs 90 frames (original CPU speed, nothing drawn: the logic is in the VBL and doesn't depend on drawing) with
 // the controls as they are, and each lane object is drawn from 75 frames before it leaves the lane.
-constexpr uint32_t kObjects = 0x46770, kObjectSize = 0xB4;
+constexpr uint32_t kObjectSize = 0xB4;
 constexpr int kObjectSlots = 15, kRevealFrames = 75, kLookAhead = 90, kPredictEvery = 15;
 constexpr int64_t kNever = INT64_MAX;
-
-// ST scancodes we press for the player.
-constexpr uint8_t kRShift = 0x36, kLShift = 0x2A, kCtrl = 0x1D, kAlt = 0x38, kSpace = 0x39, kQ = 0x10;
 
 struct Tuning {
   double speed = 6.5;      // pointer speed at full deflection, pixels per frame (the screen is 320 x 200)
@@ -100,31 +121,37 @@ int g_click_frame = -1;  // the front click's progress (-1: not started)
 int g_prev_state = -1;
 uint64_t g_title_hint_ms = 0;
 
-uint16_t Get16(st::Machine& m, uint32_t a) { return uint16_t(m.Ram()[a] << 8 | m.Ram()[a + 1]); }
-void Put16(st::Machine& m, uint32_t a, uint16_t v) { m.Ram()[a] = uint8_t(v >> 8), m.Ram()[a + 1] = uint8_t(v); }
+template <class M>
+uint16_t Get16(M& m, uint32_t a) { return uint16_t(m.Ram()[a] << 8 | m.Ram()[a + 1]); }
+template <class M>
+void Put16(M& m, uint32_t a, uint16_t v) { m.Ram()[a] = uint8_t(v >> 8), m.Ram()[a + 1] = uint8_t(v); }
 
-void TapKey(st::Machine* m, uint8_t code, int frames = 3) {
+template <class M>
+void TapKey(M* m, uint8_t code, int frames = 3) {
   m->KeyEvent(code, true);
   g_taps.push_back({code, frames});
 }
 
-void Hold(st::Machine* m, int bit, uint8_t code, bool down) {
+template <class M>
+void Hold(M* m, int bit, uint8_t code, bool down) {
   bool was = g_held_keys & (1 << bit);
   if (was == down) return;
   g_held_keys = uint8_t(down ? g_held_keys | (1 << bit) : g_held_keys & ~(1 << bit));
   m->KeyEvent(code, down);
 }
 
-void PauseButton(st::Machine* m) {
+template <class M>
+void PauseButton(M* m) {
   int s = GameState(*m);
-  if (s == kPlay) TapKey(m, kRShift);
-  else if (s == kPause) TapKey(m, kSpace);
+  if (s == kPlay) TapKey(m, g_plat->rshift);
+  else if (s == kPause) TapKey(m, g_plat->space);
 }
 
-void MenuButton(st::Machine* m) {
+template <class M>
+void MenuButton(M* m) {
   int s = GameState(*m);
   if (s == kPause) {
-    TapKey(m, kQ);
+    TapKey(m, g_plat->q);
     LOG("gridrunner: quit to the title");
   }
 }
@@ -135,57 +162,59 @@ void QueueClick(int x, int y, uint8_t modifier = 0) { g_clicks.push_back({x, y, 
 void QueueMove(int x, int y) { g_clicks.push_back({x, y, 0, false}); }
 
 // Installed once the game has unpacked itself (its code isn't there before).
-void InstallHooks(st::Machine* m) {
+template <class M>
+void InstallHooks(M* m) {
   g_hooked = true;
-  static const uint8_t kExpect[10] = {0x0C, 0x6B, 0x00, 0x1D, 0x00, 0x06, 0x67, 0x00, 0xC6, 0xD6};
-  if (std::memcmp(m->Ram() + kDrawObject, kExpect, sizeof(kExpect)) != 0) {
-    LOG("gridrunner: unexpected code at $%X, entry lane hook not installed", kDrawObject);
+  static const uint8_t kExpect[8] = {0x0C, 0x6B, 0x00, 0x1D, 0x00, 0x06, 0x67, 0x00};  // (beq.w: its target differs)
+  if (std::memcmp(m->Ram() + g_plat->draw_object, kExpect, sizeof(kExpect)) != 0) {
+    LOG("gridrunner: unexpected code at $%X, entry lane hook not installed", g_plat->draw_object);
     return;
   }
   // The routine draws a whole snake: it gets the tail segment and follows the links (+$E) to the head. Hidden only
   // while every segment is still in the lane and none of them is due to show (the look-ahead).
-  m->Hook(kDrawObject, [](st::Machine& running) {
+  m->Hook(g_plat->draw_object, [](M& running) {
     uint32_t obj = cpu::Get(cpu::Reg(cpu::A0 + 3)) & 0xFFFFFF;
     bool hide = g_hide_entry_lane && Get16(running, obj + 6) != 0x1D;
     for (uint32_t o = obj, n = 0; hide && o && n < uint32_t(kObjectSlots); ++n) {
-      uint32_t slot = (o - kObjects) / kObjectSize;
-      if (o < kObjects || slot >= uint32_t(kObjectSlots)) break;
+      uint32_t slot = (o - g_plat->objects) / kObjectSize;
+      if (o < g_plat->objects || slot >= uint32_t(kObjectSlots)) break;
       if (int16_t(Get16(running, o + 4)) >= kLaneHiddenBelowY || g_frame >= g_reveal_at[slot]) hide = false;
       o = (uint32_t(Get16(running, o + 0xE)) << 16 | Get16(running, o + 0x10)) & 0xFFFFFF;
     }
     bool skip = Get16(running, obj + 6) == 0x1D || hide;
-    cpu::Set(cpu::PC, skip ? kDrawObjectSkip : kDrawObjectNext);
+    cpu::Set(cpu::PC, skip ? g_plat->draw_object_skip : g_plat->draw_object_next);
   });
   LOG("gridrunner: entry lane hook installed (%s)", g_hide_entry_lane ? "hiding it" : "original look");
 
-  static const uint8_t kBestExpect[6] = {0x30, 0x39, 0x00, 0x04, 0x8B, 0xCE};  // move.w $48BCE,d0
-  if (std::memcmp(m->Ram() + kBestRead, kBestExpect, sizeof(kBestExpect)) != 0) {
-    LOG("gridrunner: unexpected code at $%X, restart best hook not installed", kBestRead);
+  if (std::memcmp(m->Ram() + g_plat->best_read, g_plat->best_expect, sizeof(g_plat->best_expect)) != 0) {  // move.w level,d0
+    LOG("gridrunner: unexpected code at $%X, restart best hook not installed", g_plat->best_read);
     return;
   }
-  m->Hook(kBestRead, [](st::Machine& running) {
-    uint32_t level = Get16(running, kLevel);
+  m->Hook(g_plat->best_read, [](M& running) {
+    uint32_t level = Get16(running, g_plat->level);
     if (g_unlock_died) level = std::min<uint32_t>(level + 1, 0x40);
     uint32_t d0 = cpu::Get(cpu::D0);
     cpu::Set(cpu::D0, (d0 & 0xFFFF0000u) | level);
     if (!running.sandbox) LOG("gridrunner: game over, best level candidate %u", level);
-    cpu::Set(cpu::PC, kBestReadNext);
+    cpu::Set(cpu::PC, g_plat->best_read_next);
   });
 }
 
-bool InLane(st::Machine& m, int slot) {
-  uint32_t o = kObjects + uint32_t(slot) * kObjectSize;
+template <class M>
+bool InLane(M& m, int slot) {
+  uint32_t o = g_plat->objects + uint32_t(slot) * kObjectSize;
   return Get16(m, o) && int16_t(Get16(m, o + 4)) < kLaneHiddenBelowY;
 }
 
 // Looks ahead: when does each object now in the lane leave it?
-void Predict(st::Machine* m) {
+template <class M>
+void Predict(M* m) {
   bool in_lane[kObjectSlots], any = false;
   for (int i = 0; i < kObjectSlots; ++i) any |= in_lane[i] = InLane(*m, i);
   for (int64_t& r : g_reveal_at) r = kNever;
   if (!any) return;
   std::vector<uint8_t> context = cpu::SaveContext();
-  st::Machine fork = *m;
+  M fork = *m;
   fork.sandbox = true;
   fork.trace_tos = false;
   fork.SetCpuSpeed(1);
@@ -208,53 +237,59 @@ void Predict(st::Machine* m) {
 }
 
 // The pointer to the name entry cell (col, row), kept on the keyboard (row 3 has only ^ and _ in columns 8, 9).
-void NameCell(st::Machine* m, int col, int row) {
+template <class M>
+void NameCell(M* m, int col, int row) {
   row = std::clamp(row, 0, 3);
   col = row == 3 ? (col >= 9 ? 9 : 8) : std::clamp(col, 0, 9);
-  Put16(*m, kPointerX, uint16_t(75 + col * 20));
-  Put16(*m, kPointerY, uint16_t(90 + row * 20));
+  Put16(*m, g_plat->pointer_x, uint16_t(75 + col * 20));
+  Put16(*m, g_plat->pointer_y, uint16_t(g_plat->name_y + 10 + row * 20));
 }
 
-void NameMove(st::Machine* m, int dcol, int drow) {
-  int col = std::clamp((int16_t(Get16(*m, kPointerX)) - 65) / 20, 0, 9);
-  int row = std::clamp((int16_t(Get16(*m, kPointerY)) - 80) / 20, 0, 3);
+template <class M>
+void NameMove(M* m, int dcol, int drow) {
+  int col = std::clamp((int16_t(Get16(*m, g_plat->pointer_x)) - 65) / 20, 0, 9);
+  int row = std::clamp((int16_t(Get16(*m, g_plat->pointer_y)) - g_plat->name_y) / 20, 0, 3);
   if (row == 3 && dcol) col = dcol < 0 ? 8 : 9;
   else col += dcol;
   NameCell(m, col, row + drow);
 }
 
 // Clicks the name entry cell holding character c (if there is one).
-void NameChar(st::Machine* m, char c) {
+template <class M>
+void NameChar(M* m, char c) {
   for (int i = 0; i < 40; ++i) {
-    if (m->Ram()[kNameKeys + i] != uint8_t(c)) continue;
-    QueueClick(75 + (i % 10) * 20, 90 + (i / 10) * 20);
+    if (m->Ram()[g_plat->name_keys + i] != uint8_t(c)) continue;
+    QueueClick(75 + (i % 10) * 20, g_plat->name_y + 10 + (i / 10) * 20);
     return;
   }
 }
 
-void OptionsMove(st::Machine* m, int d) {
-  int y = int16_t(Get16(*m, kPointerY)), row = 0;
+template <class M>
+void OptionsMove(M* m, int d) {
+  int y = int16_t(Get16(*m, g_plat->pointer_y)), row = 0;
   for (int i = 1; i < 4; ++i)
     if (std::abs(kOptionRows[i] - y) < std::abs(kOptionRows[row] - y)) row = i;
   row = std::clamp(row + d, 0, 3);
-  Put16(*m, kPointerX, 160);
-  Put16(*m, kPointerY, uint16_t(kOptionRows[row]));
+  Put16(*m, g_plat->pointer_x, 160);
+  Put16(*m, g_plat->pointer_y, uint16_t(kOptionRows[row]));
 }
 
 // Where the pointer will be once the queued clicks are done.
-void LevelPointer(st::Machine* m, int* x, int* y) {
-  *x = int16_t(Get16(*m, kPointerX)), *y = int16_t(Get16(*m, kPointerY));
+template <class M>
+void LevelPointer(M* m, int* x, int* y) {
+  *x = int16_t(Get16(*m, g_plat->pointer_x)), *y = int16_t(Get16(*m, g_plat->pointer_y));
   for (const Click& c : g_clicks)
     if (c.x >= 0) *x = c.x, *y = c.y;
 }
 
 // Pad buttons on the point-and-click screens. True if used.
-bool MenuShortcut(st::Machine* m, uint8_t button) {
+template <class M>
+bool MenuShortcut(M* m, uint8_t button) {
   switch (GameState(*m)) {
     case kTitle:
-      if (button == SDL_GAMEPAD_BUTTON_WEST) return QueueClick(-1, 0, kLShift), true;
-      if (button == SDL_GAMEPAD_BUTTON_NORTH) return QueueClick(-1, 0, kAlt), true;
-      if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) return QueueClick(-1, 0, kCtrl), true;
+      if (button == SDL_GAMEPAD_BUTTON_WEST) return QueueClick(-1, 0, g_plat->lshift), true;
+      if (button == SDL_GAMEPAD_BUTTON_NORTH) return QueueClick(-1, 0, g_plat->alt), true;
+      if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) return QueueClick(-1, 0, g_plat->ctrl), true;
       return false;
     case kLevelSelect: {
       // Two rows (owner 2026-11-03): [-] [+] and LET'S BLAST!!; up / down move the pointer between them, A
@@ -329,7 +364,8 @@ void Ease(float* vx, float* vy) {
 
 }  // namespace
 
-int GameState(st::Machine& m) { return Get16(m, kStateVar); }
+template <class M>
+int GameState(M& m) { return Get16(m, PlatformOf(m).state); }
 bool DrawsEveryVbl(int state) { return state == kPlay || state == kIntro || state == kGameOver; }
 bool FastCpu(int state) { return state == kPlay || state == kIntro; }
 
@@ -347,7 +383,9 @@ void LoadSettings() {
       g_tune.speed, g_tune.curve, g_tune.deadzone, g_tune.dpad, g_tune.smooth, g_tune.stop);
 }
 
-bool HandleEvent(const SDL_Event& e, st::Machine* m) {
+template <class M>
+bool HandleEvent(const SDL_Event& e, M* m) {
+  g_plat = &PlatformOf(*m);
   if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
     if (g_running && MenuShortcut(m, e.gbutton.button)) return true;
     switch (e.gbutton.button) {
@@ -377,7 +415,9 @@ bool HandleEvent(const SDL_Event& e, st::Machine* m) {
   return false;
 }
 
-void Update(st::Machine* m, SDL_Gamepad* pad, int mouse_dx, int mouse_dy, uint8_t mouse_buttons) {
+template <class M>
+void Update(M* m, SDL_Gamepad* pad, int mouse_dx, int mouse_dy, uint8_t mouse_buttons) {
+  g_plat = &PlatformOf(*m);
   for (size_t i = 0; i < g_taps.size();) {  // release tapped keys
     if (--g_taps[i].frames > 0) {
       ++i;
@@ -392,7 +432,7 @@ void Update(st::Machine* m, SDL_Gamepad* pad, int mouse_dx, int mouse_dy, uint8_
   if (g_running && !g_hooked) InstallHooks(m);
   ++g_frame;
   if (g_running && g_hide_entry_lane && GameState(*m) == kPlay && g_frame % kPredictEvery == 0) Predict(m);
-  if (g_running) Put16(*m, kFramesPerDraw, g_tune.draw_50 && !g_stock && DrawsEveryVbl(GameState(*m)) ? 1 : 2);
+  if (g_running) Put16(*m, g_plat->frames_per_draw, g_tune.draw_50 && !g_stock && DrawsEveryVbl(GameState(*m)) ? 1 : 2);
   uint8_t buttons = mouse_buttons;
   bool test = g_test;
   g_test = false;
@@ -433,8 +473,8 @@ void Update(st::Machine* m, SDL_Gamepad* pad, int mouse_dx, int mouse_dy, uint8_
       int dx = int(g_px), dy = int(g_py);
       g_px -= float(dx), g_py -= float(dy);
       // Straight into the game's pointer (as its mouse handler would, clamped the same way).
-      Put16(*m, kPointerX, uint16_t(std::clamp(int(int16_t(Get16(*m, kPointerX))) + dx, 0, 319)));
-      Put16(*m, kPointerY, uint16_t(std::clamp(int(int16_t(Get16(*m, kPointerY))) + dy, 0, 199)));
+      Put16(*m, g_plat->pointer_x, uint16_t(std::clamp(int(int16_t(Get16(*m, g_plat->pointer_x))) + dx, 0, 319)));
+      Put16(*m, g_plat->pointer_y, uint16_t(std::clamp(int(int16_t(Get16(*m, g_plat->pointer_y))) + dy, 0, g_plat->max_y)));
     } else {
       g_px = g_py = 0;
     }
@@ -446,7 +486,7 @@ void Update(st::Machine* m, SDL_Gamepad* pad, int mouse_dx, int mouse_dy, uint8_
     // repeat while its key is held: a 2-frame tap is one step); the stick must come back near the centre first.
     // RB / LB and d-pad up / down: one step up / down per press.
     float ry = axis(SDL_GAMEPAD_AXIS_RIGHTY);
-    auto step = [&](bool up) { TapKey(m, up != g_tune.fire_mode_swap ? kLShift : kAlt, 2); };
+    auto step = [&](bool up) { TapKey(m, up != g_tune.fire_mode_swap ? g_plat->lshift : g_plat->alt, 2); };
     if (g_flick == 0 && std::fabs(ry) > 0.5f) {
       g_flick = ry < 0 ? -1 : 1;
       step(g_flick < 0);
@@ -460,18 +500,18 @@ void Update(st::Machine* m, SDL_Gamepad* pad, int mouse_dx, int mouse_dy, uint8_
     if ((rb && !g_rb) || (du && !g_du)) step(true);
     if ((lb && !g_lb) || (dd && !g_dd)) step(false);
     g_lb = lb, g_rb = rb, g_du = du, g_dd = dd;
-    Hold(m, 2, kCtrl, button(SDL_GAMEPAD_BUTTON_NORTH) && in_game);  // voluntary martyrdom
+    Hold(m, 2, g_plat->ctrl, button(SDL_GAMEPAD_BUTTON_NORTH) && in_game);  // voluntary martyrdom
   } else {
     g_lb = g_rb = g_du = g_dd = false;
-    Hold(m, 2, kCtrl, false);
+    Hold(m, 2, g_plat->ctrl, false);
   }
   // The front virtual click (after any name entry animation has finished).
   if (!g_clicks.empty() && g_running) {
     const Click& c = g_clicks.front();
-    if (g_click_frame < 0 && !(GameState(*m) == kNameEntry && (Get16(*m, kNameBusy1) || Get16(*m, kNameBusy2))))
+    if (g_click_frame < 0 && !(GameState(*m) == kNameEntry && (Get16(*m, g_plat->name_busy1) || Get16(*m, g_plat->name_busy2))))
       g_click_frame = 0;
     if (g_click_frame == 0) {
-      if (c.x >= 0) Put16(*m, kPointerX, uint16_t(c.x)), Put16(*m, kPointerY, uint16_t(c.y));
+      if (c.x >= 0) Put16(*m, g_plat->pointer_x, uint16_t(c.x)), Put16(*m, g_plat->pointer_y, uint16_t(c.y));
       if (c.modifier) m->KeyEvent(c.modifier, true);
     }
     if (g_click_frame >= 1 && g_click_frame <= 4 && c.press) buttons |= 2;
@@ -493,7 +533,8 @@ void Update(st::Machine* m, SDL_Gamepad* pad, int mouse_dx, int mouse_dy, uint8_
   m->MouseInput(mouse_dx, mouse_dy, buttons);
 }
 
-const char* Hint(st::Machine* m, bool have_pad) {
+template <class M>
+const char* Hint(M* m, bool have_pad) {
   int s = GameState(*m);
   if (s == kPause) return have_pad ? "Start: resume   B: quit to title" : "Space: resume   Q or Esc: quit to title";
   if (!have_pad) return nullptr;
@@ -538,5 +579,15 @@ void SetTestPad(const TestPad& t) {
   g_test = true;
   g_test_pad = t;
 }
+
+// The two machines.
+template int GameState(st::Machine&);
+template int GameState(amiga::Machine&);
+template bool HandleEvent(const SDL_Event&, st::Machine*);
+template bool HandleEvent(const SDL_Event&, amiga::Machine*);
+template void Update(st::Machine*, SDL_Gamepad*, int, int, uint8_t);
+template void Update(amiga::Machine*, SDL_Gamepad*, int, int, uint8_t);
+template const char* Hint(st::Machine*, bool);
+template const char* Hint(amiga::Machine*, bool);
 
 }  // namespace grid

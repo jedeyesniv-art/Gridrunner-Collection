@@ -1,7 +1,6 @@
 // The 68000 interpreter backend: Musashi (third_party/musashi, configured by src/musashi/m68kconf.h).
 #include "cpu.h"
 
-#include "machine.h"
 
 extern "C" {
 extern int m68ki_remaining_cycles;  // m68kcpu.c: the current Execute's clocks left (UseCycles)
@@ -20,7 +19,7 @@ static inline void Watch(unsigned int a) {
 }
 
 namespace {
-st::Machine* g_machine = nullptr;
+cpu::Bus* g_machine = nullptr;
 bool g_in_execute = false;
 }  // namespace
 
@@ -52,7 +51,7 @@ void st_instruction(unsigned int pc) {
 
 namespace cpu {
 
-void Init(st::Machine* machine) {
+void Init(Bus* machine) {
   g_machine = machine;
   m68k_init();
   m68k_set_cpu_type(M68K_CPU_TYPE_68000);
@@ -80,7 +79,7 @@ std::vector<uint8_t> SaveContext() {
 
 void RestoreContext(const std::vector<uint8_t>& context) { m68k_set_context(const_cast<uint8_t*>(context.data())); }
 
-void SetMachine(st::Machine* machine) { g_machine = machine; }
+void SetMachine(Bus* machine) { g_machine = machine; }
 
 std::vector<uint8_t> SaveCpu() {
   std::vector<uint8_t> c(musashi_state_size());

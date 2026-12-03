@@ -31,6 +31,7 @@ const Measured kMeasured[] = {
     {"t81", -19.18f},   // frames 720-5400 (MAME, from the first credit), peak -8.0
     {"txk", -10.96f},   // frames 2800-5400 (level 1), peak 0.0
     {"sgr", -17.7f},    // Super Gridrunner: Llamasoft on the Atari's measurement of its play (gated, BS.1770)
+    {"sgr_amiga", -8.36f},   // the Amiga's (2026-12-03): 61 s of play, fire held (its square-wave drone), peak -0.2
     // The 8-bit versions (retro8, by version id; 2026-12-02, owner: "normalise the volume across the 8bit games and
     // reduce the volume generally"): 90 s of busy play each (tools/busy_input.py 300 6000 11, frames 600-6000), all
     // brought to k8Bit - our quietest one's level, so none of ours is raised (the VIC-20 ones come down ~10 dB; only

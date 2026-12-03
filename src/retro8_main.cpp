@@ -817,8 +817,82 @@ void LogInput(float sx, float sy, int pdx, int pdy, uint16_t b) {
   if (g_frame_now % 60 == 0) std::fflush(g_input_log);
 }
 
+// The Amiga disk's startup-sequence without the crackers' intro (Super Gridrunner's Oracle disk: "type s/oracool",
+// "intro", "s-gridrunner"): the intro jumps into Kickstart 1.3's ROM and crashes on PUAE's AROS (an illegal
+// instruction, then a reset - over and over). A copy of the unpacked .adf next to it with that line made a comment
+// ("intro" -> ";ntro", the same length; the OFS data block's checksum made good again); the zip is untouched.
+// Returns the copy, or `adf` if there's no such line.
+std::string AmigaWithoutIntro(const std::string& adf) {
+  std::ifstream in(adf, std::ios::binary);
+  std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  if (d.size() != 901120) return adf;
+  auto be = [&](size_t at) { return uint32_t(d[at]) << 24 | d[at + 1] << 16 | d[at + 2] << 8 | d[at + 3]; };
+  static const char kLine[] = "\nintro\n";
+  for (size_t blk = 2; blk < 1760; ++blk) {
+    const size_t b = blk * 512;
+    if (be(b) != 8) continue;   // OFS data block (T_DATA): its data from byte 24, size at 12
+    const size_t n = std::min<size_t>(be(b + 12), 488);
+    for (size_t i = 0; i + 7 <= n; ++i) {
+      if (std::memcmp(&d[b + 24 + i], kLine, 7) != 0) continue;
+      d[b + 24 + i + 1] = ';';
+      d[b + 20] = d[b + 21] = d[b + 22] = d[b + 23] = 0;
+      uint32_t sum = 0;
+      for (size_t k = 0; k < 512; k += 4) sum += be(b + k);
+      const uint32_t c = 0u - sum;
+      d[b + 20] = uint8_t(c >> 24), d[b + 21] = uint8_t(c >> 16), d[b + 22] = uint8_t(c >> 8), d[b + 23] = uint8_t(c);
+      const fs::path out = fs::path(adf).parent_path() / (fs::path(adf).stem().string() + " (no intro).adf");
+      std::ofstream o(out, std::ios::binary);
+      o.write(reinterpret_cast<const char*>(d.data()), std::streamsize(d.size()));
+      return o ? out.string() : adf;
+    }
+  }
+  return adf;
+}
+
+// The Amiga (PUAE): its game is mouse-driven, as the ST's - the left stick moves the mouse (Super Gridrunner ST's
+// tuning, sgr gridrunner.cpp: 6.5 pixels a frame at full push, curve 2, dead zone 0.15; the d-pad 1 a frame),
+// fire = the left button, Start = the right. No RetroPad buttons (0).
+uint16_t AmigaMouse(SDL_Gamepad* pad) {
+  const uint32_t pad_held = controls::Held(pad);
+  auto fn_held = [&](int f) {
+    if (controls::FnHeld(pad_held, f)) return true;
+    for (auto& t : g_fns)
+      if (t.what == f && g_frame_now >= t.frame && g_frame_now < t.frame + t.len) return true;
+    return false;
+  };
+  float x = 0, y = 0;
+  if (pad) {
+    x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.f;
+    y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.f;
+  }
+  for (const auto& s : g_sticks)
+    if (g_frame_now >= s.frame && g_frame_now < s.frame + s.len) x = s.x, y = s.y;
+  int dx = 0, dy = 0;
+  if (pad) {
+    dy = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP) ? -1 : SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN) ? 1 : 0;
+    dx = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT) ? -1 : SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT) ? 1 : 0;
+  }
+  for (const auto& d : g_dpads)
+    if (g_frame_now >= d.frame && g_frame_now < d.frame + d.len) dx = d.dx, dy = d.dy;
+  static float acc_x = 0, acc_y = 0;
+  const float mag = std::hypot(x, y);
+  constexpr float kSpeed = 6.5f, kCurve = 2.f, kDead = 0.15f;
+  if (mag > kDead) {
+    const float t = std::min(1.f, (mag - kDead) / (1.f - kDead));
+    const float v = kSpeed * std::pow(t, kCurve) / mag;
+    acc_x += x * v, acc_y += y * v;
+  }
+  acc_x += float(dx), acc_y += float(dy);
+  const int mx = int(acc_x), my = int(acc_y);
+  acc_x -= float(mx), acc_y -= float(my);
+  lr::SetMouse(mx, my);
+  lr::SetMouseButtons(fn_held(kFire), fn_held(kStartKey));
+  return 0;
+}
+
 uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
   uint16_t b = 0;
+  if (g_ver->system == games8::System::Amiga) return AmigaMouse(pad);
   const uint32_t pad_held = controls::Held(pad);
   auto fn_held = [&](int f) {
     if (controls::FnHeld(pad_held, f)) return true;
@@ -1067,6 +1141,16 @@ void SetCoreOptions() {
     lr::SetPortDevices({joy, RETRO_DEVICE_NONE, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_KEYBOARD, 0)});
   } else if (g_ver->system == System::Atari8) {
     lr::SetOption("atari800_resolution", "336x240");
+  } else if (g_ver->system == System::Amiga) {
+    // PUAE: our pad drives the Amiga mouse (ReadPad: lr::SetMouse / SetMouseButtons), so its own stick-mouse and
+    // RetroPad hotkeys are off; the low-res picture (320 wide), its borders kept (fill / zoom crops)
+    lr::SetOption("puae_analogmouse", "disabled");
+    lr::SetOption("puae_physicalmouse", "enabled");
+    lr::SetOption("puae_video_resolution", "lores");
+    lr::SetOption("puae_crop", "disabled");
+    lr::SetOption("puae_floppy_speed", "100");   // (the real drive's speed: a reference)
+    lr::SetOption("puae_statusbar", "bottom_minimal");
+    lr::SetPortDevices({RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD});
   } else {
     lr::SetOption("vice_autostart", "enabled");
     lr::SetOption("vice_autoloadwarp", "enabled");        // fast tape / disk loading (silent while it warps)
@@ -1373,6 +1457,7 @@ int main(int argc, char** argv) {
       return 1;
     }
     image = unpacked;
+    if (g_ver->system == games8::System::Amiga) image = AmigaWithoutIntro(image);
     if (g_ver->tape && fs::path(image).extension() == ".prg") {
       const fs::path t64 = udir / "cache" / g_ver->id / (fs::path(image).stem().string() + ".t64");
       if (!WriteT64(image, t64)) {

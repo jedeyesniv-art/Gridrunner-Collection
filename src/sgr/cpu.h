@@ -3,17 +3,31 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
-
-namespace st {
-class Machine;
-}
 
 namespace cpu {
 
+// The machine the CPU runs in (the ST's or the Amiga's): its bus and the CPU callbacks.
+class Bus {
+ public:
+  virtual ~Bus() = default;
+  virtual uint32_t Read8(uint32_t a) = 0;
+  virtual uint32_t Read16(uint32_t a) = 0;
+  virtual void Write8(uint32_t a, uint8_t v) = 0;
+  virtual void Write16(uint32_t a, uint16_t v) = 0;
+  virtual uint32_t RamSize() const = 0;
+  virtual uint8_t* Ram() = 0;
+  virtual int InterruptAck(int level) = 0;
+  virtual bool IllegalOpcode(int opcode) = 0;
+  // Savestates: the machine's whole state (RAM without code hooks' patches, every device), and back.
+  virtual void SaveState(std::vector<uint8_t>* out) = 0;
+  virtual bool LoadState(const std::vector<uint8_t>& in, std::string* error) = 0;
+};
+
 enum Reg { D0 = 0, A0 = 8, A7 = 15, PC = 16, SR, USP, SSP, PPC };
 
-void Init(st::Machine* machine);  // the ST's 68000
+void Init(Bus* machine);  // the machine's 68000
 int Execute(int cycles);  // runs at least `cycles` (unless ended early); returns cycles run
 int CyclesRun();          // cycles run so far in the current Execute (0 outside)
 void EndSlice();          // makes the current Execute return after this instruction
@@ -35,7 +49,7 @@ void RestoreContext(const std::vector<uint8_t>& context);
 std::vector<uint8_t> SaveCpu();
 bool LoadCpu(const std::vector<uint8_t>& state);
 // Whose bus the CPU uses (Init sets it).
-void SetMachine(st::Machine* machine);
+void SetMachine(Bus* machine);
 
 // One-line disassembly (for traces).
 const char* Disassemble(uint32_t pc, int* size);

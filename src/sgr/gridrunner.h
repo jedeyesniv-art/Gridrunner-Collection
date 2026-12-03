@@ -28,16 +28,18 @@
 
 #include <cstdint>
 
+#include "amiga.h"
 #include "machine.h"
 
 namespace grid {
 
-// Game states ($4B632, dispatched from the VBL through the table at $12636).
+// Game states (ST $4B632, Amiga $62F5C; dispatched from the VBL through the table at $12636 / $2E64C).
 enum State {
   kPlay = 1, kIntro = 3, kShipLost = 4, kTitle = 5, kLevelSelect = 6, kSecrets = 7, kGameOver = 8, kNameEntry = 9, kOptions = 10,
   kPausing = 11, kPause = 12
 };
-int GameState(st::Machine& m);
+template <class M>  // st::Machine or amiga::Machine (the same game, assembled for each)
+int GameState(M& m);
 // The states drawn every VBL (grid_50fps; the remaster captures them), their animation being in the VBL: play, the
 // wave intro, game over. Not the title: its timeout counts drawn frames (at 50 a second it goes to the attract
 // screens 5x sooner).
@@ -48,10 +50,13 @@ bool FastCpu(int state);
 // Rereads the grid_* settings (on start and when settings.txt changes).
 void LoadSettings();
 
-bool HandleEvent(const SDL_Event& e, st::Machine* m);
+template <class M>
+bool HandleEvent(const SDL_Event& e, M* m);
 // Once per frame: pad 1 (may be null) and the host mouse's movement and buttons (bit 1 left, bit 0 right).
-void Update(st::Machine* m, SDL_Gamepad* pad, int mouse_dx, int mouse_dy, uint8_t mouse_buttons);
-const char* Hint(st::Machine* m, bool have_pad);
+template <class M>
+void Update(M* m, SDL_Gamepad* pad, int mouse_dx, int mouse_dy, uint8_t mouse_buttons);
+template <class M>
+const char* Hint(M* m, bool have_pad);
 // STOCK ST (setting stock): the original 25 frames a second in play.
 void SetStock(bool on);
 // Hide objects in the entry lane under the top rail until they can be shot (default on; --entry-lane = off).

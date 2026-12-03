@@ -63,6 +63,16 @@ const std::vector<Version>& All() {
       // Native (emulation++): the same tape's program on our 6502 in c64lite (the real ROMs); joystick port 2.
       {"voidrunner_c64_native", "voidrunner", "Voidrunner (Commodore 64)", System::C64,
        {"Voidrunner_C64_EN.zip"}, {}, false, {}, true, 2, /*pal_only*/ true},
+      // Super Gridrunner on the Amiga (the Oracle crack's disk: its intro, then s-gridrunner), in PUAE on its built-in
+      // AROS Kickstart: the reference for our own Amiga (sgr.exe plays the ST version). An A600 (ECS, 2M chip, PAL):
+      // AROS doesn't boot in 0.5M, and with less than 2M its LoadSeg turns s-gridrunner down ("file is not
+      // executable"); the intro is skipped (AmigaWithoutIntro: it calls Kickstart 1.3's ROM). Its game
+      // ("super_gridrunner") has no launcher panel: retro8 --game=sgr_amiga only.
+      // The mouse plays (as the ST's): the stick moves it, fire = its left button, Start = the right.
+      {"sgr_amiga", "super_gridrunner", "Super Gridrunner (Amiga, emulated)", System::Amiga,
+       {"super-gridrunner-amiga.zip", "Super Grid Runner.adf"},
+       {{"puae_model", "A600OG"}, {"puae_kickstart", "aros"}, {"puae_video_standard", "PAL"}},
+       false, {}, false, 1, /*pal_only*/ true},
   };
   return v;
 }
@@ -80,6 +90,7 @@ const char* CoreDll(System s) {
     case System::C16: return "vice_xplus4_libretro.dll";
     case System::Atari8: return "atari800_libretro.dll";
     case System::Spectrum: return "fuse_libretro.dll";
+    case System::Amiga: return "puae_libretro.dll";
   }
   return "";
 }
@@ -87,6 +98,7 @@ const char* CoreDll(System s) {
 std::vector<std::string> ImageExts(System s) {
   if (s == System::Atari8) return {".atr", ".xex", ".atx", ".cas"};
   if (s == System::Spectrum) return {".tzx", ".tap", ".z80", ".sna"};
+  if (s == System::Amiga) return {".adf", ".ipf", ".dms"};
   return {".prg", ".t64", ".d64", ".tap", ""};
 }
 
@@ -311,6 +323,7 @@ const char* SystemName(System s) {
     case System::C16: return "Commodore 16";
     case System::Atari8: return "Atari 8-bit";
     case System::Spectrum: return "ZX Spectrum";
+    case System::Amiga: return "Amiga";
   }
   return "";
 }

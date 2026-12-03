@@ -161,7 +161,7 @@ fs::path SlotPath(const fs::path& userdata, const std::string& game_id, int slot
   return userdata / "states" / game_id / ("slot" + std::to_string(slot) + ".state");
 }
 
-bool Save(const fs::path& path, st::Machine& m, const std::string& game, const std::string& program,
+bool Save(const fs::path& path, cpu::Bus& m, const std::string& game, const std::string& program,
           std::string* error, const Info* picture) {
   const uint64_t t0 = SDL_GetTicksNS();
   Out body;
@@ -169,8 +169,9 @@ bool Save(const fs::path& path, st::Machine& m, const std::string& game, const s
     body.Put(uint32_t(picture->w)), body.Put(uint32_t(picture->h));
     body.Raw(picture->pixels.data(), picture->pixels.size() * 4);
   } else {
-    body.Put(uint32_t(m.FrameWidth())), body.Put(uint32_t(m.FrameHeight()));
-    body.Raw(m.Frame(), size_t(m.FrameWidth()) * size_t(m.FrameHeight()) * 4);
+    const uint32_t black = 0xFF000000u;
+    body.Put(uint32_t(1)), body.Put(uint32_t(1));
+    body.Raw(&black, 4);
   }
   std::vector<uint8_t> machine;
   m.SaveState(&machine);
@@ -204,7 +205,7 @@ bool Save(const fs::path& path, st::Machine& m, const std::string& game, const s
   return true;
 }
 
-bool Load(const fs::path& path, st::Machine& m, const std::string& game, const std::string& program,
+bool Load(const fs::path& path, cpu::Bus& m, const std::string& game, const std::string& program,
           std::string* error) {
   const uint64_t t0 = SDL_GetTicksNS();
   Parsed p;

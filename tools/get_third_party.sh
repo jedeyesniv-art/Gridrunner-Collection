@@ -15,6 +15,8 @@
 #   third_party/grpp           Frogacuda/Gridrunner-Enhanced-Edition @ 5e7a8f98 (release 1.2.0; its code 0BSD, the
 #                              Llamasoft material and assets reserved - see its LICENSE.txt) + our patches (--edition,
 #                              --default-fullscreen, --quit-on-close, desktop GL on Proton), branch llamasoft-grpp - Gridrunner++ (tools/build_grpp.bat)
+#   third_party/libretro-uae  libretro/libretro-uae @ f239f064 (GPL-2), unmodified - PUAE, the Amiga: Super Gridrunner
+#                              (Amiga, emulated) as the reference for our own Amiga (its built-in AROS Kickstart)
 #   third_party/musashi        kstenerud/Musashi @ 313ebf1b (MIT-style), unmodified - the 68000 for sgr.exe (Super
 #                              Gridrunner; our m68kconf.h in src/sgr/musashi, as Llamasoft on the Atari's)
 #   third_party/touchhle       jedeyesniv-art/MinotaurProjectRemastered-touchHLE @ 92fe9f2a (MPL-2.0; its vendor/
@@ -48,6 +50,7 @@ fetch_at "$TP/fuse-libretro" https://github.com/libretro/fuse-libretro e997e2bc3
   llamasoft-fuse "$TP/patches/fuse-libretro"
 fetch_at "$TP/grpp" https://github.com/Frogacuda/Gridrunner-Enhanced-Edition 5e7a8f985f40e3d7e49d42523eeb9a67818e49b3 \
   llamasoft-grpp "$TP/patches/grpp"
+fetch_at "$TP/libretro-uae" https://github.com/libretro/libretro-uae f239f06419b39829881cd3b4d4511ea4a54df4a3
 fetch_at "$TP/musashi" https://github.com/kstenerud/Musashi 313ebf1bd9f4d0d93341eb5ce21fd8a119e9dbdd
 fetch_at "$TP/touchhle" https://github.com/jedeyesniv-art/MinotaurProjectRemastered-touchHLE 92fe9f2ae193155f996dac00f6d4588b645d7c95
 fetch_at "$ROOT/reference/gridrunner" https://github.com/mwenge/gridrunner 4f6cb5db0dae1aebd6b161f0d1db8b96e27f1581

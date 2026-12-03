@@ -97,9 +97,14 @@ target_compile_definitions(musashi PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(musashi PRIVATE -w)
 add_executable(sgr WIN32 src/sgr/sgr_main.cpp src/sgr/machine.cpp src/sgr/cpu_musashi.cpp src/sgr/ym2149.cpp
                src/sgr/disk.cpp src/sgr/savestate.cpp src/sgr/log.cpp src/sgr/crash.cpp src/sgr/gridrunner.cpp
-               src/sgr/remaster.cpp src/sgr/remaster_grid.cpp src/sgr/rumble.cpp src/sgr/sgr_pad.cpp)
+               src/sgr/remaster.cpp src/sgr/remaster_grid.cpp src/sgr/rumble.cpp src/sgr/sgr_pad.cpp
+               src/sgr/amiga.cpp src/unzip.cpp)
 target_include_directories(sgr PRIVATE src/sgr)
-target_link_libraries(sgr PRIVATE common musashi dbghelp winmm)
+target_link_libraries(sgr PRIVATE common musashi zlib_inflate dbghelp winmm)
+# The Amiga machine (src/sgr/amiga.*), headless test driver.
+add_executable(amiga_test src/sgr/amiga_test.cpp src/sgr/amiga.cpp src/sgr/cpu_musashi.cpp src/unzip.cpp)
+target_include_directories(amiga_test PRIVATE src/sgr src)
+target_link_libraries(amiga_test PRIVATE musashi zlib_inflate)
 # Minotaur Arcade Volume 1 (Gridrunner 2018, Steam): the owner's two fixes, copied next to MinotaurArcade.exe by the
 # launcher before Steam starts it (as the Tempest Collection's Steam helpers). Sources from C:\Completed
 # Projects\MinotaurArcade4K (src/ma/README.txt): d3d11.dll (DirectX 11 version: every display mode listed - 4K -, the

@@ -75,9 +75,9 @@ inline void AddSeg(Track& t, const Seg& s) {
 }
 
 // The thing's cell at `clock` (live false: not in play); first_step: frames a step takes until measured; unit: pixels
-// a step of x / y (8: cells).
+// a step of x / y (8: cells); known_step > 0: frames this step's glide takes, known by the caller (not measured).
 inline void Observe(Track& t, bool live, int x, int y, double clock, double first_step, const Lead* lead = nullptr,
-                    int unit = 8) {
+                    int unit = 8, double known_step = 0) {
   if (!live) { t.live = false; return; }
   if (!t.live || t.unit != unit) {   // new in play: placed where it is
     t = Track{};
@@ -101,7 +101,8 @@ inline void Observe(Track& t, bool live, int x, int y, double clock, double firs
   } else {
     // steady stepping: the glide takes as long as the steps do (a long pause doesn't count)
     const double gap = clock - t.last_step;
-    if (t.last_step >= 0 && gap > 0.05 && gap < t.step * 2.5) t.step = t.step * 0.6 + gap * 0.4;
+    if (known_step > 0) t.step = known_step;
+    else if (t.last_step >= 0 && gap > 0.05 && gap < t.step * 2.5) t.step = t.step * 0.6 + gap * 0.4;
     PosAt(t, clock, &s.sx, &s.sy);   // from wherever it shows now
     s.dur = t.step;
     t.dx = x - t.cx;

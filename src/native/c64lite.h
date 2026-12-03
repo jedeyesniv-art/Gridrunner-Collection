@@ -72,6 +72,11 @@ uint32_t Rgb(int color);   // the palette
 // ... and one character at any pixel of the screen area (x, y from the screen's top left; may be off the cells),
 // its set pixels only.
 void DrawGlyph(lr::Frame& out, int x, int y, uint8_t ch, uint8_t col);
+// ... the same in a finer picture (out.scale pixels a machine pixel each way): at fractional x, y (machine pixels).
+void DrawGlyphFine(lr::Frame& out, float x, float y, uint8_t ch, uint8_t col);
+// The registers picture row py was drawn with ($D016 $D018 $D020 $D021 $D022 $D023: k 0..5, as the last frame had them
+// on its raster line).
+uint8_t RowReg(int py, int k);
 // As vic20lite: a routine whose CPU time doesn't count (0: none), the pass clock (pc 0: off) and the pass log (tests).
 // Machine time - the frame's budget, the CIAs, the sound's timing, the raster - is the CPU's cycles less a free
 // routine's, or under the pass clock a pass's even share of the GAME's work plus the IRQs' real time (the KERNAL's
@@ -80,6 +85,9 @@ void SetFreeRoutine(uint16_t pc);
 // follow: a pass's share is the mean of the last 384 passes' own cycles (cycles: the start), not fixed - the game's
 // own speed kept whatever it's doing (busy: slower, as the machine), the passes evened within it.
 void SetPassClock(uint16_t pc, int cycles, bool follow = false);
+// Where the game leaves its main loop (0: none): a pass reaching it is out at once - its time from there real (else
+// only after kPassOut cycles; following, that's long enough for the game's own longest passes).
+void SetPassExit(uint16_t pc);
 // (the log's cycles: the game's own - the IRQs' and a free routine's left out)
 void SetPassLog(uint16_t pc, void (*log)(uint32_t cpu_cycles, uint32_t frame));
 

@@ -38,5 +38,8 @@ void Render(lr::Frame& out, double clock);       // the picture at `clock` (c64l
 void SetPilot(bool on, float vx, float vy);
 // The stick read for the picture about to be drawn, and the lead (as vr16view::SetLive).
 void SetLive(bool on, float vx, float vy, double lead);
+// The picture `scale` times finer (the dots and everything moving at fractions of a pixel; the CRT takes it as a
+// supersampled picture) - 1: the machine's.
+void SetFine(int scale);
 
 }  // namespace vr64view

@@ -33,6 +33,12 @@
   Next: the owner's
   pad test of both; an Amiga box scan for its panel if the owner has one.
 
+## Voidrunner C64 enemies and background (2026-12-03, committed; owner: "much smoother")
+- Even pace fixed (enemies ran ~12% fast and stepped early / late by turns), enemy glides last their real step (were
+  slide-stop-slide), enemies drawn from their last-seen glyph through a frame or two, the background's dots glide in
+  a 4x picture (NOTES "Voidrunner C64 enemies and background"). Next maybe the same for the C16
+  (vr16_view / c16lite have the same kPassOut and glide guess).
+
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only
    the zappers glide), grid stick, even pace, its own run-ahead 1, save states. Owner: "much better but still a little

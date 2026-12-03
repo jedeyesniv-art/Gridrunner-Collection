@@ -147,8 +147,9 @@ uint16_t NativeFreeRoutine(const Version& v) {
 }
 
 constexpr int kVr16Pass = 205;   // (the pass log: 209 cycles a pass on average over busy PAL play, 199 NTSC; median 98)
-bool NativePassClock(const Version& v, uint16_t* pc, int* cycles, bool* follow) {
+bool NativePassClock(const Version& v, uint16_t* pc, int* cycles, bool* follow, uint16_t* exit) {
   if (follow) *follow = false;
+  if (exit) *exit = 0;
   // Gridrunner VIC-20 (the HES cart): the main loop at $A208 (9 JSRs, JMP $AF57 -> JSR $AF2C, JMP $A208). Measured
   // over 5000 frames of busy play, the laser's redraw free: 216 cycles a pass typically, 228 on average (74 passes an
   // NTSC frame, 97 a PAL one) - 1 in 100 over 900, some 3,600 - 14,000.
@@ -193,11 +194,14 @@ bool NativePassClock(const Version& v, uint16_t* pc, int* cycles, bool* follow) 
   // check). Very uneven: median 98 cycles a pass, 1 in 100 over 2,300 (the enemy batch: up to 15,948), 1 to 80
   // passes a frame. A pass's cost follows how much is alive (2 to 3 times over a game), so no one share fits: a
   // fixed one ran busy play 13-17% fast or slow by seed. The share follows the game (c64lite: the mean of the last
-  // 384 passes, starting at 222) - the original's speed, busy or not, evenly paced.
+  // 384 passes, starting at 222) - the original's speed, busy or not, evenly paced. The enemy batch passes reach
+  // ~25,000 cycles (every 288 passes in a full field) - all in the share (c64lite: following, a pass is out of the
+  // loop only past 60,000 cycles or at the exit, $6361: the life's or level's end - its time real from there).
   if (std::string(v.id) == "voidrunner_c64_native") {
     *pc = 0x6350;
     *cycles = 222;
     if (follow) *follow = true;
+    if (exit) *exit = 0x6361;
     return true;
   }
   // Voidrunner C16 (the original the C64 one converts): its main loop $3310 (the same 4 JSRs - ships every 96 passes,

@@ -671,6 +671,32 @@ sections in the order the work was done.
   moves from light / resting readings only (stick never past 0.5 in the 10 frames before) 5 -> 2 (both 0.47-0.48
   pushes: nudges). Nudges 0.45 / 0.55 / 0.5 down / -0.6 up for 2 frames = one cell; 0.3 down held 20 frames: still.
   Open: a steady +0.52 held 32 frames (f1764) still moves the ship - deliberate or a thumb? ask if it recurs.
+- Voidrunner C64 enemies and background (2026-12-03, owner: the background "appears low framerate"; enemies "stiff,
+  sometimes they flash, sometimes they appear to jerk or stutter"). Four changes, measured headless:
+  (1) Pace: every 288 passes in a full field an enemy batch pass runs ~16,000-25,000 cycles; c64lite's kPassOut
+  (16,000) took it for "out of the main loop" and ran the rest at real time (~0.6 frame) - the 144 passes between
+  two enemy steps took 2.9 / 3.7 frames alternately, and even pace ran the field ~12% fast. Following (Voidrunner
+  C64 only) the cut-off is now 60,000 and the pass exit ($6361, games8 NativePassClock exit -> c64lite::SetPassExit:
+  the loop's way out to a death / level end) ends a pass at once. Common enemy: a step every 4.14 frames (original
+  pace 4.15, before 3.70); GR / Matrix C64 pictures byte-identical, Voidrunner Enhanced off byte-identical.
+  (2) Glides: enemy steps are exact in passes (144 for types 2 / 8, 96 for 13 / 14 / 3), but the glide's guess
+  started at 1.3 frames and a 4-frame gap was over its 2.5x limit, never learned: glides of 1.3 frames then ~3
+  frames still (gap - glide median +2.85). vr64_view EnemyStep: passes a step by type x frames a pass (mean over
+  ~384 passes) x 1.06 (glide::Observe known_step); gap - glide now -0.17 .. +0.23 frames.
+  (3) Drawing: real one-frame vanishings were rare (~15 in 2,100 pictures: a hit erases the enemy a frame before our
+  gliding shot gets there; most "hidden" slots are parked ones never on screen, or two enemies in one cell). Each
+  enemy keeps its last-seen glyph (Look) and is drawn from it up to 2 frames while its cell doesn't show it; never
+  seen = never drawn.
+  (4) Dots: the star pattern is a 32 x 32 px tile (characters $0F-$1E) the frame IRQ ($5C81 -> $4021, effect by
+  $47D6 & 7: $404A levels 0 / 3 / 5, $4201 1 / 7 (+ mirrored $42B8 4), $4263 2 (+ mirrored $42AC 6)) clears and
+  plots up to 16 dots into ($4311: 16 x 16 grid, multicolour value 1 = $D022, 2 x 2 px) - stepped once a frame at
+  most, $4201 every other frame. vr64_view reads the dots back when the tile changes (only if it holds nothing but
+  dots), matches each to its last place (<= 1 cell, wrapping, unwrapped coordinates), glides them (glide tracks,
+  unit 2 px); the tile's cells drawn with an empty character, the dots drawn in a 4x picture (SetFine(4), as Matrix
+  C16; tests --set=test_fine=4) - and every glyph now at quarter pixels (c64lite::DrawGlyphFine). Measured at 4
+  pictures a frame: dots move 0-2 fine px a picture (level 1), 1 (level 2, every other frame), 0-2 ($4263: 5 pops in
+  ~2,800 - dots meeting). Left to see with a pad: run-ahead's corrections on enemies; enemies in a chain stepping a
+  batch apart look bunched mid-glide (true to the timing).
 
 ## Native Matrix C16 (2026-12-02, owner: Jeff called the C16 Matrix the best version in an old newsletter)
 - matrix_c16_native ("Matrix (C16 / Plus/4, enhanced)"): matrix-c16.zip's matrix.prg (Aaron Liddiment's 1986

@@ -34,6 +34,44 @@ glide::Track g_ship_from[kShips];
 bool g_ship_from_on = false;
 double g_ship_back = 0;
 double g_shown_clock = -1;
+// The enemies' cadence (EnemyStep; in the snapshots): passes a step by type, the pass of each enemy's last step, and
+// the frames a pass takes.
+struct Cadence {
+  uint16_t passes[16] = {};
+  uint32_t last[kEnemies] = {};
+  double frames_per_pass = 1.0 / 38, last_clock = -1;
+};
+Cadence g_cadence;
+// Each enemy's glyph as last seen on screen at its cell (Render; display state): drawn from it for up to kLookHold
+// frames while the cell doesn't show it.
+struct Look {
+  uint8_t ch = 0, col = 0;
+  double seen = -1;
+};
+Look g_look[kEnemies];
+constexpr double kLookHold = 2.0;
+
+// The background's moving dots. The star pattern is a 32 x 32 pixel tile - characters $0F..$1E, 4 x 4 of them
+// (StarChar) - into which the frame's IRQ ($5C81 -> $4021: one of three effects by level, $47D6 & 7) plots a few dots
+// on a 16 x 16 grid ($4311: a multicolour pixel, colour $D022, two lines tall - 2 x 2 pixels), clearing it first. The
+// game steps them once a frame at most ($4201's: every other), so they moved at 50 / 25 Hz in 2-pixel jumps. Smooth
+// look: the dots read back from the tile whenever it changes, each matched to the dot it was (the nearest, a step of
+// one grid cell at most - the tile wraps), and glided like everything else; the tile's characters drawn empty and
+// the dots drawn at their glide's position in a finer picture (SetFine). Coordinates unwrapped (a dot leaving one
+// side comes in at the other, as itself); kept near 0 by whole tiles. In the snapshots.
+constexpr int kDots = 32;
+constexpr uint16_t kTile = 0x2078;   // characters $0F..$1E at $2000
+struct DotField {
+  uint8_t bits[128] = {};
+  bool have = false, ok = false;   // ok: the tile holds only dots (else the game's tile is drawn as it is)
+  bool live[kDots] = {};
+  int ux[kDots] = {}, uy[kDots] = {};
+  double last_change = -1, step = 1.0;
+};
+DotField g_dots;
+glide::Track g_dot_tracks[kDots];
+int g_fine = 1;
+
 
 // Direct ship control (see vr64_view.h): the pilot's state, plain data (in the snapshots with the tracks).
 constexpr uint16_t kJoyRead = 0x6792;   // the mover's LDA $5FBA (AD BA 5F) -> LDA #dirs (A9 xx EA)
@@ -267,12 +305,119 @@ bool CellOf(int i, int* x, int* y) {
   return true;
 }
 
+// The enemies' glides last as long as their steps really take. Each type steps every so many passes, exactly (its
+// behaviour's timer counts the enemy batches, every 48 passes: 144 for most, 96 for the quick ones), but measured in
+// time the steps were too uneven to learn from (and a learned 4-frame step was never reached from the first guess:
+// the glides took 1.3 frames and the enemies then sat ~3 - slide, stop, slide). So: passes a step, by type (learned
+// from any enemy of it), times the frames a pass takes now (the mean over the last ~400 passes).
+double EnemyStep(int k, bool live, int x, int y) {
+  const uint32_t now = c64lite::SyncCount();
+  const int type = c64lite::Ram()[0x43D6 + k] & 15;
+  const glide::Track& t = g_tracks[kFirstEnemy + k];
+  if (!live) return 0;
+  if (!t.live) {   // new in play: counted from here
+    g_cadence.last[k] = now;
+    return 0;
+  }
+  if (x == t.cx && y == t.cy) return 0;
+  const uint32_t passes = now - g_cadence.last[k];
+  g_cadence.last[k] = now;
+  if (passes >= 24 && passes <= 1000) g_cadence.passes[type] = uint16_t(passes);   // (longer: a pause, not a pace)
+  // (6% longer: a step due a little early - the moments jitter +-0.2 frame - cuts the glide short, a touch slower,
+  // instead of one due late stopping it a moment; 0: not known yet - the track's own guess)
+  return g_cadence.passes[type] * g_cadence.frames_per_pass * 1.06;
+}
+
+// The tile's dots (grid cells, 0..15 each way) - false: it holds something else.
+bool TileDots(const uint8_t* b, int* xs, int* ys, int* n) {
+  *n = 0;
+  for (int j = 0; j < 16; ++j)
+    for (int i = 0; i < 16; ++i) {
+      const int a = (j / 4) * 32 + (i / 4) * 8 + (j % 4) * 2;
+      const int v = (b[a] >> (6 - 2 * (i % 4))) & 3, w = (b[a + 1] >> (6 - 2 * (i % 4))) & 3;
+      if (v != w || (v && v != 1)) return false;   // (a dot is pixel value 1, on both its lines)
+      if (v && *n < 256) xs[*n] = i, ys[*n] = j, ++*n;
+    }
+  return true;
+}
+
+void ObserveDots(double clock) {
+  DotField& d = g_dots;
+  const uint8_t* b = c64lite::Ram() + kTile;
+  if (d.have && std::memcmp(b, d.bits, sizeof d.bits) == 0) return;
+  std::memcpy(d.bits, b, sizeof d.bits);
+  int xs[256], ys[256], n = 0;
+  d.ok = TileDots(b, xs, ys, &n);
+  if (!d.ok || n > kDots) {   // (not dots: forget them)
+    d.ok = false;
+    for (int k = 0; k < kDots; ++k) d.live[k] = false, glide::Observe(g_dot_tracks[k], false, 0, 0, clock, 1);
+    d.have = true;
+    return;
+  }
+  if (d.have && d.last_change >= 0) {
+    const double gap = clock - d.last_change;
+    if (gap > 0.3 && gap < 4) d.step = d.step * 0.7 + gap * 0.3;
+  }
+  d.have = true;
+  d.last_change = clock;
+  // match: the nearest first (still, then a cell's step), the tile wrapping
+  struct Pair { int dist, k, m, dx, dy; };
+  Pair pairs[kDots * kDots];
+  int np = 0;
+  for (int k = 0; k < kDots; ++k) {
+    if (!d.live[k]) continue;
+    for (int m = 0; m < n; ++m) {
+      const int dx = ((xs[m] - d.ux[k]) % 16 + 24) % 16 - 8, dy = ((ys[m] - d.uy[k]) % 16 + 24) % 16 - 8;
+      const int dist = std::max(std::abs(dx), std::abs(dy));
+      if (dist <= 1) pairs[np++] = {dist, k, m, dx, dy};
+    }
+  }
+  std::stable_sort(pairs, pairs + np, [](const Pair& a, const Pair& b) { return a.dist < b.dist; });
+  bool kept[kDots] = {}, placed[256] = {};
+  for (int p = 0; p < np; ++p) {
+    const Pair& q = pairs[p];
+    if (kept[q.k] || placed[q.m]) continue;
+    kept[q.k] = placed[q.m] = true;
+    d.ux[q.k] += q.dx;
+    d.uy[q.k] += q.dy;
+    if (std::abs(d.ux[q.k]) > 1024 || std::abs(d.uy[q.k]) > 1024) {   // (back near 0 by whole tiles: placed)
+      d.ux[q.k] = xs[q.m];
+      d.uy[q.k] = ys[q.m];
+      glide::Observe(g_dot_tracks[q.k], false, 0, 0, clock, d.step);
+    }
+    glide::Observe(g_dot_tracks[q.k], true, d.ux[q.k], d.uy[q.k], clock, d.step, nullptr, 2, d.step);
+  }
+  for (int k = 0; k < kDots; ++k)
+    if (d.live[k] && !kept[k]) d.live[k] = false, glide::Observe(g_dot_tracks[k], false, 0, 0, clock, 1);
+  for (int m = 0; m < n; ++m) {   // new ones: where they are
+    if (placed[m]) continue;
+    int k = 0;
+    while (k < kDots && d.live[k]) ++k;
+    if (k == kDots) break;
+    d.live[k] = true;
+    d.ux[k] = xs[m];
+    d.uy[k] = ys[m];
+    glide::Observe(g_dot_tracks[k], false, 0, 0, clock, 1);
+    glide::Observe(g_dot_tracks[k], true, xs[m], ys[m], clock, d.step, nullptr, 2, d.step);
+  }
+}
+
 void Observe(double clock) {
+  ObserveDots(clock);
+  // frames a pass takes: the passes' mean over ~384 (the pass clock's window), IRQs and all
+  if (g_cadence.last_clock >= 0) {
+    const double dt = clock - g_cadence.last_clock;
+    if (dt >= 0 && dt < 2) {   // (not across a jump: a load, a skip)
+      g_cadence.frames_per_pass += (dt - g_cadence.frames_per_pass) / 384;
+    }
+  }
+  g_cadence.last_clock = clock;
   PilotPass(clock);
   for (int i = 0; i < kObjects; ++i) {
     int x = 0, y = 0;
     const bool live = CellOf(i, &x, &y);
-    glide::Observe(g_tracks[i], live, x, y, clock, kFirstStep[KindOf(i)]);
+    glide::Observe(g_tracks[i], live, x, y, clock, kFirstStep[KindOf(i)], nullptr, 8,
+                   KindOf(i) == kEnemy ? EnemyStep(i - kFirstEnemy, live, x, y) : 0.0);
   }
   const uint8_t* m = c64lite::Ram();
   static const glide::Lead kLaserLane{0, 47, 0, 0};
@@ -359,11 +504,66 @@ uint8_t ScreenChar(int cell) { return c64lite::Ram()[kScreen + cell]; }
 uint8_t ScreenColor(int cell) { return uint8_t(c64lite::Peek(uint16_t(0xD800 + cell)) & 0x0F); }
 
 bool g_swap[40 * 25];
+bool g_bg[40 * 25];     // (set by SwapCell: the cell shows the background - its dots drawn by us)
+int g_blank = -1;       // an empty character (the tile's cells drawn with it), -1: the game's tile drawn
 bool SwapCell(int cell, uint8_t* ch, uint8_t* col) {
-  if (cell >= kCells || !g_swap[cell]) return false;
-  *ch = StarChar(cell % kCols, cell / kCols);
+  if (cell >= kCells) return false;
+  const bool bg = g_swap[cell] || *ch == StarChar(cell % kCols, cell / kCols);
+  g_bg[cell] = bg && g_blank >= 0;
+  if (!bg) return false;
+  *ch = g_blank >= 0 ? uint8_t(g_blank) : StarChar(cell % kCols, cell / kCols);
   *col = 8;
   return true;
+}
+
+// The picture made `g_fine` times finer (each pixel a block) - the CRT takes it as a supersampled picture.
+void Finer(lr::Frame& out) {
+  const int S = g_fine, W = int(out.width), H = int(out.height);
+  static std::vector<uint32_t> src;
+  src.swap(out.pixels);
+  out.pixels.resize(size_t(W * S) * size_t(H * S));
+  for (int y = 0; y < H; ++y) {
+    uint32_t* row = &out.pixels[size_t(y * S) * size_t(W * S)];
+    for (int x = 0; x < W; ++x) std::fill(row + x * S, row + x * S + S, src[size_t(y) * W + x]);
+    for (int k = 1; k < S; ++k) std::memcpy(row + size_t(k) * W * S, row, size_t(W * S) * 4);
+  }
+  out.width = unsigned(W * S), out.height = unsigned(H * S), out.scale = unsigned(S);
+}
+
+// The dots at `clock`, in every background cell (the tile repeats: cell (x, y) shows its part x & 3, y & 3).
+void DrawDots(lr::Frame& out, double clock) {
+  const int S = int(std::max(1u, out.scale)), W = int(out.width), H = int(out.height);
+  float dx[kDots], dy[kDots];
+  int nd = 0;
+  for (int k = 0; k < kDots; ++k) {
+    if (!g_dots.live[k] || !g_dot_tracks[k].live) continue;
+    float x = 0, y = 0;
+    glide::PosAt(g_dot_tracks[k], clock, &x, &y);   // (pixels: 2 a grid cell)
+    dx[nd] = x - 32.f * std::floor(x / 32.f);
+    dy[nd] = y - 32.f * std::floor(y / 32.f);
+    ++nd;
+  }
+  if (!nd) return;
+  for (int cell = 0; cell < kCells; ++cell) {
+    if (!g_bg[cell]) continue;
+    const int cx = cell % kCols, cy = cell / kCols, ox = (cx & 3) * 8, oy = (cy & 3) * 8;
+    for (int k = 0; k < nd; ++k)
+      for (int wy = -32; wy <= 32; wy += 32)
+        for (int wx = -32; wx <= 32; wx += 32) {
+          const float x0 = std::max(dx[k] + float(wx), float(ox)), x1 = std::min(dx[k] + float(wx) + 2, float(ox + 8));
+          const float y0 = std::max(dy[k] + float(wy), float(oy)), y1 = std::min(dy[k] + float(wy) + 2, float(oy + 8));
+          if (x0 >= x1 || y0 >= y1) continue;
+          // (the tile's pixels -> the screen's -> fine ones)
+          const float sx = float(c64lite::kScreenX + cx * 8 - ox), sy = float(c64lite::kScreenY + cy * 8 - oy);
+          const int fx0 = int(std::lround((sx + x0) * S)), fx1 = int(std::lround((sx + x1) * S));
+          const int fy0 = int(std::lround((sy + y0) * S)), fy1 = int(std::lround((sy + y1) * S));
+          for (int fy = std::max(fy0, 0); fy < std::min(fy1, H); ++fy) {
+            const uint32_t c = c64lite::Rgb(c64lite::RowReg(fy / S, 4));   // ($D022 on that line)
+            uint32_t* row = &out.pixels[size_t(fy) * W];
+            for (int fx = std::max(fx0, 0); fx < std::min(fx1, W); ++fx) row[fx] = c;
+          }
+        }
+  }
 }
 
 }  // namespace
@@ -388,22 +588,33 @@ void SetLive(bool on, float vx, float vy, double lead) {
 
 void Reset() {
   g_pilot = Pilot{};
+  g_cadence = Cadence{};
+  for (Look& l : g_look) l = Look{};
+  g_dots = DotField{};
+  for (glide::Track& t : g_dot_tracks) t = glide::Track{};
   for (glide::Track& t : g_tracks) t = glide::Track{};
   for (glide::Shown& s : g_shown) s = glide::Shown{};
   g_shown_clock = -1;
 }
 
-// (the tracks, then the pilot)
-constexpr size_t kSnap = sizeof g_tracks + sizeof(Pilot);
+// (the tracks, then the pilot, then the enemies' cadence)
+constexpr size_t kDotsAt = sizeof g_tracks + sizeof(Pilot) + sizeof(Cadence);
+constexpr size_t kSnap = kDotsAt + sizeof(DotField) + sizeof g_dot_tracks;
 void Snapshot(std::vector<uint8_t>& out) {
   out.resize(kSnap);
   std::memcpy(out.data(), g_tracks, sizeof g_tracks);
   std::memcpy(out.data() + sizeof g_tracks, &g_pilot, sizeof(Pilot));
+  std::memcpy(out.data() + sizeof g_tracks + sizeof(Pilot), &g_cadence, sizeof(Cadence));
+  std::memcpy(out.data() + kDotsAt, &g_dots, sizeof(DotField));
+  std::memcpy(out.data() + kDotsAt + sizeof(DotField), g_dot_tracks, sizeof g_dot_tracks);
 }
 void Restore(const std::vector<uint8_t>& in) {
   if (in.size() != kSnap) return;
   std::memcpy(g_tracks, in.data(), sizeof g_tracks);
   std::memcpy(&g_pilot, in.data() + sizeof g_tracks, sizeof(Pilot));
+  std::memcpy(&g_cadence, in.data() + sizeof g_tracks + sizeof(Pilot), sizeof(Cadence));
+  std::memcpy(&g_dots, in.data() + kDotsAt, sizeof(DotField));
+  std::memcpy(g_dot_tracks, in.data() + kDotsAt + sizeof(DotField), sizeof g_dot_tracks);
 }
 
 void SetShipFrom(const std::vector<uint8_t>* tracks, double frames_back) {
@@ -444,12 +655,25 @@ void Render(lr::Frame& out, double clock) {
       draws[nd++] = {i, uint8_t(0xE0 + c64lite::Ram()[0x65A4 + i]), uint8_t(i == 0 ? 5 : 2)};
   for (int i = kFirstShot; i < kObjects; ++i) {
     const glide::Track& t = g_tracks[i];
-    if (!t.live) continue;
+    if (!t.live) {
+      if (KindOf(i) == kEnemy) g_look[i - kFirstEnemy] = Look{};
+      continue;
+    }
     const int cell = t.cy * kCols + t.cx;
     const uint8_t ch = ScreenChar(cell);
-    if (ch == StarChar(t.cx, t.cy) || g_swap[cell]) continue;   // (nothing there as itself: hit, not drawn yet)
+    if (ch == StarChar(t.cx, t.cy) || g_swap[cell]) {   // (nothing there as itself: hit, not drawn yet)
+      // An enemy: as it last looked, for a moment - the game erases one a frame or two before its slot goes (a hit,
+      // as our gliding shot is still on its way), and two in one cell show as one. Never seen on screen (a slot
+      // parked, not in play yet): not drawn.
+      if (KindOf(i) == kEnemy) {
+        const Look& l = g_look[i - kFirstEnemy];
+        if (l.seen >= 0 && clock - l.seen <= kLookHold) draws[nd++] = {i, l.ch, l.col};
+      }
+      continue;
+    }
     g_swap[cell] = true;
     draws[nd++] = {i, ch, ScreenColor(cell)};
+    if (KindOf(i) == kEnemy) g_look[i - kFirstEnemy] = {ch, uint8_t(ScreenColor(cell)), clock};
     // The game moves a thing and draws it in its next cell mid-pass; its position is read at the next pass - at a
     // frame's end the screen may show it a step ahead of its track: the same character next to it, in a cell no
     // tracked thing has, is that (hidden: the glide brings it there)
@@ -461,7 +685,22 @@ void Render(lr::Frame& out, double clock) {
         if (!tracked[c] && ScreenChar(c) == ch) g_swap[c] = true;
       }
   }
+  // the dots ours: the tile's cells drawn with an empty character (found in the set), the dots after
+  g_blank = -1;
+  if (g_dots.have && g_dots.ok) {
+    const uint8_t* set = c64lite::Ram() + 0x2000;
+    for (int c = 0; c < 256 && g_blank < 0; ++c) {
+      if (c >= 0x0F && c <= 0x1E) continue;
+      bool empty = true;
+      for (int y = 0; y < 8 && empty; ++y) empty = set[c * 8 + y] == 0;
+      if (empty) g_blank = c;
+    }
+  }
+  std::fill(std::begin(g_bg), std::end(g_bg), false);
   c64lite::RenderScreen(out, SwapCell, SetUpLaser(clock) ? LineBg : nullptr);
+  out.scale = 1;
+  if (g_fine > 1) Finer(out);
+  if (g_blank >= 0) DrawDots(out, clock);
   // Direct control: the ships at the pilot's position - the lead there, each other ship its cell plus the lead's
   // offset from the lead's cell, turned as the mover turns its steps ($6770 + k: low bits flip up / down and left /
   // right, high bits swap the axes)
@@ -491,8 +730,10 @@ void Render(lr::Frame& out, double clock) {
       x += g_shown[d.i].ox;
       y += g_shown[d.i].oy;
     }
-    c64lite::DrawGlyph(out, int(std::lround(x)), int(std::lround(y)), d.ch, d.col);
+    c64lite::DrawGlyphFine(out, x, y, d.ch, d.col);
   }
 }
+
+void SetFine(int scale) { g_fine = std::clamp(scale, 1, 8); }
 
 }  // namespace vr64view

@@ -2,6 +2,7 @@
 #include "c64lite.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -90,7 +91,13 @@ uint16_t g_free_pc = 0, g_pass_pc = 0, g_log_pc = 0;
 int g_pass_cycles = 0;
 bool g_pass_follow = false;
 constexpr int kPassHist = 384;           // (following: the passes averaged - a whole number of the game's work cycles)
-constexpr int kPassOut = 16000;          // CPU cycles without a pass: out of the main loop
+// CPU cycles without a pass: out of the main loop (the time from there on is real - a fixed share's games: Matrix's
+// death runs out of the loop). Following (Voidrunner C64): its long passes are the game's own - the enemy batch passes
+// reach ~25000 every 288 passes; cut off at 16000 they ran at real time (~0.6 frame), made alternate enemy steps
+// early / late and played ~13% fast - so they go in the share, and the pass exit (SetPassExit: where the game leaves
+// its loop - a death, a level's end) says it's out at once. (The history ring is uint16_t: under 65536.)
+constexpr int kPassOut = 16000, kPassOutFollow = 60000;
+uint16_t g_pass_exit = 0;
 void (*g_log)(uint32_t, uint32_t) = nullptr;
 uint32_t g_log_cycles = 0;
 
@@ -556,7 +563,7 @@ void RunFrame() {
     int d = n;
     if (g_pass_pc && g.pass_on && !g.in_irq) {
       g.pass_real += n;
-      if (g.pass_real > kPassOut) {
+      if (g.pass_real > (g_pass_follow ? kPassOutFollow : kPassOut)) {
         g.pass_on = false;
       } else {
         const uint64_t to = g.pass_mt + uint64_t(std::min(g.pass_real, PassShare()));
@@ -564,6 +571,7 @@ void RunFrame() {
       }
     }
     advance(d);
+    if (g_pass_exit && g.pass_on && !g.in_irq && g.cpu.pc == g_pass_exit) g.pass_on = false;   // (out of the loop)
     if (g.in_irq) {
       if (g.cpu.s > g.irq_sp) g.in_irq = false;   // (its RTI)
       if (g.pass_on) g.pass_mt += uint64_t(d);     // (the pass's share doesn't pay for it)
@@ -641,6 +649,7 @@ void SetPassClock(uint16_t pc, int cycles, bool follow) {
   g_pass_cycles = cycles;
   g_pass_follow = follow;
 }
+void SetPassExit(uint16_t pc) { g_pass_exit = pc; }
 void SetPassLog(uint16_t pc, void (*log)(uint32_t, uint32_t)) {
   g_log_pc = log ? pc : 0;
   g_log = log;
@@ -681,6 +690,40 @@ void DrawGlyph(lr::Frame& out, int x0, int y0, uint8_t ch, uint8_t cl) {
     }
   }
 }
+void DrawGlyphFine(lr::Frame& out, float x0, float y0, uint8_t ch, uint8_t cl) {
+  const int S = int(std::max(1u, out.scale));
+  const uint8_t d018 = g.vic[0x18], d016 = g.vic[0x16];
+  const uint16_t chars = uint16_t(((d018 >> 1) & 7) * 0x800);
+  const bool multi = (d016 & 0x10) != 0 && (cl & 8);
+  const uint32_t pal[4] = {0, kPalette[g.vic[0x22] & 15], kPalette[g.vic[0x23] & 15], kPalette[cl & 7]};
+  // (the glyph's fine origin, rounded once: every machine pixel of it S fine ones)
+  const int fx0 = int(std::lround((kScreenX + double(x0)) * S)), fy0 = int(std::lround((kScreenY + double(y0)) * S));
+  const int W = int(out.width), H = int(out.height);
+  for (int y = 0; y < 8; ++y) {
+    const uint8_t bits = VicRead(uint16_t(chars + ch * 8 + y));
+    if (!bits) continue;
+    for (int x = 0; x < 8; ++x) {
+      uint32_t c = 0;
+      if (multi) {
+        const int v = (bits >> (6 - (x & ~1))) & 3;
+        if (!v) continue;
+        c = pal[v];
+      } else {
+        if (!(bits & (0x80 >> x))) continue;
+        c = kPalette[cl & 15];
+      }
+      for (int sy = 0; sy < S; ++sy) {
+        const int py = fy0 + y * S + sy;
+        if (py < 0 || py >= H) continue;
+        for (int sx = 0; sx < S; ++sx) {
+          const int px = fx0 + x * S + sx;
+          if (px >= 0 && px < W) out.pixels[size_t(py) * W + px] = c;
+        }
+      }
+    }
+  }
+}
+uint8_t RowReg(int py, int k) { return RowRegs(py)[k]; }
 const Timing& Time() { return g_time; }
 const lr::Frame& LastFrame() { return g_frame; }
 uint8_t Peek(uint16_t a) { return (a >= 0xD800 && a < 0xDC00) ? g.color[a & 0x3FF] : g.ram[a]; }

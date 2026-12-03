@@ -175,9 +175,10 @@ struct Ops {
   uint8_t* (*ram_w)();   // (nullptr: no pokes)
   uint16_t ram_mask;
   void (*set_pass_log)(uint16_t pc, void (*log)(uint32_t, uint32_t));
+  void (*set_pass_exit)(uint16_t pc) = nullptr;   // (c64lite only)
 };
 const Ops kOpsC64{c64lite::SetPassClock, c64lite::SetFreeRoutine, c64lite::SyncCount, c64lite::SyncSid,
-                  c64lite::RamW, 0xFFFF, c64lite::SetPassLog};
+                  c64lite::RamW, 0xFFFF, c64lite::SetPassLog, c64lite::SetPassExit};
 const Ops kOpsVic20{[](uint16_t pc, int cycles, bool) { vic20lite::SetPassClock(pc, cycles); },
                     vic20lite::SetFreeRoutine, [] { return uint32_t(0); }, [] {}, nullptr, 0,
                     vic20lite::SetPassLog};
@@ -381,12 +382,14 @@ void RunFrame() {
     uint16_t pc = 0;
     int cycles = 0;
     bool follow = false;
+    uint16_t exit = 0;
     const bool even = Enhanced() && settings::Str("pace", "even") != "original" &&
-                      games8::NativePassClock(*g_ver, &pc, &cycles, &follow);
+                      games8::NativePassClock(*g_ver, &pc, &cycles, &follow, &exit);
     // (the even pace always keeps the laser's redraw free: a pass that long would leave the clock)
     const uint16_t free_pc = !even && (!Enhanced() || settings::Str("laser_slowdown", "removed") == "original")
                                  ? 0 : games8::NativeFreeRoutine(*g_ver);
     g_m->ops->set_pass_clock(even ? pc : 0, cycles, follow);
+    if (g_m->ops->set_pass_exit) g_m->ops->set_pass_exit(even ? exit : 0);
     g_m->ops->set_free_routine(free_pc);
   }
   if (g_native) {
@@ -1582,6 +1585,7 @@ int main(int argc, char** argv) {
       for (auto& s : savestates)
         if (s.frame == f && !SaveStateFile(s.path)) std::fprintf(stderr, "savestate %s failed\n", s.path.c_str());
       mxview::SetFine(int(settings::Num("test_fine", 1)));   // (tests: --set=test_fine=4 = the CRT off's picture)
+      vr64view::SetFine(int(settings::Num("test_fine", 1)));
       for (auto& s : shots)
         if (s.frame == f && !WriteBmp(s.path, emu::Picture(1.0))) std::fprintf(stderr, "shot %s failed\n", s.path.c_str());
       if (f >= pdump0 && f <= pdump1) {
@@ -1819,6 +1823,7 @@ int main(int argc, char** argv) {
     // Matrix C16's picture 4x finer: its scrolling grid solid at quarter pixels (the CRT takes it as a supersampled
     // picture; the same picture whatever the CRT setting - mx_view.cpp).
     mxview::SetFine(4);
+    vr64view::SetFine(4);   // (Voidrunner C64: its dots and glides at quarter pixels)
     const lr::Frame& whole = emu::Picture(alpha);
     const int sc = int(std::max(1u, whole.scale));
     // the border option follows the fill setting as it changes (the cores take it on their next frame)

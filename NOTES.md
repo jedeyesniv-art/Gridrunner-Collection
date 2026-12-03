@@ -571,6 +571,18 @@ sections in the order the work was done.
   games run but have no menu of ours on the Deck (Steam's own Exit game).
 - Owner (2026-12-01): Super Gridrunner plays well on the pad (checked). Starting Gridrunner 2018 straight into
   Gridrunner: not wanted - dropped.
+- Add to Steam (2026-12-03): the launcher's Y (keyboard S), as the Tempest Collection's (src/steam_shortcut.* copied
+  from C:\Tempest2k, comments only changed). Not in Steam: Steam must be closed to add to shortcuts.vdf (it keeps the
+  list in memory and writes it on exit) - "press Y again", steam.exe -shutdown (waits up to 40 s), the entry
+  ("Gridrunner Collection", icon steam_art\icon_256.png - the exe has no icon yet), the art, Steam started again; the
+  old file kept as shortcuts.vdf.bak. In Steam already (on the Deck always): Y writes the art again. Hint: "Y  ADD TO
+  STEAM" / "Y  STEAM ART" (none without a Steam account or steam_art). Art: tools/steam_art.py -> art\steam\ (not in
+  git; the package makes it if missing) -> steam_art\: capsule 600x900, wide 920x430, hero 1920x620 (no text), logo,
+  icon (the wide capsule: each game's own ship over its cover, art\ships\ - README there). Title = Gridrunner iOS's title-screen GRIDRUNNER (owner's pick) read back cell for cell from the owner's 4K
+  capture (pitch 9.87 x 13.29 px, four colours), COLLECTION built from its letters in red - see the tool's notes.
+  Tested on a fake Steam (LAUNCHER_NO_REGISTRY=1, STEAM_COMPAT_CLIENT_INSTALL_PATH=<folder with userdata\1\config>,
+  LAUNCHER_STEAM_NOT_RUNNING=1, --steam-button) with a COPY of the owner's shortcuts.vdf: 16 entries -> 17, ours
+  last, app id = the grid files' names; a second press finds it and writes the art; the real file untouched.
 ## Native Voidrunner C16 (2026-12-01, owner: reviews say the C16 one "looks better but runs worse")
 - Measured in VICE (busy play, $373B = the ship mover's pass count): the free-running main loop ($3310) gets 1 to 95
   passes a PAL frame (median 57; neighbours 16 / 92), 1 to 67 NTSC - a pass's cost follows its work (enemies every

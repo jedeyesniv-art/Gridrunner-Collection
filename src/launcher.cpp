@@ -20,7 +20,10 @@
 // steam:// links instead of opening them. --game-menu-at=S: a hosted game's menu (Gridrunner iOS) opens S seconds
 // after it starts; with --shot the menu is saved after 60 frames and "Return to launcher" chosen (environment
 // LAUNCHER_GAME_MENU_ACTION=resume / restart: that instead).
-// Keys: Left / Right choose, Up / Down the version, Enter / A start, F11 fullscreen, Esc / Back settings, B quit.
+// --steam-button presses Y at start (logs the result); LAUNCHER_STEAM_NOT_RUNNING=1 never closes the real Steam.
+// Keys: Left / Right choose, Up / Down the version, Enter / A start, Y (keyboard S) add to Steam with its library
+// art (Steam is closed for it and started again; in Steam already: the art again), F11 fullscreen, Esc / Back
+// settings, B quit.
 #include <SDL3/SDL.h>
 
 #include <cstdarg>
@@ -37,6 +40,7 @@
 #include <vector>
 
 #include "games8.h"
+#include "steam_shortcut.h"
 #include "launcher_sound.h"
 #include "launcher_view.h"
 #include "menu.h"
@@ -415,6 +419,7 @@ int main(int argc, char** argv) {
   std::string shot, autostart;
   int select_arg = -1, menu_test = 0, more_test = -1;
   double game_menu_at = -1;   // tests: the hosted game's menu opens this many seconds after it starts
+  bool steam_button_arg = false;   // --steam-button: press Y (add to Steam / its art) at start (tests)
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a.rfind("--shot=", 0) == 0) shot = a.substr(7);
@@ -425,6 +430,7 @@ int main(int argc, char** argv) {
     else if (a.rfind("--more=", 0) == 0) more_test = std::atoi(a.c_str() + 7);
     else if (a.rfind("--version=", 0) == 0) g_version_test = std::atoi(a.c_str() + 10);
     else if (a.rfind("--game-menu-at=", 0) == 0) game_menu_at = std::atof(a.c_str() + 15);
+    else if (a == "--steam-button") steam_button_arg = true;
   }
   SetProcessDPIAware();
   // The pad in the background too: Back over a game with our menu hosted here (Gridrunner iOS); the Deck's Steam
@@ -622,6 +628,83 @@ int main(int argc, char** argv) {
     else if (!SDL_OpenURL(url.c_str())) { more_msg = "could not open " + url; return; }
     more_msg = m.app ? "opening the Steam page..." : "opening the project page...";
   };
+
+  // ---- Add to Steam (Y; keyboard S): this program as a non-Steam game, with its library art (steam_art\ next to it,
+  // else the repo's art\steam - tools/steam_art.py). Steam keeps its shortcuts in memory and writes them back on
+  // exit, so a new one is only written with Steam closed: it is closed (asked first: press Y again) and started
+  // again. In Steam already (always on the Deck, which runs it from Steam): Y writes the art again. As the Tempest
+  // Collection's launcher (steam_shortcut.cpp from there). ----
+  wchar_t self_buf[MAX_PATH] = {};
+  GetModuleFileNameW(nullptr, self_buf, MAX_PATH);
+  const fs::path self_exe(self_buf);
+  const fs::path steam_art = fs::exists(base / "steam_art") ? base / "steam_art" : base / ".." / "art" / "steam";
+  steamsc::Shortcut shortcut;
+  uint64_t steam_confirm_until = 0;   // "press Y again" (Steam is running and has to close)
+  auto refresh_steam = [&] {
+    shortcut = steamsc::Find(lwin::SteamRoots(), self_exe.filename().wstring());
+    std::string hint;
+    if (!shortcut.config.empty() && fs::exists(steam_art)) {
+      if (shortcut.found) hint = "Y  STEAM ART";
+      else if (!lwin::UnderWine()) hint = "Y  ADD TO STEAM";
+    }
+    lview::SetExtraHint(hint);
+  };
+  refresh_steam();
+  auto steam_button = [&] {
+    message.clear();
+    if (shortcut.config.empty()) { message = "Steam not found"; return; }
+    if (!fs::exists(steam_art)) { message = "no steam_art folder next to the launcher"; return; }
+    if (shortcut.found) {   // in Steam already: the art only (Steam may run)
+      const std::string err = steamsc::WriteArt(shortcut, steam_art);
+      message = err.empty() ? "Steam art set - Steam shows it after a restart" : err;
+      return;
+    }
+    if (lwin::UnderWine()) {   // the Deck: it runs from Steam, so it is in there under another name or account
+      message = "add GridrunnerCollection.exe to Steam in desktop mode";
+      return;
+    }
+    const fs::path steam_exe = lwin::SteamExePath();
+    bool reopen = false;
+    HANDLE running_steam = std::getenv("LAUNCHER_STEAM_NOT_RUNNING") ? nullptr : lwin::FindProcess(L"steam.exe");
+    if (HANDLE h = running_steam) {   // Steam keeps the list in memory: it has to close first
+      CloseHandle(h);
+      const uint64_t now = SDL_GetTicksNS();
+      if (now > steam_confirm_until) {
+        steam_confirm_until = now + 6000000000ull;
+        message = "Steam closes for a moment to add it - press Y again";
+        return;
+      }
+      steam_confirm_until = 0;
+      if (steam_exe.empty() || !lwin::RunDetached(steam_exe, L"-shutdown")) { message = "could not close Steam"; return; }
+      const uint64_t t0 = SDL_GetTicksNS();
+      bool closed = false;
+      while (SDL_GetTicksNS() - t0 < 40000000000ull) {   // up to 40 s
+        lview::DrawStarting(ren, -1, "CLOSING STEAM...");
+        SDL_RenderPresent(ren);
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {}
+        SDL_Delay(250);
+        HANDLE s = lwin::FindProcess(L"steam.exe");
+        if (!s) { closed = true; break; }
+        CloseHandle(s);
+      }
+      if (!closed) { message = "Steam did not close - try again with Steam closed"; return; }
+      SDL_Delay(1000);   // (its last writes)
+      reopen = true;
+    }
+    const fs::path icon = steam_art / "icon_256.png";
+    std::string err = steamsc::Add(shortcut, "Gridrunner Collection", self_exe, fs::exists(icon) ? icon : self_exe);
+    if (err.empty()) err = steamsc::WriteArt(shortcut, steam_art);
+    if (reopen && !steam_exe.empty()) lwin::RunDetached(steam_exe, L"");
+    message = err.empty() ? "added to Steam as Gridrunner Collection" : err;
+    Note("steam: %s\n", message.c_str());
+    refresh_steam();
+  };
+
+  if (steam_button_arg) {
+    steam_button();
+    std::fprintf(stderr, "steam button: %s\n", message.c_str());
+  }
 
   int pending = -1, pending_version = -1;   // started once the start warp has played
   auto go = [&](int i, int version) {
@@ -1125,6 +1208,7 @@ int main(int argc, char** argv) {
         if (b == SDL_GAMEPAD_BUTTON_BACK && pending < 0) menu::Open();
         if (b == SDL_GAMEPAD_BUTTON_EAST) running = false;
         if (sc == SDL_SCANCODE_F11) toggle_fullscreen();
+        if ((b == SDL_GAMEPAD_BUTTON_NORTH || sc == SDL_SCANCODE_S) && pending < 0) steam_button();
       }
     }
 

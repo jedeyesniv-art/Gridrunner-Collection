@@ -30,7 +30,8 @@
 2. Release prep: licence notices for the outside code (Musashi, touchHLE (MPL-2.0), Frogacuda's code (0BSD), reSID /
    VICE (GPL-2) - retro8.exe is GPL; AltirraOS in retro8 (its notice kept: "Copyright (C) 2008-2018 Avery Lee",
    permissive)); a README with Frogacuda's credit and link; decide the repo's licence.
-3. Launcher polish left from phase 1: sounds, program icon, "add to Steam" + Steam library art.
+3. Launcher polish left from phase 1: sounds, program icon (steam_art's icon_256 could be it). ("Add to Steam" + its
+   library art: done 2026-12-03 - owner to try it for real.)
 4. Emulated versions' polish: owner pad test (deadzone, 8-way feel); the Start button's key per version; even-loudness
    gain for retro8 (volume.cpp has none yet).
 5. Per-game profile clean-up (main loop, pass cost, free routines, player position, renderer as one table) - six

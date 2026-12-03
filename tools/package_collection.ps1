@@ -11,6 +11,7 @@
 #   grios\                     Gridrunner iOS (Minotaur Project Remastered's touchHLE exe; writes its saves beside it)
 #   ma\  grrev\                the Steam helpers the launcher copies next to Gridrunner 2018 / Gridrunner Revolution
 #   art\                       the launcher's covers and MORE LLAMASOFT pictures
+#   steam_art\                 the Steam library art the launcher's Y (add to Steam) uses (tools\steam_art.py)
 #   game\                      the game images (hard links to the repo's: no second copy on this disk)
 #   userdata\                  settings, saves and save states - the play folder's OWN, never overwritten: only files
 #                              it lacks come from build\userdata (settings ones start fullscreen)
@@ -64,6 +65,16 @@ Copy-Item (Join-Path $build "grrev\d3d9.dll") (Join-Path $dist "grrev")
 
 # The launcher's art: covers (tools\make_covers.py) + MORE LLAMASOFT (tools\more_art.py).
 Get-ChildItem (Join-Path $repo "art\panels") -Filter "*.png" | Copy-Item -Destination (Join-Path $dist "art")
+# Steam library art for the launcher's "add to Steam" (tools\steam_art.py -> art\steam\, not in git).
+$steamart = Join-Path $repo "art\steam"
+if (-not (Test-Path $steamart)) { & python -I (Join-Path $repo "tools\steam_art.py") | Out-Null }
+if (Test-Path $steamart) {
+    New-Item -ItemType Directory -Force (Join-Path $dist "steam_art") | Out-Null
+    Get-ChildItem $steamart -Filter "*.png" | Where-Object { $_.Name -ne "preview_title.png" } |
+        Copy-Item -Destination (Join-Path $dist "steam_art")
+} else {
+    Write-Warning "no art\steam (run tools\steam_art.py): no Steam library art in the package"
+}
 
 # The games (hard links: same disk, no second copy; copying the folder elsewhere copies them).
 $games = @("gridrunner-c64.zip", "gridrunner-c64.prg", "gridrunner-vic20-cart.prg", "gridrunner-atari8.zip",

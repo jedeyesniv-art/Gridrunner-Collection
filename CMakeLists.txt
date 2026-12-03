@@ -69,7 +69,7 @@ target_link_libraries(retro8 PRIVATE common zlib_inflate m6502 resid altirraos o
 # gridrunner.exe (GridrunnerCollection.exe in the play folder): the launcher - picks a game and starts its program
 # (retro8.exe --game=<version>) or Steam.
 add_executable(gridrunner WIN32 src/launcher.cpp src/launcher_view.cpp src/launcher_sound.cpp src/launcher_win.cpp
-               src/games8.cpp)
+               src/games8.cpp src/steam_shortcut.cpp)
 target_link_libraries(gridrunner PRIVATE common winmm advapi32)
 # sgr.exe: Super Gridrunner (Atari ST) - the 68000 program on Musashi (third_party/musashi, MIT-style; fetched by
 # tools/get_third_party.sh) in Llamasoft on the Atari's ST machine (src/sgr, from C:\LlamatronRecomp: its Super

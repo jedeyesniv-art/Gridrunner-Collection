@@ -9,6 +9,7 @@ logs/
 userdata/
 Private/
 third_party/vice-libretro/
+art/steam/
 third_party/atari800/
 third_party/SDL/
 third_party/strawberry/

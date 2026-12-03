@@ -4,8 +4,8 @@
 #   GridrunnerCollection.exe   the launcher (build\gridrunner.exe)
 #   retro8.exe                 the 8-bit versions (emulated + our native remasters)
 #   sgr.exe                    Super Gridrunner (Atari ST)
-#   cores\                     the libretro cores retro8 runs (VICE x64sc / xvic / xplus4, Atari800, blueMSX)
-#   system\                    the cores' own files (VICE, blueMSX)
+#   cores\                     the libretro cores retro8 runs (VICE x64sc / xvic / xplus4, Atari800)
+#   system\                    the cores' own files (VICE)
 #   roms\                      the C64 / VIC-20 ROMs our native machines boot
 #   grpp\                      Frogacuda's Gridrunner++ Enhanced Edition (with its licences)
 #   grios\                     Gridrunner iOS (Minotaur Project Remastered's touchHLE exe; writes its saves beside it)

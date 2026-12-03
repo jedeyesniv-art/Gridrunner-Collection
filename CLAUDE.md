@@ -12,7 +12,7 @@ program per game (separate processes).
 |---|---|---|
 | Gridrunner (1982) | C64, VIC-20 (HES cart), Atari 8-bit images | emulated (VICE / Atari800) + native VIC-20, C64 and Atari "enhanced" |
 | Matrix (1983) | C64 (mwenge's original), VIC-20, C16 | emulated + native VIC-20, C64 and C16 |
-| Voidrunner (1987) | C16, C64 tape (ZX Spectrum removed - owner: "pretty bad"; MSX parked) | emulated (VICE) + native C16 and C64 |
+| Voidrunner (1987) | C16, C64 tape (ZX Spectrum removed - owner: "pretty bad"; MSX removed - "bad") | emulated (VICE) + native C16 and C64 |
 | Super Gridrunner (ST) | Llamatron's ST machine (C:\LlamatronRecomp), SGR only | sgr.exe |
 | Gridrunner++ | Frogacuda's Enhanced Edition (fetched source + our patches) | grpp\, Standard + Arse on Fire |
 | Gridrunner Revolution | Steam 27810 | link + our d3d9 helper + our menu over it |

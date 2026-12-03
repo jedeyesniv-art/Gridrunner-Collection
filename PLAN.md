@@ -50,9 +50,9 @@
 - Dropped: starting GR2018 straight into Gridrunner (owner); droids gliding ahead (seemed to dodge shots).
   Also (2026-12-02): faster droid glides (slide then rest in the true cell) - owner keeps the full smooth glide.
 
-## Parked
-- Voidrunner (MSX) (2026-11-28, owner parked it: cost, and the MSX version isn't rated): blueMSX core on the free
-  C-BIOS; the owner's disk (Voidrunner_MSX_EN.zip, BLOAD "voidru.bin",R) made a loader cartridge with
-  tools/msx_bin_to_rom.py -> voidrunner-msx.rom. Boots, plays, game over -> menu; fire = button 1 (RetroPad A);
-  menu keys "20" typed when SCRMOD ($FCAF) = 2, 50 frames apart. Open: 50 vs 60 Hz - res/msx/Machines/
-  "MSX - C-BIOS PAL" (TMS9929A) didn't take effect (both runs 59.92 fps); the UK release was PAL.
+## Removed
+- Voidrunner (MSX) (2026-12-03, owner: "remove the MSX Voidrunner totally. It is bad"): the version, retro8's MSX
+  paths, the blueMSX core (build / fetch / package), its machine files and tools/msx_bin_to_rom.py all gone (in git
+  history before this if ever wanted: blueMSX on C-BIOS, the disk's VOIDRU.BIN as a loader cartridge).
+- Voidrunner (ZX Spectrum) (2026-12-02, owner: "pretty bad"): its System::Spectrum code kept dormant, fuse not built
+  or packaged by default.

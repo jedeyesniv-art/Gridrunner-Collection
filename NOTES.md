@@ -792,7 +792,7 @@ sections in the order the work was done.
   input lag) - 6 of 6 pictures byte-identical on GR C64, VIC-20, Atari and Voidrunner C64; on vs off differ; the
   plain stick moves the ship.
 - Launcher: an emulated version with a native twin (same game and machine) is dropped from the panel (std::erase_if
-  in the Versions build), so each panel lists our machines only - Voidrunner MSX (parked, no twin) would still show.
+  in the Versions build), so each panel lists our machines only (Voidrunner MSX, which had no twin, removed 2026-12-03).
   games8 names: natives plain, the emulated "..., emulated" (retro8 --list, window titles).
 
 ## 8-bit loudness (2026-12-02, owner: "normalise the volume across the 8bit games and reduce the volume generally")

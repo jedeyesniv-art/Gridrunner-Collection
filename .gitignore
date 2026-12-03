@@ -18,7 +18,6 @@ third_party/musashi/
 third_party/touchhle/
 *.msa
 *.st
-third_party/bluemsx-libretro/
 reference/
 *.tzx
 *.tap

@@ -2,6 +2,8 @@ Each game's player ship, its own pixels, for tools/steam_art.py (the wide capsul
 A missing file = no ship over that cover.
 
 gridrunner.png  8x8    Gridrunner C64 (native), the lives-counter ship, from a retro8 --shot (C64 palette)
+gridrunner_vic20.png 16x8 Gridrunner VIC-20 (native), the ship in play, from a retro8 --shot (each VIC pixel 2 wide) -
+                the Steam icon (steam_art.py draws it at vic20lite's PAL pixel shape)
 matrix.png      16x8   Matrix VIC-20 (native), the lives-counter ship, from a retro8 --shot
 voidrunner.png  32x16  Voidrunner C64 (native), the four-ship formation in play (green lead, three red), from a --shot
 sgr.png         24x20  Super Gridrunner (ST), the ship at the start of level 1, sgr.exe --shot (grid lines keyed out)

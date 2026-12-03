@@ -578,7 +578,7 @@ sections in the order the work was done.
   old file kept as shortcuts.vdf.bak. In Steam already (on the Deck always): Y writes the art again. Hint: "Y  ADD TO
   STEAM" / "Y  STEAM ART" (none without a Steam account or steam_art). Art: tools/steam_art.py -> art\steam\ (not in
   git; the package makes it if missing) -> steam_art\: capsule 600x900, wide 920x430, hero 1920x620 (no text), logo,
-  icon (the wide capsule: each game's own ship over its cover, art\ships\ - README there). Title = Gridrunner iOS's title-screen GRIDRUNNER (owner's pick) read back cell for cell from the owner's 4K
+  icon = the VIC-20 Gridrunner's ship (owner's pick) (the wide capsule: each game's own ship over its cover, art\ships\ - README there). Title = Gridrunner iOS's title-screen GRIDRUNNER (owner's pick) read back cell for cell from the owner's 4K
   capture (pitch 9.87 x 13.29 px, four colours), COLLECTION built from its letters in red - see the tool's notes.
   Tested on a fake Steam (LAUNCHER_NO_REGISTRY=1, STEAM_COMPAT_CLIENT_INSTALL_PATH=<folder with userdata\1\config>,
   LAUNCHER_STEAM_NOT_RUNNING=1, --steam-button) with a COPY of the owner's shortcuts.vdf: 16 entries -> 17, ours

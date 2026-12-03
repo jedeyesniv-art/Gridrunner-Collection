@@ -8,7 +8,7 @@ python -I tools/steam_art.py [out dir]      (default art\\steam\\ - not in git: 
   wide_capsule_920x430.png the "recent games" row
   hero_1920x620.png        the banner at the top of the game's page (no text: Steam puts the logo over it)
   logo.png                 transparent, over the hero
-  icon_256.png             the title's G
+  icon_256.png             the VIC-20 Gridrunner's ship
   preview_title.png        the title alone (to look at)
 
 The title: Gridrunner iOS (Minotaur Project Remastered) draws GRID in cyan and RUNNER in purple, chunky letters on a
@@ -207,6 +207,19 @@ SMOOTH_SHIPS = {'grrev'}
 SHIP_POP = {'voidrunner': (0.68, 0.88)}
 
 
+def pop(s, sat, val):
+    """Lift each colour of s (in place) to at least this saturation and value, its hue kept."""
+    import colorsys
+    px = s.load()
+    for y in range(s.height):
+        for x in range(s.width):
+            r, g, b, a = px[x, y]
+            h, sv, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+            r, g, b = colorsys.hsv_to_rgb(h, max(sv, sat), max(v, val))
+            px[x, y] = (round(r * 255), round(g * 255), round(b * 255), a)
+    return s
+
+
 def ship(gid, box_w, box_h):
     """art/ships/<gid>.png (the game's own sprite) as crisp blocks filling box_w x box_h, or None if missing."""
     p = os.path.join(SHIPS, gid + '.png')
@@ -217,15 +230,7 @@ def ship(gid, box_w, box_h):
         t = SHIP_TINT[gid]
         s = Image.merge('RGBA', [b.point(lambda v, k=k: v * k // 255) for b, k in zip(s.split()[:3], t)] + [s.getchannel('A')])
     if gid in SHIP_POP:
-        import colorsys
-        sat, val = SHIP_POP[gid]
-        px = s.load()
-        for y in range(s.height):
-            for x in range(s.width):
-                r, g, b, a = px[x, y]
-                h, sv, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
-                r, g, b = colorsys.hsv_to_rgb(h, max(sv, sat), max(v, val))
-                px[x, y] = (round(r * 255), round(g * 255), round(b * 255), a)
+        pop(s, *SHIP_POP[gid])
     unit = min(box_w / s.width, box_h / s.height)
     if gid in SMOOTH_SHIPS:   # a 3D game's ship (a capture, not pixels): scaled smoothly
         return s.resize((max(1, round(s.width * unit)), max(1, round(s.height * unit))), Image.LANCZOS)
@@ -299,11 +304,26 @@ def logo(out):
 
 
 def icon(out):
-    g = render_cells(word_cells([('G', CYAN)]), 13)
+    """The VIC-20 Gridrunner's ship (owner's pick, 2026-12-03), glowing, over the grid floor. Its pixels as the
+    VIC-20 shows them: art/ships/gridrunner_vic20.png is retro8's picture (each VIC pixel 2 wide), drawn at
+    vic20lite's PAL pixel shape (0.833 wide : 1 tall per picture pixel)."""
+    s = pop(Image.open(os.path.join(SHIPS, 'gridrunner_vic20.png')).convert('RGBA'), 0.62, 0.95)   # (owner: pop)
+    aspect = 1.593 * 184.0 / 352.0   # (src/native/vic20lite.h kPixelAspect)
+    u = 212 / (s.width * aspect)      # picture-pixel height in icon px: the ship ~212 px wide
+    xs = [round(c * u * aspect) for c in range(s.width + 1)]
+    ys = [round(r * u) for r in range(s.height + 1)]
+    sh = Image.new('RGBA', (xs[-1], ys[-1]), (0, 0, 0, 0))
+    d = ImageDraw.Draw(sh)
+    for y in range(s.height):
+        for x in range(s.width):
+            c = s.getpixel((x, y))
+            if c[3] > 127:
+                d.rectangle([xs[x], ys[y], xs[x + 1] - 1, ys[y + 1] - 1], fill=c[:3] + (255,))
     img = Image.new('RGBA', (256, 256), (0, 0, 0, 255))
-    img.alpha_composite(grid_backdrop(256, 256, horizon=0.55).crop((0, 0, 256, 256)))
-    img.alpha_composite(with_shadow(g, 4), ((256 - g.width) // 2 - 12, (256 - g.height) // 2 - 12))
-    img.save(os.path.join(out, 'icon_256.png'))
+    img.alpha_composite(grid_backdrop(256, 256, horizon=0.55))
+    g = glowing(sh, (60, 255, 200), 7)
+    img.alpha_composite(g, ((256 - g.width) // 2, (256 - g.height) // 2 + 10))
+    img.convert('RGB').save(os.path.join(out, 'icon_256.png'))
 
 
 def main():

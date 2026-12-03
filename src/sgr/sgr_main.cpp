@@ -887,6 +887,7 @@ int Play(Host& h, Game& game) {
       if (test_pad) grid::SetTestPad(tp);
       const int dx = int(mouse_x), dy = int(mouse_y);
       mouse_x -= float(dx), mouse_y -= float(dy);
+      const uint64_t t_frame = SDL_GetTicksNS();
       grid::Update(machine.get(), pad, dx, dy, buttons);
       // The faster CPU only in play and the wave intro (the drawing keeps up; the logic is in the 50 Hz VBL either
       // way); other screens are timed by the CPU and keep the original. STOCK: the original CPU everywhere.
@@ -899,6 +900,17 @@ int Play(Host& h, Game& game) {
       if (running) remaster::RunAhead(machine.get());
       if constexpr (kSt) remaster::FrameShown(machine->FrameBase());
       else remaster::FrameShown(machine->FrameBpl1());
+      {  // The emulation's cost (the frame, the capture, run-ahead): logged every 500 frames.
+        static double sum = 0, worst = 0;
+        static int n = 0;
+        const double ms = double(SDL_GetTicksNS() - t_frame) / 1e6;
+        sum += ms, worst = std::max(worst, ms);
+        if (++n == 500) {
+          LOG("frame cost: %.2f ms average, %.2f ms worst (last 500 frames, state %d)", sum / n, worst,
+              grid::GameState(*machine));
+          sum = worst = 0, n = 0;
+        }
+      }
       ++frame;
       if (auto d = opt.ramdumps.find(frame); d != opt.ramdumps.end()) {   // the machine's RAM, raw
         if (FILE* f = fopen(d->second.c_str(), "wb")) {

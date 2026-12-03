@@ -28,7 +28,9 @@
   the A500's filters added), in sgr.exe --amiga with every ST control, 50 fps, the entry lane, save states, CRT++,
   high scores kept; the launcher's panel: Up / Down = ATARI ST / AMIGA; packaged. Owner to try it with a pad.
   2026-12-03: the remaster (smooth 4x sprites) and run-ahead on the Amiga too (checked: run-ahead 0 composes frames
-  byte-identical to the Amiga's own; the ST's unchanged, byte-identical against the build before). Next: the owner's
+  byte-identical to the Amiga's own; the ST's unchanged, byte-identical against the build before); the picture
+  cropped to the 240 lines drawn; cost in play ~1.45 ms a frame with run-ahead, as the ST's (sgr's log: "frame cost").
+  Next: the owner's
   pad test of both; an Amiga box scan for its panel if the owner has one.
 
 ## Next (owner to pick)

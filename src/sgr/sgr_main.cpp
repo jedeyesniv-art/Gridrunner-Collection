@@ -576,9 +576,12 @@ struct AmigaGame {
         hiscores.empty() ? "" : ", saved high scores");
     return m;
   }
-  static constexpr int kW = 320, kH = 256;
+  // The picture: the display window's top 240 lines. The window is 256 lines, but no screen draws below its line
+  // 239 (title border, HUD at 238; only the decrunch's colour bars at boot) - all 256 left a black strip under the
+  // picture (the owner, 2026-12-03).
+  static constexpr int kW = 320, kH = 240;
   static constexpr double kPixelClock = amiga::kCpuHz / 1e6;  // lowres: the CPU clock (PAL 7.09 MHz)
-  // The game's display window (320 x 256), cropped from the machine's canvas.
+  // The game's display window (320 x kH), cropped from the machine's canvas.
   const uint32_t* Picture(const amiga::Machine& m, int* pitch) const {
     *pitch = amiga::kCanvasW;
     const int x = std::clamp(m.WindowX(), 0, amiga::kCanvasW - kW), y = std::clamp(m.WindowY(), 0, amiga::kCanvasH - kH);

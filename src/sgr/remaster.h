@@ -158,7 +158,7 @@ Image DecodePlanes(const uint8_t* data, int groups, int rows);
 // The same from 4 planes one after another (the Amiga's: `plane_bytes` apart, `groups` * 2 bytes a row).
 Image DecodeSeparatePlanes(const uint8_t* data, int groups, int rows, uint32_t plane_bytes);
 
-// The picture's height: 200 (the ST, the default) or 256 (the Amiga). 320 wide either way.
+// The picture's height: 200 (the ST, the default) or 240 (the Amiga's lines shown). 320 wide either way.
 void SetScreenHeight(int h);
 int ScreenHeight();
 // The ST's colour registers per line (Machine::LinePalettes, 200 x 16; STE colours or not) as ARGB, for Draw.

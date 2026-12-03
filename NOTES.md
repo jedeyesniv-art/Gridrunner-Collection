@@ -894,6 +894,9 @@ sections in the order the work was done.
   does EndFrame and then makes the call. The screen shown = BPL1PT at the window's first line (FrameBpl1).
   Checked: run-ahead 0 composes frames byte-identical to the plain ones (so every sprite image and position is
   right); ~14-26 items a frame, ~99% slid.
+- The Amiga picture is the display window's top 240 lines (2026-12-03): the window is 256, but nothing draws below
+  line 239 (the title's border ends there, play's HUD at 238; sampled every 50 frames over 12000; only the boot's
+  decrunch bars fill all 256) - 256 left a black strip under every screen (the owner saw it under the title).
 - High scores: the game keeps the table (the ST's HISCORES.COW layout, $216 bytes at $5E4B4, the best level byte
   at +$215) in RAM only; sgr.exe puts userdata\sgr_amiga\HISCORES.COW in once the game has unpacked and reached its
   title, and writes it when it changes outside play (checked: a name entered, restarted, the table back).

@@ -205,11 +205,13 @@ bool NativePassClock(const Version& v, uint16_t* pc, int* cycles, bool* follow, 
     return true;
   }
   // Voidrunner C16 (the original the C64 one converts): its main loop $3310 (the same 4 JSRs - ships every 96 passes,
-  // shots 32, enemies 48), as uneven; the share follows the game as the C64's (starting at kVr16Pass).
+  // shots 32, enemies 48), as uneven; the share follows the game as the C64's (starting at kVr16Pass) - its enemy
+  // batch passes ~16,000 cycles every 288 passes, in the share too; the exit $3321 (playerIsAlive set).
   if (std::string(v.id) == "voidrunner_c16_native") {
     *pc = 0x3310;
     *cycles = kVr16Pass;
     if (follow) *follow = true;
+    if (exit) *exit = 0x3321;
     return true;
   }
   return false;
@@ -297,6 +299,21 @@ bool TapScreen(const Version& v, uint8_t (*peek)(uint16_t)) {
 
 bool NativePilot(const Version& v) {
   return std::string(v.id) == "voidrunner_c64_native" || std::string(v.id) == "voidrunner_c16_native";
+}
+
+// Voidrunner C16: the background dots (UpdateOscilloscopeState, $1028 - the star tile's dot effects, nothing else)
+// stepped by the play IRQ's JSR at $31A9 (CheckInputAndPlaySound) once a frame - at 60 Hz NTSC, "really fast"
+// (owner). It writes (mwenge's disassembly, lines 105-520) its own variables $1015-$12D7, the tile $3C78-$3CF7
+// (startOfDynamicCharset) and zpFA - and $FF15 = 0, which it does either way. GetRandomValue's pointer $1171 is
+// shared with the sound (PlaySomeSounds, CheckJoystick1): left to advance as ever. Skipping the call instead freed
+// its IRQ time for the main loop: the game ran faster (~800 bytes of RAM apart after 3000 frames). The title's call
+// ($2C4E) is left alone.
+bool NativeSlowable(const Version& v, SlowRule* rule) {
+  if (std::string(v.id) == "voidrunner_c16_native") {
+    *rule = {0x31A9, 0x31AC, {{0x00FA, 0x00FA}, {0x1015, 0x1170}, {0x1172, 0x12D7}, {0x3C78, 0x3CF7}}, 4};
+    return true;
+  }
+  return false;
 }
 
 // Voidrunner C64: out of the main loop ($6350) for the title, the start of a game and each level (~24 s: "ENTER

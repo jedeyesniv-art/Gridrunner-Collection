@@ -697,6 +697,31 @@ sections in the order the work was done.
   pictures a frame: dots move 0-2 fine px a picture (level 1), 1 (level 2, every other frame), 0-2 ($4263: 5 pops in
   ~2,800 - dots meeting). Left to see with a pad: run-ahead's corrections on enemies; enemies in a chain stepping a
   batch apart look bunched mid-glide (true to the timing).
+- Voidrunner C16, the same four (2026-12-03, owner after the C64's: "much smoother ... do the same for the C16"). The
+  shared parts moved to src/native/vr_smooth.h (cadence, look, dots; Voidrunner C64 pictures byte-identical after the
+  move). The C16 had the same faults: an enemy batch pass over 16,000 cycles every 288 passes (215 in 6000 frames)
+  and glides of 0.8 frame then 2.5-4 frames still. c16lite: kPassOutFollow 60,000 + SetPassExit, exit $3321 (after
+  playerIsAlive's BEQ); DrawGlyphFine, RowReg. Enemy types $13E2 + k: 144 / 96 passes as the C64. Steps (NTSC,
+  frames): type 2 / 8 / 14 4.83 / 4.92 / 3.20 vs original pace 4.84 / 4.92 / 3.21 (before: type 8 3.83, ~28% fast);
+  gap - glide -0.55 .. -0.03 (no stops). Dots: tile $3C78 (set $3C00), colour $FF16, ONE line tall from the first
+  level on (UpdateDynamicCharset writes the second line only while a2CFE = 0; a2CFE is INCed at each level start)
+  - vr_smooth's TileDots reads the height; the filled tile with cut-out dots (a12D7 = $FF, title / hi-score
+  screens) isn't dots: the game's tile drawn. Measured at 4 pictures a frame: 0-2 fine px a picture (levels 1, 2).
+  Matrix C16 (fixed share) and Voidrunner C16 Enhanced off: pictures byte-identical.
+- Voidrunner C16 background dots speed (setting dots_speed, default 0.3; owner: "really fast ... slow them down by
+  70%"). The play IRQ steps the dots once a frame (JSR $1028 at $31A9). Skipping the JSR on some frames changed
+  the game (the IRQ shorter: more main-loop time). So the call always runs, and on the frames that skip a step,
+  c16lite (SetUndoCall) keeps its RAM when the CPU reaches $31A9 and puts it back at $31AC: $FA, $1015-$12D7 (not
+  $1171, GetRandomValue's pointer, shared with the sound), the tile $3C78-$3CF7. The frame is picked from the
+  machine's frame count (the same in run-ahead's replays); the undo state is in the run-ahead snapshot. Enemy
+  steps identical at 1.0 / 0.3; with no input 1 frame of 6000 differs (a pass's phase - the routine's own time
+  depends on its state). Dots at 4x: one fine px at a time. vr_smooth's dot step EMA now takes gaps up to 12.
+- Voidrunner C16 laser drawn twice (owner: "two lines ... should only be one solid line that splits off when it
+  fires"): the raster chain shows colorSequence entry e ($2C65 + e) in write slot e - 1 (entry 0 not shown), and
+  the writes lag the RAM's step by up to a frame. vr16_view hid slot e (a black line) and drew the glide an entry
+  low, so the game's band stayed beside it. Now slot e - 1 is hidden (and the previous entry's slot on a lagging
+  frame, its colour from the RAM table), the glide and the zap drawn at e - 1. Checked by line colours frame by
+  frame against look=original: one line, the zap where the game flashes it.
 
 ## Native Matrix C16 (2026-12-02, owner: Jeff called the C16 Matrix the best version in an old newsletter)
 - matrix_c16_native ("Matrix (C16 / Plus/4, enhanced)"): matrix-c16.zip's matrix.prg (Aaron Liddiment's 1986

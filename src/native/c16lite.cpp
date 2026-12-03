@@ -2,6 +2,7 @@
 #include "c16lite.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -184,7 +185,10 @@ uint16_t g_free_pc = 0, g_pass_pc = 0, g_log_pc = 0;
 int g_pass_cycles = 0;
 bool g_pass_follow = false;
 constexpr int kPassHist = 384;
-constexpr int kPassOut = 16000;
+// CPU cycles without a pass: out of the main loop (as c64lite: following - Voidrunner C16 - its own long passes,
+// the enemy batch's ~16,000 every 288 passes, go in the share, and the pass exit says when it's out).
+constexpr int kPassOut = 16000, kPassOutFollow = 60000;
+uint16_t g_pass_exit = 0;
 void (*g_log)(uint32_t, uint32_t) = nullptr;
 uint32_t g_log_cycles = 0;
 
@@ -525,7 +529,37 @@ void SetJoystick(int port, uint16_t b) {
 }
 void SetKeyboard(bool (*held)(unsigned)) { g_keys = held; }
 
+void (*g_frame_hook)() = nullptr;
+// An undone call (SetUndoCall): its ranges kept when the CPU reaches `call` on a frame that says so, put back when it
+// reaches `ret`. In the run-ahead snapshots (not the save states: they keep their size).
+struct UndoCall {
+  uint16_t call = 0, ret = 0;
+  uint16_t lo[4] = {}, hi[4] = {};
+  int n = 0;
+};
+UndoCall g_undo;
+struct UndoState {
+  bool frame = false, armed = false;
+  uint8_t buf[2048] = {};
+};
+UndoState g_undo_st;
+void UndoAt(uint16_t pc) {
+  if (pc == g_undo.call && g_undo_st.frame && !g_undo_st.armed) {
+    size_t at = 0;
+    for (int k = 0; k < g_undo.n; ++k)
+      for (uint32_t a = g_undo.lo[k]; a <= g_undo.hi[k] && at < sizeof g_undo_st.buf; ++a)
+        g_undo_st.buf[at++] = g.ram[a & g_mask];
+    g_undo_st.armed = true;
+  } else if (pc == g_undo.ret && g_undo_st.armed) {
+    size_t at = 0;
+    for (int k = 0; k < g_undo.n; ++k)
+      for (uint32_t a = g_undo.lo[k]; a <= g_undo.hi[k] && at < sizeof g_undo_st.buf; ++a)
+        g.ram[a & g_mask] = g_undo_st.buf[at++];
+    g_undo_st.armed = false;
+  }
+}
 void RunFrame() {
+  if (g_frame_hook) g_frame_hook();
   MakeLineTable();
   const int frame_cpu = FrameCpu(), frame_ticks = g_time.FrameTicks();
   const int want = frame_cpu - g.cpu_carry;
@@ -577,6 +611,7 @@ void RunFrame() {
     }
     const bool was_irq = g.in_irq;
     const uint16_t step_pc = g.cpu.pc;
+    if (g_undo.call && !takes_irq) UndoAt(step_pc);
     const int n = m6502::Step(g.cpu, kBus);
     if (g_pc_profile) g_pc_profile[(was_irq || takes_irq ? 0x10000u : 0u) + step_pc] += uint64_t(n);
     if (takes_irq) {
@@ -596,7 +631,7 @@ void RunFrame() {
     int d = n;
     if (g_pass_pc && g.pass_on && !g.in_irq) {
       g.pass_real += n;
-      if (g.pass_real > kPassOut) {
+      if (g.pass_real > (g_pass_follow ? kPassOutFollow : kPassOut)) {
         g.pass_on = false;
       } else {
         const uint64_t to = g.pass_mt + uint64_t(std::min(g.pass_real, PassShare()));
@@ -604,6 +639,7 @@ void RunFrame() {
       }
     }
     advance(d);
+    if (g_pass_exit && g.pass_on && !g.in_irq && g.cpu.pc == g_pass_exit) g.pass_on = false;   // (out of the loop)
     if (g.in_irq) {
       if (g.cpu.s > g.irq_sp) g.in_irq = false;
       if (g.pass_on) g.pass_mt += uint64_t(d);
@@ -679,6 +715,16 @@ void SetPassClock(uint16_t pc, int cycles, bool follow) {
   g_pass_cycles = cycles;
   g_pass_follow = follow;
 }
+void SetPassExit(uint16_t pc) { g_pass_exit = pc; }
+void SetFrameHook(void (*hook)()) { g_frame_hook = hook; }
+void SetUndoCall(uint16_t call, uint16_t ret, const uint16_t (*ranges)[2], int n) {
+  g_undo = UndoCall{};
+  g_undo.call = call;
+  g_undo.ret = ret;
+  for (int k = 0; k < n && k < 4; ++k) g_undo.lo[k] = ranges[k][0], g_undo.hi[k] = ranges[k][1], ++g_undo.n;
+  if (!call) g_undo_st = UndoState{};
+}
+void SetUndoFrame(bool undo) { g_undo_st.frame = undo; }
 void SetPassLog(uint16_t pc, void (*log)(uint32_t, uint32_t)) {
   g_log_pc = log ? pc : 0;
   g_log = log;
@@ -721,6 +767,42 @@ void DrawGlyph(lr::Frame& out, int x0, int y0, uint8_t ch, uint8_t cl) {
     }
   }
 }
+void DrawGlyphFine(lr::Frame& out, float x0, float y0, uint8_t ch, uint8_t cl) {
+  const int S = int(std::max(1u, out.scale)), W = int(out.width), H = int(out.height);
+  // (the glyph's fine origin, rounded once: every machine pixel of it S fine ones; each row decoded with the
+  // registers of the picture row its top lands on)
+  const int fx0 = int(std::lround((kScreenX + double(x0)) * S)), fy0 = int(std::lround((kScreenY + double(y0)) * S));
+  for (int y = 0; y < 8; ++y) {
+    const int prow = std::clamp((fy0 + y * S) / S, 0, kPicH - 1);
+    const uint8_t* r = RowRegs(prow);   // $FF15 $FF16 $FF17 $FF18 $FF19 $FF07
+    const uint8_t ff07 = r[5];
+    const bool multi = (ff07 & 0x10) && (cl & 8);
+    const uint32_t pal[4] = {0, g_pal[r[1] & 0x7F], g_pal[r[2] & 0x7F], g_pal[cl & 0x77]};
+    const uint8_t bits = multi ? CharByte(uint16_t(CharBase() + ((ff07 & 0x80) ? ch : (ch & 0x7F)) * 8 + y))
+                               : GlyphBits(ch, y, ff07);
+    if (!bits) continue;
+    for (int x = 0; x < 8; ++x) {
+      uint32_t c = 0;
+      if (multi) {
+        const int v = (bits >> (6 - (x & ~1))) & 3;
+        if (!v) continue;
+        c = pal[v];
+      } else {
+        if (!(bits & (0x80 >> x))) continue;
+        c = g_pal[cl & 0x7F];
+      }
+      for (int sy = 0; sy < S; ++sy) {
+        const int py = fy0 + y * S + sy;
+        if (py < 0 || py >= H) continue;
+        for (int sx = 0; sx < S; ++sx) {
+          const int px = fx0 + x * S + sx;
+          if (px >= 0 && px < W) out.pixels[size_t(py) * W + px] = c;
+        }
+      }
+    }
+  }
+}
+uint8_t RowReg(int py, int k) { return RowRegs(std::clamp(py, 0, kPicH - 1))[k]; }
 const lr::Frame& LastFrame() { return g_frame; }
 uint8_t Peek(uint16_t a) { return g.ram[a & g_mask]; }
 const uint8_t* Ram() {
@@ -737,14 +819,16 @@ bool SaveState(std::vector<uint8_t>& out) {
   return true;
 }
 void Snapshot(std::vector<uint8_t>& out) {
-  out.resize(sizeof g + sizeof g_clock);
+  out.resize(sizeof g + sizeof g_clock + sizeof g_undo_st);
   std::memcpy(out.data(), &g, sizeof g);
   std::memcpy(out.data() + sizeof g, &g_clock, sizeof g_clock);
+  std::memcpy(out.data() + sizeof g + sizeof g_clock, &g_undo_st, sizeof g_undo_st);
 }
 void Restore(const std::vector<uint8_t>& in) {
-  if (in.size() != sizeof g + sizeof g_clock) return;
+  if (in.size() != sizeof g + sizeof g_clock + sizeof g_undo_st) return;
   std::memcpy(&g, in.data(), sizeof g);
   std::memcpy(&g_clock, in.data() + sizeof g, sizeof g_clock);
+  std::memcpy(&g_undo_st, in.data() + sizeof g + sizeof g_clock, sizeof g_undo_st);
 }
 void SetQuiet(bool quiet) { g_quiet = quiet; }
 void SyncSound() {

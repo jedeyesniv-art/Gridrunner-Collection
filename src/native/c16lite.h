@@ -65,10 +65,24 @@ int BgWriteLines(const uint16_t** lines, const uint8_t** values = nullptr);
 uint32_t Rgb(int color);   // a TED colour (hue bits 0-3, luminance 4-6) as the standard's palette has it
 // ... and one character anywhere on the screen area (its set pixels only).
 void DrawGlyph(lr::Frame& out, int x, int y, uint8_t ch, uint8_t col);
+// ... the same in a finer picture (out.scale pixels a machine pixel each way): at fractional x, y (machine pixels).
+void DrawGlyphFine(lr::Frame& out, float x, float y, uint8_t ch, uint8_t col);
+// The registers picture row py was drawn with ($FF15 $FF16 $FF17 $FF18 $FF19 $FF07: k 0..5, as the last frame had
+// them on its raster line).
+uint8_t RowReg(int py, int k);
 
 // As c64lite: a routine whose CPU time doesn't count, the pass clock (fixed or following the game), the pass log.
 void SetFreeRoutine(uint16_t pc);
 void SetPassClock(uint16_t pc, int cycles, bool follow = false);
+void SetPassExit(uint16_t pc);   // (as c64lite: where the game leaves its main loop, 0 none)
+// Called at the start of every frame the machine runs (run-ahead's too) - a patch that follows the frame count
+// (Clock()) is the same in every replay (nullptr: none).
+void SetFrameHook(void (*hook)());
+// A call whose writes are undone on the frames that say so (SetUndoFrame, from the frame hook): when the CPU reaches
+// `call` its ranges (lo..hi, inclusive) are kept, when it reaches `ret` they're put back - the routine runs (its time
+// taken as ever: the game's pace the same) and nothing it wrote there stays. call 0: none.
+void SetUndoCall(uint16_t call, uint16_t ret, const uint16_t (*ranges)[2], int n);
+void SetUndoFrame(bool undo);
 void SetPassLog(uint16_t pc, void (*log)(uint32_t cpu_cycles, uint32_t frame));
 
 uint8_t Peek(uint16_t addr);   // RAM (the screen's codes and colours are in it)

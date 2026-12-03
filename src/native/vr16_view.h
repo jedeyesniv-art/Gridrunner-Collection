@@ -33,5 +33,7 @@ void SetPilot(bool on, float vx, float vy);
 // the game the ship is predicted as that stick steers it - every picture answers the stick, not only those a frame
 // ran for. on = false: as before (velocity at the last pass).
 void SetLive(bool on, float vx, float vy, double lead);
+// The picture `scale` times finer (as vr64view::SetFine) - 1: the machine's.
+void SetFine(int scale);
 
 }  // namespace vr16view

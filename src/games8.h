@@ -73,6 +73,15 @@ bool TapScreen(const Version& v, uint8_t (*peek)(uint16_t));
 // Native versions whose ship we can steer directly (setting ship_control = direct: the stick moves it at its own
 // speed, the game follows - vr64view::SetPilot).
 bool NativePilot(const Version& v);
+// Native versions: a decorative routine the frame's IRQ calls (the CPU at `call` to it, at `ret` back) whose steps may
+// be kept on fewer frames (setting dots_speed: Voidrunner C16's background dots) - the RAM it writes, n ranges; on
+// the other frames it runs (the same time) and what it wrote is put back. False: none.
+struct SlowRule {
+  uint16_t call, ret;
+  uint16_t ranges[4][2];
+  int n;
+};
+bool NativeSlowable(const Version& v, SlowRule* rule);
 // A version with its own run-ahead setting (*key, default *frames) instead of the shared run_ahead - false: shared.
 // Such a version draws its ship as the game does (no ship run-ahead: ship_ahead isn't offered).
 bool OwnRunAhead(const Version& v, const char** key, int* frames);

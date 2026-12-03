@@ -36,8 +36,10 @@
 ## Voidrunner C64 enemies and background (2026-12-03, committed; owner: "much smoother")
 - Even pace fixed (enemies ran ~12% fast and stepped early / late by turns), enemy glides last their real step (were
   slide-stop-slide), enemies drawn from their last-seen glyph through a frame or two, the background's dots glide in
-  a 4x picture (NOTES "Voidrunner C64 enemies and background"). Next maybe the same for the C16
-  (vr16_view / c16lite have the same kPassOut and glide guess).
+  a 4x picture (NOTES "Voidrunner C64 enemies and background").
+- C16 the same (2026-12-03, not committed yet; shared code src/native/vr_smooth.h): its enemies ran ~28% fast and
+  slid-stopped too. Background dots slowed to 0.3 (menu: Background dots speed). The laser one line
+  again (was the glide + the game's band, an entry apart). Owner to play it.
 
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only

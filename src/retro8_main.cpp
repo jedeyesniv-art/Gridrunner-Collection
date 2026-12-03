@@ -142,6 +142,9 @@ ship_control = direct
 ship_deadzone = 0.35
 # ... and its response: speed = (push past the dead zone) ^ curve (1 = proportional).
 ship_curve = 1
+# Voidrunner C16 enhanced: the background's moving dots run at this share of the game's speed (0.1..1; 1 = as the
+# game runs them - once a frame, fast at 60 Hz). Only the dots: the game's pace is its own.
+dots_speed = 0.3
 # Voidrunner C64 enhanced: on = fire (A) let go outside play skips to the play - the start of a game, each level's
 # intro (not deaths, not GAME OVER).
 skip_intros = on
@@ -175,7 +178,7 @@ struct Ops {
   uint8_t* (*ram_w)();   // (nullptr: no pokes)
   uint16_t ram_mask;
   void (*set_pass_log)(uint16_t pc, void (*log)(uint32_t, uint32_t));
-  void (*set_pass_exit)(uint16_t pc) = nullptr;   // (c64lite only)
+  void (*set_pass_exit)(uint16_t pc) = nullptr;   // (c64lite, c16lite)
 };
 const Ops kOpsC64{c64lite::SetPassClock, c64lite::SetFreeRoutine, c64lite::SyncCount, c64lite::SyncSid,
                   c64lite::RamW, 0xFFFF, c64lite::SetPassLog, c64lite::SetPassExit};
@@ -183,7 +186,7 @@ const Ops kOpsVic20{[](uint16_t pc, int cycles, bool) { vic20lite::SetPassClock(
                     vic20lite::SetFreeRoutine, [] { return uint32_t(0); }, [] {}, nullptr, 0,
                     vic20lite::SetPassLog};
 const Ops kOpsC16{c16lite::SetPassClock, c16lite::SetFreeRoutine, c16lite::SyncCount, c16lite::SyncSound,
-                  c16lite::RamW, 0x3FFF, c16lite::SetPassLog};
+                  c16lite::RamW, 0x3FFF, c16lite::SetPassLog, c16lite::SetPassExit};
 const Ops kOpsAtari{atarilite::SetPassClock, atarilite::SetFreeRoutine, atarilite::SyncCount, atarilite::SyncSound,
                     atarilite::RamW, 0xFFFF, atarilite::SetPassLog};
 const Ops kOpsPlus4{c16lite::SetPassClock, c16lite::SetFreeRoutine, c16lite::SyncCount, c16lite::SyncSound,
@@ -376,9 +379,27 @@ int AheadFrames() {
   const char* key = RunAheadKey(&def);
   return int(std::clamp(settings::Num(key, double(def)), 0.0, 5.0));
 }
+// Background dots speed (setting dots_speed, Voidrunner C16): the IRQ's call to the dot effects (games8::
+// NativeSlowable) keeps its step on a share of the frames - frame F when floor((F + 1) x share) > floor(F x share),
+// F the machine's own frame count (so run-ahead's replays and loaded states decide alike); on the others it runs and
+// what it wrote is put back (c16lite::SetUndoCall - its time spent as ever: the game's pace is its own).
+double g_slow_share = 1.0;
+void SlowFrameHook() {
+  const double f = std::floor(c16lite::Clock() + 0.5);
+  const bool keep = g_slow_share >= 1.0 || std::floor((f + 1) * g_slow_share) > std::floor(f * g_slow_share);
+  c16lite::SetUndoFrame(!keep);
+}
+
 void RunFrame() {
   ApplyCartFixes();
   if (g_native) {   // (the settings may change in the menu)
+    games8::SlowRule slow{};
+    if (games8::NativeSlowable(*g_ver, &slow)) {
+      static bool set = false;
+      if (!set) c16lite::SetUndoCall(slow.call, slow.ret, slow.ranges, slow.n), set = true;
+      g_slow_share = Enhanced() ? std::clamp(settings::Num("dots_speed", 0.3), 0.1, 1.0) : 1.0;
+      c16lite::SetFrameHook(SlowFrameHook);
+    }
     uint16_t pc = 0;
     int cycles = 0;
     bool follow = false;
@@ -1223,6 +1244,9 @@ void InstallMenu(bool from_launcher) {
       p.Number("Ship speed curve (1 = proportional)", "ship_curve", 1.0, 4.0, 0.25, "%.2f", 1.0);
       p.Choice("Skip intros (A)", "skip_intros", {"on", "off"}, {"On (fire skips to the play)", "Off"});
     }
+    games8::SlowRule slow{};
+    if (games8::NativeSlowable(*g_ver, &slow))
+      p.Number("Background dots speed", "dots_speed", 0.1, 1.0, 0.1, "%.1f", 0.3);
     p.Choice("Input lag", "input_lag", {"low", "normal"}, {"Low (controls read just in time)", "Normal"});
     p.Choice("Look", "look", {"smooth", "original"}, {"Smooth motion", "Original"});
     p.Choice("Ship motion (smooth look)", "ship_motion", {"steps", "smooth"}, {"Steps", "Smooth"});
@@ -1586,6 +1610,7 @@ int main(int argc, char** argv) {
         if (s.frame == f && !SaveStateFile(s.path)) std::fprintf(stderr, "savestate %s failed\n", s.path.c_str());
       mxview::SetFine(int(settings::Num("test_fine", 1)));   // (tests: --set=test_fine=4 = the CRT off's picture)
       vr64view::SetFine(int(settings::Num("test_fine", 1)));
+      vr16view::SetFine(int(settings::Num("test_fine", 1)));
       for (auto& s : shots)
         if (s.frame == f && !WriteBmp(s.path, emu::Picture(1.0))) std::fprintf(stderr, "shot %s failed\n", s.path.c_str());
       if (f >= pdump0 && f <= pdump1) {
@@ -1823,7 +1848,8 @@ int main(int argc, char** argv) {
     // Matrix C16's picture 4x finer: its scrolling grid solid at quarter pixels (the CRT takes it as a supersampled
     // picture; the same picture whatever the CRT setting - mx_view.cpp).
     mxview::SetFine(4);
-    vr64view::SetFine(4);   // (Voidrunner C64: its dots and glides at quarter pixels)
+    vr64view::SetFine(4);   // (Voidrunner C64 / C16: their dots and glides at quarter pixels)
+    vr16view::SetFine(4);
     const lr::Frame& whole = emu::Picture(alpha);
     const int sc = int(std::max(1u, whole.scale));
     // the border option follows the fill setting as it changes (the cores take it on their next frame)

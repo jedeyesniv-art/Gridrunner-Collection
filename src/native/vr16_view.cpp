@@ -8,6 +8,7 @@
 
 #include "c16lite.h"
 #include "glide.h"
+#include "vr_smooth.h"
 
 namespace vr16view {
 namespace {
@@ -35,6 +36,17 @@ glide::Track g_ship_from[kShips];
 bool g_ship_from_on = false;
 double g_ship_back = 0;
 double g_shown_clock = -1;
+// The smooth look's shared parts (vr_smooth.h, as vr64_view): the enemies' cadence (in the snapshots), their
+// last-seen look, and the background's dots (in the snapshots). The C16's: the dot effects run from the frame's IRQ
+// (UpdateDynamicCharset, mwenge's disassembly), plotting into the tile at $3C78 (the set at $3C00) - one line a dot
+// from the first level on (a2CFE), colour $FF16.
+using vrsmooth::Look;
+vrsmooth::Cadence g_cadence;
+Look g_look[kEnemies];
+constexpr double kLookHold = vrsmooth::kLookHold;
+constexpr uint16_t kCharset = 0x3C00, kTile = 0x3C78;   // (characters $0F..$1E)
+vrsmooth::Dots g_dots;
+int g_fine = 1;
 
 // Direct ship control (see vr64_view.h): the pilot's state, plain data (in the snapshots with the tracks).
 constexpr uint16_t kJoyRead = 0x3751;   // the mover's LDA $2F81 (AD 81 2F) -> LDA #dirs (A9 xx EA)
@@ -261,12 +273,21 @@ bool CellOf(int i, int* x, int* y) {
   return true;
 }
 
+// (an enemy's type: $13E2 + k)
+double EnemyStep(int k, bool live, int x, int y) {
+  return vrsmooth::EnemyStep(g_cadence, g_tracks[kFirstEnemy + k], k, c16lite::RamW()[0x13E2 + k],
+                             c16lite::SyncCount(), live, x, y);
+}
+
 void Observe(double clock) {
+  vrsmooth::ObserveDots(g_dots, c16lite::RamW() + kTile, clock);
+  vrsmooth::CadencePass(g_cadence, clock);
   PilotPass(clock);
   for (int i = 0; i < kObjects; ++i) {
     int x = 0, y = 0;
     const bool live = CellOf(i, &x, &y);
-    glide::Observe(g_tracks[i], live, x, y, clock, kFirstStep[KindOf(i)]);
+    glide::Observe(g_tracks[i], live, x, y, clock, kFirstStep[KindOf(i)], nullptr, 8,
+                   KindOf(i) == kEnemy ? EnemyStep(i - kFirstEnemy, live, x, y) : 0.0);
   }
   const uint8_t* m = c16lite::RamW();
   static const glide::Lead kLaserLane{0, 47, 0, 0};
@@ -276,7 +297,9 @@ void Observe(double clock) {
 // The picture's background by raster line (c16lite::BgFn), set up by Render: the table's entries start at the
 // frame's $FF15 writes (the chain's 51), each in its table colour - the laser's and the zap's entries
 // in the colours they hide - then the zap and the gliding laser on top (edges blended by how much of a line they
-// cover).
+// cover). The chain shows table entry e (colorSequence, $2C65 + e) in write slot e - 1 (entry 0 isn't shown), and
+// its writes lag the RAM by up to a frame (the laser just stepped: still in the previous entry's slot). Read as
+// slot = entry, the game's own band stayed showing beside the glide - two lasers (owner, 2026-12-03).
 struct Band { float y0, y1; uint32_t rgb; };
 uint16_t g_entry_line[64];
 int g_entries = 0;
@@ -323,20 +346,25 @@ bool SetUpLaser(double clock) {
   g_nbands = 0;
   const glide::Track& t = g_tracks[kLaser];
   if (t.live && t.cx < 48) {
-    g_entry_rgb[t.cx] = c16lite::Rgb(m[0x2094]);
+    if (t.cx >= 1) g_entry_rgb[t.cx - 1] = c16lite::Rgb(m[0x2094]);
+    // (the step before, if the writes haven't caught up yet: its own colour back - from the table in RAM, a
+    // gradient entry maybe one rotation on, for that one frame)
+    const int prev = (t.cx + 47) % 48;
+    if (prev >= 1 && wv[prev - 1] == m[0x2088 + (prev & 7)] && m[0x2C65 + prev] != wv[prev - 1])
+      g_entry_rgb[prev - 1] = c16lite::Rgb(m[0x2C65 + prev]);
     float x = 0, y = 0;
     glide::PosAt(t, clock, &x, &y);
     const float e = std::clamp(x / 8, 0.f, 47.f);
     const int k = int(e);
     const float f = e - float(k);
-    g_bands[g_nbands++] = {EntryY(e), EntryY(e + 1), Mix(rgb(k), rgb(k + 1), f)};
+    if (e >= 1) g_bands[g_nbands++] = {EntryY(e - 1), EntryY(e), Mix(rgb(k), rgb(k + 1), f)};
   }
   const int zap = m[0x2087], flash = m[0x2093];
-  if (flash && zap < 48) {
-    g_entry_rgb[zap] = c16lite::Rgb(m[0x2095]);
+  if (flash && zap >= 1 && zap < 48) {
+    g_entry_rgb[zap - 1] = c16lite::Rgb(m[0x2095]);
     // (shown: the colour of $2093 + 1 - the count is taken down after the write: its luminance x 16 + $2088[it & 7])
     const int f = flash + 1;
-    const Band z{float(g_entry_line[zap]), float(g_entry_line[zap + 1]),
+    const Band z{float(g_entry_line[zap - 1]), float(g_entry_line[zap]),
                  c16lite::Rgb(((f << 4) & 0x70) | m[0x2088 + (f & 7)])};
     if (g_nbands) {   // (under the laser)
       g_bands[1] = g_bands[0];
@@ -355,10 +383,15 @@ uint8_t ScreenChar(int cell) { return c16lite::RamW()[kScreen + cell]; }
 uint8_t ScreenColor(int cell) { return c16lite::RamW()[kColors + cell]; }
 
 bool g_swap[40 * 25];
+bool g_bg[40 * 25];     // (set by SwapCell: the cell shows the background - its dots drawn by us)
+int g_blank = -1;       // an empty character (the tile's cells drawn with it), -1: the game's tile drawn
 bool SwapCell(int cell, uint8_t* ch, uint8_t* col) {
-  if (cell >= kCells || !g_swap[cell]) return false;
-  *ch = StarChar(cell % kCols, cell / kCols);
-  *col = 8;
+  if (cell >= kCells) return false;
+  const bool bg = g_swap[cell] || *ch == StarChar(cell % kCols, cell / kCols);
+  g_bg[cell] = bg && g_blank >= 0;
+  if (!g_swap[cell] && !(bg && g_blank >= 0)) return false;
+  *ch = g_blank >= 0 ? uint8_t(g_blank) : StarChar(cell % kCols, cell / kCols);
+  if (g_swap[cell]) *col = 8;   // (a swapped cell: the star pattern's colour - the C16's carries luminance too)
   return true;
 }
 
@@ -384,22 +417,30 @@ void SetLive(bool on, float vx, float vy, double lead) {
 
 void Reset() {
   g_pilot = Pilot{};
+  g_cadence = vrsmooth::Cadence{};
+  for (Look& l : g_look) l = Look{};
+  g_dots = vrsmooth::Dots{};
   for (glide::Track& t : g_tracks) t = glide::Track{};
   for (glide::Shown& s : g_shown) s = glide::Shown{};
   g_shown_clock = -1;
 }
 
-// (the tracks, then the pilot)
-constexpr size_t kSnap = sizeof g_tracks + sizeof(Pilot);
+// (the tracks, then the pilot, then the enemies' cadence and the dots)
+constexpr size_t kDotsAt = sizeof g_tracks + sizeof(Pilot) + sizeof(vrsmooth::Cadence);
+constexpr size_t kSnap = kDotsAt + sizeof(vrsmooth::Dots);
 void Snapshot(std::vector<uint8_t>& out) {
   out.resize(kSnap);
   std::memcpy(out.data(), g_tracks, sizeof g_tracks);
   std::memcpy(out.data() + sizeof g_tracks, &g_pilot, sizeof(Pilot));
+  std::memcpy(out.data() + sizeof g_tracks + sizeof(Pilot), &g_cadence, sizeof(vrsmooth::Cadence));
+  std::memcpy(out.data() + kDotsAt, &g_dots, sizeof(vrsmooth::Dots));
 }
 void Restore(const std::vector<uint8_t>& in) {
   if (in.size() != kSnap) return;
   std::memcpy(g_tracks, in.data(), sizeof g_tracks);
   std::memcpy(&g_pilot, in.data() + sizeof g_tracks, sizeof(Pilot));
+  std::memcpy(&g_cadence, in.data() + sizeof g_tracks + sizeof(Pilot), sizeof(vrsmooth::Cadence));
+  std::memcpy(&g_dots, in.data() + kDotsAt, sizeof(vrsmooth::Dots));
 }
 
 void SetShipFrom(const std::vector<uint8_t>* tracks, double frames_back) {
@@ -440,12 +481,22 @@ void Render(lr::Frame& out, double clock) {
       draws[nd++] = {i, uint8_t(0xE0 + c16lite::RamW()[0x3560 + i]), c16lite::RamW()[0x382E + i]};
   for (int i = kFirstShot; i < kObjects; ++i) {
     const glide::Track& t = g_tracks[i];
-    if (!t.live) continue;
+    if (!t.live) {
+      if (KindOf(i) == kEnemy) g_look[i - kFirstEnemy] = Look{};
+      continue;
+    }
     const int cell = t.cy * kCols + t.cx;
     const uint8_t ch = ScreenChar(cell);
-    if (ch == StarChar(t.cx, t.cy) || g_swap[cell]) continue;   // (nothing there as itself: hit, not drawn yet)
+    if (ch == StarChar(t.cx, t.cy) || g_swap[cell]) {   // (nothing there as itself: hit, not drawn yet)
+      if (KindOf(i) == kEnemy) {   // (an enemy: as it last looked, for a moment - vr_smooth.h)
+        const Look& l = g_look[i - kFirstEnemy];
+        if (l.seen >= 0 && clock - l.seen <= kLookHold) draws[nd++] = {i, l.ch, l.col};
+      }
+      continue;
+    }
     g_swap[cell] = true;
     draws[nd++] = {i, ch, ScreenColor(cell)};
+    if (KindOf(i) == kEnemy) g_look[i - kFirstEnemy] = {ch, ScreenColor(cell), clock};
     // The game moves a thing and draws it in its next cell mid-pass; its position is read at the next pass - at a
     // frame's end the screen may show it a step ahead of its track: the same character next to it, in a cell no
     // tracked thing has, is that (hidden: the glide brings it there)
@@ -457,7 +508,15 @@ void Render(lr::Frame& out, double clock) {
         if (!tracked[c] && ScreenChar(c) == ch) g_swap[c] = true;
       }
   }
+  // the dots ours: the tile's cells drawn with an empty character, the dots after (vr_smooth.h)
+  g_blank = g_dots.have && g_dots.ok ? vrsmooth::BlankChar(c16lite::RamW() + kCharset) : -1;
+  std::fill(std::begin(g_bg), std::end(g_bg), false);
   c16lite::RenderScreen(out, SwapCell, SetUpLaser(clock) ? LineBg : nullptr);
+  out.scale = 1;
+  if (g_fine > 1) vrsmooth::Finer(out, g_fine);
+  if (g_blank >= 0)   // (the dots' colour: $FF16 on each line)
+    vrsmooth::DrawDots(out, g_dots, clock, g_bg, c16lite::kScreenX, c16lite::kScreenY,
+                       [](int py) { return c16lite::Rgb(c16lite::RowReg(py, 1)); });
   // Direct control: the ships at the pilot's position - the lead there, each other ship its cell plus the lead's
   // offset from the lead's cell, turned as the mover turns its steps ($372F + k: low bits flip up / down and left /
   // right, high bits swap the axes)
@@ -487,8 +546,10 @@ void Render(lr::Frame& out, double clock) {
       x += g_shown[d.i].ox;
       y += g_shown[d.i].oy;
     }
-    c16lite::DrawGlyph(out, int(std::lround(x)), int(std::lround(y)), d.ch, d.col);
+    c16lite::DrawGlyphFine(out, x, y, d.ch, d.col);
   }
 }
+
+void SetFine(int scale) { g_fine = std::clamp(scale, 1, 8); }
 
 }  // namespace vr16view

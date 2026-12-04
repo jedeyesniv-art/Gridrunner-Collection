@@ -567,6 +567,11 @@ sections in the order the work was done.
   pad-mode sign was wrong ("reversed for the whole run") - the out-of-pad-mode sign is right; curve 1.6 "a bit too
   shallow" -> 2.0 "feels good"; top speed +10% (110, to be tried). Settings rotate_analog / rotate_deadzone /
   rotate_curve / rotate_speed in grrev_helper.txt.
+- Twin-stick aim (2026-12-04, owner: "rotate to where we point the stick ... 80% quicker"): rotate_mode = aim (the
+  default; speed = the above): the ship (esi at the patch; angle +0x153c, -pi..pi) turns toward atan2(x, -y) of the
+  raw rotate X / Y (profile +0x155370 / +0x155374) - the thrust moves along (sin a, -cos a): 0 = up, larger =
+  clockwise - at up to rotate_aim_speed (198% = 110% x 1.8; 0 = instant), landing exactly; radial deadzone; let go =
+  keeps its heading; while held the thrust check's threshold is -1 (a turn even when lined up). Owner: "awesome".
 ## Play folder (2026-12-01)
 - OWNER'S PLAY FOLDER: C:\JohnGames\GridrunnerCollection (the owner copies it to the Steam Deck). Made / refreshed by
   powershell -ExecutionPolicy Bypass -File tools\package_collection.ps1 [-SkipBuild] [-Dest <folder>]: build.bat, then

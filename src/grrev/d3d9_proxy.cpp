@@ -26,6 +26,10 @@
 //   dpi_aware = 1
 //   rotate_analog = 1    (the right stick rotates the ship at a speed that follows the push - see "Analog rotation";
 //                        0 = the game's own: a fixed speed past a ~28% deadzone)
+//   rotate_mode = aim    (aim: twin-stick - the ship turns to face where the right stick points, at up to
+//                        rotate_aim_speed; speed: the push sets the turn speed, rotate_curve / rotate_speed)
+//   rotate_aim_speed = 198 (aim: the fastest turn, percent of the game's own speed - 110% x 1.8, owner 2026-12-04;
+//                        0 = instant, the ship points where the stick does)
 //   rotate_deadzone = 10 (percent of the stick's travel, 0..25)
 //   rotate_curve = 2.0   (response: speed = push ^ curve; 1 = linear, higher = finer near the centre)
 //   rotate_speed = 110   (percent of the game's own rotation speed, reached at a full push; no limit in the game)
@@ -66,6 +70,8 @@ int g_hide_button = 6;   // a pad button the game doesn't see (Back: the launche
 int g_loopback = 1;      // the music visualiser hears what the PC plays (WASAPI loopback), not the microphone
 int g_input_log = 0;     // log each pad button press (its index; 1 to find a pad's numbers)
 int g_rotate_analog = 1;
+int g_rotate_aim = 1;          // rotate_mode: 1 aim (twin-stick), 0 speed
+int g_rotate_aim_speed = 198;  // percent of the game's turn speed; 0 = instant
 int g_rotate_deadzone = 10;
 float g_rotate_curve = 2.0f;   // (owner 2026-12-04: 1.6 "a bit too shallow")
 int g_rotate_speed = 110;   // (owner 2026-12-04: the game's own +10% at the top end)
@@ -112,6 +118,8 @@ void LoadSettings() {
       else if (!std::strcmp(key, "dump_image")) g_dump_image = std::atoi(val);
       else if (!std::strcmp(key, "rotate_analog")) g_rotate_analog = std::atoi(val);
       else if (!std::strcmp(key, "rotate_deadzone")) g_rotate_deadzone = std::atoi(val);
+      else if (!std::strcmp(key, "rotate_mode")) g_rotate_aim = std::strcmp(val, "speed") != 0;
+      else if (!std::strcmp(key, "rotate_aim_speed")) g_rotate_aim_speed = std::atoi(val);
       else if (!std::strcmp(key, "rotate_curve")) g_rotate_curve = static_cast<float>(std::atof(val));
       else if (!std::strcmp(key, "rotate_speed")) g_rotate_speed = std::atoi(val);
     }
@@ -124,8 +132,9 @@ void LoadSettings() {
   if (g_rotate_deadzone > 25) g_rotate_deadzone = 25;   // (above the game's own ~28% its digital turn would show)
   if (g_rotate_curve < 0.2f || g_rotate_curve > 5.0f) g_rotate_curve = 2.0f;
   if (g_rotate_speed < 10 || g_rotate_speed > 300) g_rotate_speed = 110;
-  Log("rotate: analog %d, deadzone %d%%, curve %.2f, speed %d%%\n", g_rotate_analog, g_rotate_deadzone,
-      g_rotate_curve, g_rotate_speed);
+  if (g_rotate_aim_speed < 0 || g_rotate_aim_speed > 1000) g_rotate_aim_speed = 198;
+  Log("rotate: analog %d, mode %s, aim speed %d%%, deadzone %d%%, curve %.2f, speed %d%%\n", g_rotate_analog,
+      g_rotate_aim ? "aim" : "speed", g_rotate_aim_speed, g_rotate_deadzone, g_rotate_curve, g_rotate_speed);
 }
 
 HMODULE Real() {
@@ -654,23 +663,49 @@ HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEV
 // ((|x| - dz) / (1 - dz)) ^ curve, the same sign whatever the mode - and skips the game's choice; else the game's
 // own code runs as it was (keys, mouse buttons, a centred stick). One more reader, 0x459756 (a thrust: the ship
 // pushed along its angle while |rate| > 0.1), compares with a tiny number instead (0x45975e: fcomp qword [0x4c56e0]
-// -> our kTinyRate), as any turn counted there before.
+// -> our g_turn_threshold), as any turn counted there before.
+// Aim mode (rotate_mode = aim, owner 2026-12-04: "a traditional twin stick control ... rotate quickly"): the ship
+// (esi at 0x469046; its angle at +0x153c, radians in -pi..pi, wrapped by 0x44d6c0) turns toward the stick's
+// direction - target atan2(x, -y) of the raw rotate X / Y axes (profile G+0x155370 / +0x155374): the game moves a
+// ship along (sin a, -cos a) (its thrust, 0x459785), so 0 = up the screen and a larger angle = clockwise, as a push
+// right turns it (owner-checked) - at up to rotate_aim_speed, exactly onto it in the last frame; let go = it keeps
+// its heading. Past the radial deadzone the thrust check sees a turn even when lined up (threshold -1).
 volatile LONG g_raw_axes[6] = {};   // pad 0 (the game's first joystick): lX lY lZ lRx lRy lRz, as read
 volatile LONG g_raw_valid = 0;
-const double kTinyRate = 1e-6;
+double g_turn_threshold = 1e-6;   // the thrust check's (was 0.1; -1 while the aim stick is held)
 __declspec(align(16)) BYTE g_fx_save[512];
 int g_rotate_took = 0;
 
-extern "C" int __cdecl AnalogRotate() {
+float RawAxis(LONG idx) {
+  float v = static_cast<float>(g_raw_axes[idx]) / 1000.0f;   // (the game sets the range -1000..1000)
+  return v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+}
+
+extern "C" int __cdecl AnalogRotate(BYTE* ship) {
+  g_turn_threshold = 1e-6;
   if (!g_raw_valid) return 0;
   const DWORD_PTR g = *reinterpret_cast<DWORD_PTR*>(0x54d54c);
   if (!g) return 0;
   const LONG idx = *reinterpret_cast<LONG*>(g + 0x155370);
   if (idx < 0 || idx > 5) return 0;   // (mapped to something we don't read: the game's own)
-  float x = static_cast<float>(g_raw_axes[idx]) / 1000.0f;   // (the game sets the range -1000..1000)
-  if (x > 1.0f) x = 1.0f;
-  if (x < -1.0f) x = -1.0f;
+  const float x = RawAxis(idx);
   const float dz = static_cast<float>(g_rotate_deadzone) / 100.0f;
+  const LONG idy = *reinterpret_cast<LONG*>(g + 0x155374);
+  if (g_rotate_aim && ship && idy >= 0 && idy <= 5) {
+    const float y = RawAxis(idy);
+    if (x * x + y * y <= dz * dz) return 0;
+    const float pi = 3.14159265f;
+    const float angle = *reinterpret_cast<float*>(ship + 0x153c);
+    float d = std::atan2(x, -y) - angle;
+    while (d > pi) d -= 2.0f * pi;
+    while (d <= -pi) d += 2.0f * pi;
+    const float most = 0.1f * static_cast<float>(g_rotate_aim_speed) / 100.0f;
+    if (g_rotate_aim_speed > 0 && d > most) d = most;
+    if (g_rotate_aim_speed > 0 && d < -most) d = -most;
+    *reinterpret_cast<float*>(0x89f238) = d;
+    g_turn_threshold = -1.0;
+    return 1;
+  }
   const float a = std::fabs(x);
   if (a <= dz) return 0;
   float t = (a - dz) / (1.0f - dz);
@@ -686,7 +721,9 @@ __declspec(naked) void RotateStub() {
     pushad
     fxsave g_fx_save
     fninit                            // (an empty x87 stack for the C code; fxrstor puts it all back)
+    push esi                          // the ship
     call AnalogRotate
+    add esp, 4
     mov g_rotate_took, eax
     fxrstor g_fx_save
     popad
@@ -728,7 +765,7 @@ void InstallAnalogRotate() {
   std::memcpy(test_new + 1, &rel, 4);
   static const BYTE thrust_old[6] = {0xdc, 0x1d, 0xe0, 0x56, 0x4c, 0x00};
   BYTE thrust_new[6] = {0xdc, 0x1d, 0, 0, 0, 0};
-  const DWORD tiny = reinterpret_cast<DWORD>(&kTinyRate);
+  const DWORD tiny = reinterpret_cast<DWORD>(&g_turn_threshold);
   std::memcpy(thrust_new + 2, &tiny, 4);
   // both or neither (the thrust check first: harmless alone)
   if (!PatchCode(0x45975e, thrust_old, thrust_new, 6, "analog rotation (thrust check)")) return;

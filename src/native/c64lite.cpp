@@ -735,20 +735,24 @@ bool SaveState(std::vector<uint8_t>& out) {
   out.assign(reinterpret_cast<const uint8_t*>(&g), reinterpret_cast<const uint8_t*>(&g) + sizeof g);
   return true;
 }
-// (+ a stick waiting out an IRQ: 3 bytes next, 1 due)
+// (+ a stick waiting out an IRQ: 3 bytes next, 1 due; + the pass count - the views time steps by it: without it,
+// run-ahead's frames counted into the real ones' and Voidrunner's enemy glides took ~16 frames for a 4-frame step)
+constexpr size_t kSnapSize = sizeof(State) + sizeof(double) + 4 + sizeof(uint32_t);
 void Snapshot(std::vector<uint8_t>& out) {
-  out.resize(sizeof g + sizeof g_clock + 4);
+  out.resize(kSnapSize);
   std::memcpy(out.data(), &g, sizeof g);
   std::memcpy(out.data() + sizeof g, &g_clock, sizeof g_clock);
   std::memcpy(out.data() + sizeof g + sizeof g_clock, g_joy_next, 3);
   out[sizeof g + sizeof g_clock + 3] = g_joy_due ? 1 : 0;
+  std::memcpy(out.data() + sizeof g + sizeof g_clock + 4, &g_sync_count, sizeof g_sync_count);
 }
 void Restore(const std::vector<uint8_t>& in) {
-  if (in.size() != sizeof g + sizeof g_clock + 4) return;
+  if (in.size() != kSnapSize) return;
   std::memcpy(&g, in.data(), sizeof g);
   std::memcpy(&g_clock, in.data() + sizeof g, sizeof g_clock);
   std::memcpy(g_joy_next, in.data() + sizeof g + sizeof g_clock, 3);
   g_joy_due = in[sizeof g + sizeof g_clock + 3] != 0;
+  std::memcpy(&g_sync_count, in.data() + sizeof g + sizeof g_clock + 4, sizeof g_sync_count);
 }
 void SetQuiet(bool quiet) { g_quiet = quiet; }
 void SyncSid() {

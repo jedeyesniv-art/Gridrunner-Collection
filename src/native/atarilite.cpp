@@ -837,15 +837,18 @@ bool SaveState(std::vector<uint8_t>& out) {
   out.assign(reinterpret_cast<const uint8_t*>(&g), reinterpret_cast<const uint8_t*>(&g) + sizeof g);
   return true;
 }
+// (+ the pass count, as c64lite / c16lite: a view timing steps by it sees only the real frames' passes)
 void Snapshot(std::vector<uint8_t>& out) {
-  out.resize(sizeof g + sizeof g_clock);
+  out.resize(sizeof g + sizeof g_clock + sizeof g_sync_count);
   std::memcpy(out.data(), &g, sizeof g);
   std::memcpy(out.data() + sizeof g, &g_clock, sizeof g_clock);
+  std::memcpy(out.data() + sizeof g + sizeof g_clock, &g_sync_count, sizeof g_sync_count);
 }
 void Restore(const std::vector<uint8_t>& in) {
-  if (in.size() != sizeof g + sizeof g_clock) return;
+  if (in.size() != sizeof g + sizeof g_clock + sizeof g_sync_count) return;
   std::memcpy(&g, in.data(), sizeof g);
   std::memcpy(&g_clock, in.data() + sizeof g, sizeof g_clock);
+  std::memcpy(&g_sync_count, in.data() + sizeof g + sizeof g_clock, sizeof g_sync_count);
 }
 void SetQuiet(bool quiet) { g_quiet = quiet; }
 void SetSteadyText(int lum) { g_steady_lum = lum < 0 ? -1 : lum & 0x0E; }

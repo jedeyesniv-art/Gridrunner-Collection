@@ -926,7 +926,7 @@ int Play(Host& h, Game& game) {
       if (opt.frames && frame >= opt.frames) running = false;
     }
 
-    // Sound: the ST's mono (+ side) or the Amiga's stereo at 48 kHz, the collection's gain and limiter (volume::Put);
+    // Sound: the ST's mono (+ side) or the Amiga's (mixed to mono) at 48 kHz, the collection's gain and limiter;
     // ~50 ms kept queued, played up to 0.5% faster or slower (a vsync-locked game runs at the display's rate).
     std::vector<float>& samples = machine->Audio();
     if (audio && !samples.empty()) {
@@ -939,9 +939,12 @@ int Play(Host& h, Game& game) {
           lr[2 * i] = int16_t(std::clamp(samples[i] + sd, -1.0f, 1.0f) * 32767);
           lr[2 * i + 1] = int16_t(std::clamp(samples[i] - sd, -1.0f, 1.0f) * 32767);
         }
-      } else {
+      } else {   // the Amiga: mono, both speakers (owner, 2026-12-04). Paula hard-pans voice 0 left and 1 / 2 right, and
+                 // the game picks voices by effect, not by place (every explosion came from the left) - the ST's mono.
+                 // L + R keeps a voice as loud in each ear as it was in its own speaker.
         lr.resize(samples.size());
-        for (size_t i = 0; i < samples.size(); ++i) lr[i] = int16_t(std::clamp(samples[i], -1.0f, 1.0f) * 32767);
+        for (size_t i = 0; i + 1 < samples.size(); i += 2)
+          lr[i] = lr[i + 1] = int16_t(std::clamp(samples[i] + samples[i + 1], -1.0f, 1.0f) * 32767);
       }
       int queued = SDL_GetAudioStreamQueued(audio) / 4;
       if (queued > kRate / 5) SDL_ClearAudioStream(audio), queued = 0;

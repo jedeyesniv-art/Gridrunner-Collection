@@ -924,7 +924,8 @@ sections in the order the work was done.
   ($6C -> $62D74, INTENA $C010; it does the ST VBL's work in the same order), mouse from JOY0DAT (deltas, clamped
   0..318 / 0..254), left button CIA-A PRA bit 6, right POTGOR bit 10, no joystick; lowres 320 x 256, 4 planes $2800
   apart; play clips to lines $0A..$D2 (ST $0A..$AA: the Amiga's playfield is 40 lines taller); sound = the ST's 3-voice
-  driver on Paula channels 0-2 (square-wave samples).
+  driver on Paula channels 0-2 (square-wave samples). Played in mono (owner, 2026-12-04): Paula hard-pans 0 left, 1 / 2
+  right, and the game picks a voice by effect, so every explosion came from the left speaker (on the Deck).
 - Tools: sgr.exe --ramdump=N:<file> (the ST's RAM after frame N) for the comparison; the decruncher was run by a
   scratch Musashi harness.
 - Our machine: src/sgr/amiga.* (amiga::Machine, a cpu::Bus like st::Machine - cpu.h's Bus is the CPU's interface now;

@@ -1,6 +1,7 @@
-// launcher_sound.h - the launcher's sound stings, each game's own: its lane-switch click when the selection moves to
-// it, its death / explosion when it is started. Files <dir>\<id>_move.wav and <id>_launch.wav (tools/launcher_sounds.py;
-// the play folder's sounds\, else the repo's art\sounds\ - not in git). Missing files are silent.
+// launcher_sound.h - the launcher's sound stings: one when the selection moves, one when a game starts. Files
+// <dir>\move.wav and launch.wav for every game (Gridrunner iOS's shot and power-up collect: tools/launcher_sounds.py),
+// or a game's own <id>_move.wav / <id>_launch.wav; the play folder's sounds\, else the repo's art\sounds\ (not in
+// git: the game's). Missing files are silent.
 #pragma once
 
 #include <filesystem>

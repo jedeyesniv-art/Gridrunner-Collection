@@ -73,7 +73,7 @@ Visual Studio 2026 (18) with its clang, CMake, Ninja, Git Bash, and Python 3 wit
 - Gridrunner, Matrix, Voidrunner, Super Gridrunner, Gridrunner++, Gridrunner iOS, Gridrunner Revolution and
   Gridrunner 2018: Jeff Minter, Llamasoft (Matrix C16: Aaron Liddiment's conversion). All games belong to their
   respective owners. This project ships none of them except Gridrunner iOS, with permission; the launcher shows
-  their cover art.
+  their cover art and plays two of Gridrunner iOS's sounds.
 - Gridrunner++ Enhanced Edition: [Frogacuda](https://github.com/Frogacuda/Gridrunner-Enhanced-Edition), whose code
   is 0BSD; the Llamasoft material and assets keep their rights (see `grpp\LICENSE.txt`). See also Frogacuda's
   [OpenMinotaur](https://github.com/Frogacuda/OpenMinotaur).

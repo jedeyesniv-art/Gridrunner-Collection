@@ -56,6 +56,8 @@ void Play(const std::string& key) {
 
 int Init(const fs::path& dir, const std::vector<std::string>& ids) {
   if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0;
+  Load(dir / "move.wav", "_move");       // (every game's, unless it has its own)
+  Load(dir / "launch.wav", "_launch");
   for (const std::string& id : ids) {
     Load(dir / (id + "_move.wav"), id + "_move");
     Load(dir / (id + "_launch.wav"), id + "_launch");
@@ -73,8 +75,8 @@ void Shutdown() {
   g_clips.clear();
 }
 
-void Move(const std::string& id) { Play(id + "_move"); }
-void Launch(const std::string& id) { Play(id + "_launch"); }
+void Move(const std::string& id) { Play(g_clips.count(id + "_move") ? id + "_move" : "_move"); }
+void Launch(const std::string& id) { Play(g_clips.count(id + "_launch") ? id + "_launch" : "_launch"); }
 void SetVolume(float v) { g_volume = v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
 
 }  // namespace lsound

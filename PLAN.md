@@ -56,7 +56,10 @@
    Checked: the release launcher shows "game files needed" with the names. Gridrunner iOS: shipped in the release,
    the exe with the IPA (owner has permission, as for the earlier collections). Left: owner's intro, GitHub repo + first commit / release (owner asks), the
    owner's pad / Deck run of the release zip, maybe a header picture (Tempest's tools/github_art.py).
-3. Launcher polish left from phase 1: sounds. ("Add to Steam" + its library art and the program icon: done 2026-12-03.)
+3. Launcher sounds (2026-12-04, owner: Gridrunner iOS's shot "swsh" when moving, its power-up "twinkle" when
+   starting): tools/launcher_sounds.py -> art\sounds\move.wav (acshoot2.wav) / launch.wav (powerupget.wav), shared
+   by every game (lsound: a game's own <id>_*.wav first); packaged in sounds\ (release too). Picked by analysis -
+   owner confirmed by ear (other candidates: acshoot, c64_fire / powerup, powerup2-4, pup_4-7). ("Add to Steam" + its library art and the program icon: done 2026-12-03.)
 4. Emulated versions' polish: owner pad test (deadzone, 8-way feel); the Start button's key per version; even-loudness
    gain for retro8 (volume.cpp has none yet).
 5. Per-game profile clean-up (main loop, pass cost, free routines, player position, renderer as one table) - six

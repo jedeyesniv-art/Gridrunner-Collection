@@ -84,6 +84,17 @@ if (Test-Path $steamart) {
     Write-Warning "no art\steam (run tools\steam_art.py): no Steam library art in the package"
 }
 
+# The launcher's sounds (tools\launcher_sounds.py -> art\sounds\, not in git: Gridrunner iOS's shot and power-up
+# collect - shipped with the iOS game, as it is).
+$sounds = Join-Path $repo "art\sounds"
+if (-not (Test-Path (Join-Path $sounds "move.wav"))) { & python -I (Join-Path $repo "tools\launcher_sounds.py") | Out-Null }
+if (Test-Path (Join-Path $sounds "move.wav")) {
+    New-Item -ItemType Directory -Force (Join-Path $dist "sounds") | Out-Null
+    Get-ChildItem $sounds -Filter "*.wav" | Copy-Item -Destination (Join-Path $dist "sounds")
+} else {
+    Write-Warning "no art\sounds (run tools\launcher_sounds.py with the Gridrunner IPA): the launcher is silent"
+}
+
 # The games (hard links: same disk, no second copy; copying the folder elsewhere copies them).
 $games = @("gridrunner-c64.zip", "gridrunner-c64.prg", "gridrunner-vic20-cart.prg", "gridrunner-atari8.zip",
            "matrix-c64.prg", "matrix-vic20.zip", "matrix-c16.zip", "voidrunner-c16.zip", "Voidrunner_C64_EN.zip",

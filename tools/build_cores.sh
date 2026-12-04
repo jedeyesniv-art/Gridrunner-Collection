@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Builds the libretro cores retro8.exe loads into build/cores/ (Git Bash):  bash tools/build_cores.sh [x64sc xvic xplus4 atari800 puae]
-# MinGW gcc + make from the portable Strawberry Perl (C:\Tempest2k\third_party\strawberry, or STRAWBERRY=<its c\bin>).
+# MinGW gcc + make from the portable Strawberry Perl 5.42.3.1 (64-bit), unzipped to third_party/strawberry (or
+# STRAWBERRY=<its c\bin>; without either, the Tempest Collection's copy: C:\Tempest2k\third_party\strawberry).
 # LDFLAGS=-static: the VICE cores would otherwise need libwinpthread-1.dll, which isn't there outside a MinGW shell
 # (LoadLibrary error 126 when started from the launcher).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SB="${STRAWBERRY:-/c/Tempest2k/third_party/strawberry/c/bin}"
+SB="${STRAWBERRY:-$ROOT/third_party/strawberry/c/bin}"
+[ -d "$SB" ] || SB=/c/Tempest2k/third_party/strawberry/c/bin
 export PATH="$SB:$PATH"
 mkdir -p "$ROOT/build/cores"
 targets=("$@")

@@ -49,9 +49,13 @@
    odd" - more play to find what; a shot seemed to kill a droid beside it once (check against VICE if it recurs);
    cameloid levels unseen in tests.
 1. (Done 2026-12-03: the C16's NTSC timing.) The Deck test of the newest versions.
-2. Release prep: licence notices for the outside code (Musashi, touchHLE (MPL-2.0), Frogacuda's code (0BSD), reSID /
-   VICE (GPL-2) - retro8.exe is GPL; AltirraOS in retro8 (its notice kept: "Copyright (C) 2008-2018 Avery Lee",
-   permissive)); a README with Frogacuda's credit and link; decide the repo's licence.
+2. Release prep (2026-12-04, owner: MIT-0 for our code as Llamatron; ship the Commodore ROMs as VICE does):
+   LICENSE (MIT-0), licences/THIRD-PARTY-NOTICES.txt, README.md (the intro is a placeholder for the owner's own
+   words), package_collection.ps1 -Release -> dist\release\GridrunnerCollection + dist\GridrunnerCollection-<date>.zip
+   (no games, empty userdata, licences\ + SOURCE.txt, a check that refuses game files; zip_folder.ps1 from Tempest).
+   Checked: the release launcher shows "game files needed" with the names. Gridrunner iOS: shipped in the release,
+   the exe with the IPA (owner has permission, as for the earlier collections). Left: owner's intro, GitHub repo + first commit / release (owner asks), the
+   owner's pad / Deck run of the release zip, maybe a header picture (Tempest's tools/github_art.py).
 3. Launcher polish left from phase 1: sounds. ("Add to Steam" + its library art and the program icon: done 2026-12-03.)
 4. Emulated versions' polish: owner pad test (deadzone, 8-way feel); the Start button's key per version; even-loudness
    gain for retro8 (volume.cpp has none yet).

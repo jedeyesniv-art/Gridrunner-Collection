@@ -36,7 +36,8 @@ program per game (separate processes).
   addition off (look, pace, laser slowdown, run-ahead, grid stick -> plain 8-way, low input lag, direct control, intro
   skips, steady text). Version names: plain ("Gridrunner (VIC-20)"); the emulated ones "..., emulated".
   Art: real covers / scans where available.
-- iOS: ship the exe with the IPA, include the source. Name: Gridrunner Collection.
+- iOS: ship the exe with the IPA, include the source - in public releases too: the owner has permission to distribute
+  the IPA (as in their earlier collections). Don't question it again. Name: Gridrunner Collection.
 
 ## Rules (carried over from the other collections)
 - Commit / push / release only when the owner asks; public repo later, commits under the GitHub no-reply email.
@@ -66,6 +67,8 @@ matrix-c16.zip, voidrunner-c16.zip, Voidrunner_C64_EN.zip (Voidrunner_ZX-Spectru
   tools/more_art.py -> MORE LLAMASOFT pictures.
 - Play folder: tools/package_collection.ps1 [-SkipBuild] -> C:\JohnGames\GridrunnerCollection (the owner copies it to
   the Deck). Its userdata\ is its own - kept on every refresh. Never publish it (it holds the games).
+  -Release: the public package (dist\release\ + dist\GridrunnerCollection-<date>.zip): no games but the iOS exe (owner has permission for the IPA), empty
+  userdata, licences\ (licences/THIRD-PARTY-NOTICES.txt + texts + SOURCE.txt); refuses game files. LICENSE = MIT-0.
 
 ## Testing kit
 - `build/retro8.exe --game=<id> --headless --frames=N --userdata=logs/x --press=F:b:30 --shot=F:x.bmp`; --list;

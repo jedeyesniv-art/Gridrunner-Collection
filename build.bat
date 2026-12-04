@@ -1,5 +1,5 @@
 @echo off
-rem Builds build\t2k.exe (Release, clang, Ninja) inside the VS x64 environment.
+rem Builds the Gridrunner Collection into build\ (Release, clang, Ninja) inside the VS x64 environment.
 set "PATH=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer;%PATH%"
 call "%ProgramFiles%\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
 set "PATH=%ProgramFiles%\Microsoft Visual Studio\18\Community\VC\Tools\Llvm\x64\bin;%PATH%"

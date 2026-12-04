@@ -300,7 +300,8 @@ std::vector<Game> MakeGames(const fs::path& base) {
         x.status = std::string(x.target) + " not found";
         if (std::strcmp(x.id, "grpp") == 0) x.help = {"Build it: tools\\build_grpp.bat (after tools/get_third_party.sh)."};
         if (std::strcmp(x.id, "grios") == 0)
-          x.help = {"Copy Minotaur Project Remastered's Gridrunner.exe there: bash tools/get_grios.sh."};
+          x.help = {"Put Minotaur Project Remastered's Gridrunner.exe (the touchHLE build with the game in it)",
+                    "in the grios folder next to the launcher (building: bash tools/get_grios.sh)."};
       } else if (std::strcmp(x.id, "sgr") == 0 && !x.missing[0].empty() && !x.missing[1].empty()) {
         x.status = "game files needed";
         x.help = {"Put the Llamatron disk (Llamatron ST.msa - Super Gridrunner is on it) or the Amiga disk (an",
@@ -723,8 +724,9 @@ int main(int argc, char** argv) {
       SDL_Delay(1000);   // (its last writes)
       reopen = true;
     }
-    const fs::path icon = steam_art / "icon_256.png";
-    std::string err = steamsc::Add(shortcut, "Gridrunner Collection", self_exe, fs::exists(icon) ? icon : self_exe);
+    // the icon = the exe (res/gridrunner.ico is in it): Steam's desktop shortcut (.url) copies it, and Windows shows no
+    // icon for a .png there (steam_art\icon_256.png gave a blank one)
+    std::string err = steamsc::Add(shortcut, "Gridrunner Collection", self_exe, self_exe);
     if (err.empty()) err = steamsc::WriteArt(shortcut, steam_art);
     if (reopen && !steam_exe.empty()) lwin::RunDetached(steam_exe, L"");
     message = err.empty() ? "added to Steam as Gridrunner Collection" : err;

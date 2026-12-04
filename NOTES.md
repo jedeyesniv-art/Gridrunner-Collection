@@ -806,6 +806,16 @@ sections in the order the work was done.
   the ST remaster's. retro8's fill box and "sharp" scaling work in machine pixels (box x scale). The mix is gone.
   Headless pictures stay at the machine's size (the grid's own steps); --set=test_fine=4 for the finer one. The "Enter zone" screen's grid (a pixel every frame,
   outside the main loop) is left as it is.
+  Still not smooth (2026-12-04, owner: "the loading screen scroll is perfectly smooth, but then the playfield scroll
+  is not. I don't buy it's the CRT filter"). Measured (--picdump 2 pictures a frame, test_fine=4, the grid lines'
+  phase per picture - scratchpad gridphase.py): it moved on only 40% of pictures, 0.25 px at a time, on an uneven
+  2-3 picture cadence - the quarter pixels at ~0.2 px a frame. And the steps (--trace of $3C00: 338 x 5 frames,
+  46 x 6 in 2000) made the "share of the step gone" stand still for ~0.9 frame before each 6 (capped at 1). The
+  Enter zone grid: a whole pixel every frame - even by nature. Now: GridShown - the drawn place moves on at
+  1 / period a frame, steered 10% of the gap a frame toward count + share (share capped at 1.25), never backward
+  (not in the snapshot: it only follows); FineGrid draws the pattern at that exact place, a fine pixel crossed by an
+  edge mixed by coverage in light (2.2; a 65-step table per colour pair) - only an edge's fine pixel, not the
+  whole-pixel fade the owner disliked. Measured: 0.094-0.103 px every picture (2%-98%), no stalls; ~1 ms a picture.
 
 ## Native Gridrunner Atari 8-bit (2026-12-02, owner: "an interesting version")
 - gridrunner_a8_native ("Gridrunner (Atari 8-bit, enhanced)"): gridrunner-atari8.zip's "Grid Runner.atr" on

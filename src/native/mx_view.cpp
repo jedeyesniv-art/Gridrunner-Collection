@@ -177,16 +177,27 @@ bool PlaceOf(int i, int* x, int* y) {
 
 // The C16's scrolling grid: the zapper routine ($15E8) rotates the grid character ($3C00) a pixel down every other
 // half step of the zappers - every ~5.5 frames, by the pass clock - and with $3E bit 7 each byte a pixel left too
-// (a diagonal scroll). Drawn smoothly: the pattern moved by how far the clock is into the step, in a finer picture
-// (FineGrid).
+// (a diagonal scroll). Drawn smoothly: the pattern moved at the steps' average speed (GridShown), in a finer picture
+// with its edges covered by the share of a fine pixel they cross (FineGrid).
 struct GridScroll {
   uint8_t cur[8] = {};
   bool have = false;
   int kind = 0;           // the last step: 0 not a rotation (no smoothing), 1 down, 2 down + left
   double t_step = -1;     // the clock when the last step was seen
   double period = 5.5;    // frames a step takes (averaged)
+  double count = 0;       // rotation steps seen (the pattern's place, in pixels)
 };
 GridScroll g_grid;
+// Where the grid is drawn (in steps, as GridScroll::count), picture by picture - not part of the snapshot: it only
+// follows. The game steps every 5 or 6 frames (2026-12-04: 338 x 5, 46 x 6 in 2000 frames of play); drawn at
+// "count + the share of the step gone" it stood still for most of a frame before each 6 (the share capped at 1),
+// and in quarter pixels (the fine picture's) it moved on only one picture in three at 120 Hz. Now it moves on at the
+// average speed (1 / period a frame), steered gently (10% of the gap a frame) toward that place, never backward.
+struct GridShown {
+  double pos = 0;
+  double clock = -1;      // the picture it was drawn for (-1: none: start at the place)
+};
+GridShown g_grid_shown;
 void Down(const uint8_t* in, uint8_t* out) {
   out[0] = in[7];
   for (int i = 1; i < 8; ++i) out[i] = in[i - 1];
@@ -211,6 +222,7 @@ void ObserveGrid(double clock) {
   const double gap = clock - g.t_step;
   if (g.kind && g.t_step >= 0 && gap > 0.2 && gap < 30)
     g.period = gap < g.period * 0.5 ? gap : g.period + (gap - g.period) * 0.1;
+  if (g.kind) g.count += 1;
   g.t_step = clock;
   std::memcpy(g.cur, now, 8);
 }
@@ -246,13 +258,26 @@ bool SwapCell(int cell, uint8_t* ch, uint8_t* col) {
 // After the screen is drawn: its grid cells (the grid character in a grid cell, or a hidden cell showing it). The
 // picture is drawn at a moment within the frame run last, which may be before the step that frame made: then moved
 // back toward the step before (the pattern's place moves on evenly either side of a step).
-// How far (-1..1 steps) the grid's pattern is from where the picture draws it at `clock` (false: not scrolling).
+// How far (in pixels, steps) the grid's pattern is drawn from where the picture has it at `clock` (false: not
+// scrolling). Once a picture: it moves GridShown on.
 bool GridShift(double clock, double* d) {
   const GridScroll& g = g_grid;
-  if (!g.have || !g.kind || g.t_step < 0 || g.period <= 0) return false;
+  GridShown& s = g_grid_shown;
   const uint8_t* shown = g_c->ram() + g_c->grid_char;   // (as the picture was drawn)
-  if (std::memcmp(shown, g.cur, 8) != 0) return false;
-  *d = std::clamp((clock - g.t_step) / g.period, -1.0, 1.0);
+  if (!g.have || !g.kind || g.t_step < 0 || g.period <= 0 || std::memcmp(shown, g.cur, 8) != 0) {
+    s.clock = -1;
+    return false;
+  }
+  // the place: the steps seen and the share of the next one gone (a late step: up to a quarter past it)
+  const double place = g.count + std::clamp((clock - g.t_step) / g.period, -1.0, 1.25);
+  const double dt = clock - s.clock;
+  if (s.clock < 0 || dt < 0 || dt > 10 || std::fabs(place - s.pos) > 2) {
+    s.pos = place;   // (a start, a loaded state, a jump)
+  } else {
+    s.pos += dt * std::max(0.0, 1.0 / g.period + 0.1 * (place - s.pos));
+  }
+  s.clock = clock;
+  *d = std::clamp(s.pos - g.count, -1.5, 1.5);
   return true;
 }
 // A grid cell's colours: the cell's (a hidden cell: the grid's) and the background under it (a pixel the pattern
@@ -274,9 +299,11 @@ bool IsGridCell(int cell) {
 }
 
 // The picture made `g_fine` times finer (each pixel a block), and the grid cells drawn again with the pattern moved
-// by the fraction of the step gone, in 1/g_fine pixels - solid colours. The CRT takes it as a supersampled picture.
-// (A mix of the two steps' patterns at the machine's size - in light, so it didn't dim - looked soft, and wrong with
-// the CRT off: owner 2026-12-03.)
+// by GridShift, exactly: a fine pixel the pattern's edge crosses gets the colours by how much of it each covers
+// (mixed in light: no dimming), so the edges move on every picture instead of in 1/g_fine pixel jumps (2026-12-04,
+// owner: the play grid not smooth while the "Enter zone" one - a whole pixel a frame - is). The CRT takes it as a
+// supersampled picture. (A mix of the two steps' patterns at the machine's size - whole pixels fading - looked soft,
+// and wrong with the CRT off: owner 2026-12-03. Here only a fine pixel's width at an edge is mixed.)
 int g_fine = 1;
 void FineGrid(lr::Frame& out, double clock) {
   const int S = g_fine, W = int(out.width), H = int(out.height);
@@ -291,21 +318,55 @@ void FineGrid(lr::Frame& out, double clock) {
   out.width = unsigned(W * S), out.height = unsigned(H * S), out.scale = unsigned(S);
   double d = 0;
   if (!GridShift(clock, &d)) return;
-  const int q = int(std::lround(d * S));   // fine pixels moved (down; and left too when diagonal)
-  if (q == 0) return;
+  if (std::fabs(d) < 1e-6) return;
   const bool diag = g_grid.kind == 2;
   const int period = 8 * S;
+  // Per fine row (and column, diagonal): the pattern's two pixels it spans and the first one's share. The pattern
+  // moves down by d (and left by d when diagonal): fine row fy shows the pattern at fy / S - d.
+  struct Span { uint8_t p0, p1; float w0; };
+  auto span = [&](int f, double shift) {
+    const double u = f / double(S) + shift, fl = std::floor(u);
+    const int p = ((int(fl) % 8) + 8) % 8;
+    const double w0 = std::min(1.0, (1.0 - (u - fl)) * S);
+    return Span{uint8_t(p), uint8_t((p + 1) % 8), float(w0)};
+  };
+  Span rows[64], cols[64];
+  for (int f = 0; f < period; ++f) {
+    rows[f] = span(f, -d);
+    cols[f] = diag ? span(f, d) : Span{uint8_t(f / S), uint8_t(f / S), 1.0f};
+  }
+  // fg / bg mixed in light (2.2), by coverage in 1/64ths; the table made once per colour pair
+  static uint32_t mix[65];
+  static uint32_t mix_fg = 1, mix_bg = 1;
+  auto make_mix = [&](uint32_t fg, uint32_t bg) {
+    if (fg == mix_fg && bg == mix_bg) return;
+    mix_fg = fg, mix_bg = bg;
+    for (int k = 0; k <= 64; ++k) {
+      const double a = k / 64.0;
+      uint32_t c = fg & 0xFF000000u;
+      for (int sh = 0; sh < 24; sh += 8) {
+        const double f = std::pow(((fg >> sh) & 0xFF) / 255.0, 2.2), b = std::pow(((bg >> sh) & 0xFF) / 255.0, 2.2);
+        c |= uint32_t(std::lround(std::pow(f * a + b * (1 - a), 1 / 2.2) * 255.0)) << sh;
+      }
+      mix[k] = c;
+    }
+  };
   for (int cell = 0; cell < g_c->Cells(); ++cell) {
     if (!IsGridCell(cell)) continue;
     uint32_t fg = 0, bg = 0;
     if (!GridColours(out, cell, S, &fg, &bg)) continue;
+    make_mix(fg, bg);
     const int x0 = (g_c->pic_x + cell % g_c->cols * 8) * S, y0 = (g_c->pic_y + cell / g_c->cols * 8) * S;
     for (int fy = 0; fy < period; ++fy) {
-      const uint8_t bits = g_grid.cur[((fy - q) % period + period) % period / S];
+      const Span& r = rows[fy];
+      const uint8_t b0 = g_grid.cur[r.p0], b1 = g_grid.cur[r.p1];
       uint32_t* row = &out.pixels[size_t(y0 + fy) * out.width + x0];
       for (int fx = 0; fx < period; ++fx) {
-        const int sx = diag ? ((fx + q) % period + period) % period / S : fx / S;
-        row[fx] = (bits & (0x80 >> sx)) ? fg : bg;
+        const Span& c = cols[fx];
+        const float h0 = (b0 & (0x80 >> c.p0) ? c.w0 : 0.f) + (b0 & (0x80 >> c.p1) ? 1.f - c.w0 : 0.f);
+        const float h1 = (b1 & (0x80 >> c.p0) ? c.w0 : 0.f) + (b1 & (0x80 >> c.p1) ? 1.f - c.w0 : 0.f);
+        const float cover = r.w0 * h0 + (1.f - r.w0) * h1;
+        row[fx] = mix[std::lround(cover * 64.f)];
       }
     }
   }
@@ -348,6 +409,7 @@ void Install(const Config* c) {
 
 void Reset() {
   g_grid = GridScroll{};
+  g_grid_shown = GridShown{};
   for (glide::Track& t : g_tracks) t = glide::Track{};
   for (glide::Shown& s : g_shown) s = glide::Shown{};
   g_shown_clock = -1;

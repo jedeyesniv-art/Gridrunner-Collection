@@ -20,6 +20,13 @@
 //   hide_button = 6   (a pad button the game never sees - Back, the launcher's menu; -1 = none)
 //   loopback = 1      (the music visualiser hears what the PC plays - its own music - instead of the default
 //                     recording device, today a microphone: silence. 0 = the microphone, as it was)
+//   score_name =          (a high score's name, filled in and confirmed at once - no letter picker; empty = the
+//                        game's own picker. Owner 2026-12-04. Up to 40 characters, upper case.)
+//   sony_layout = 1      (a PlayStation pad - DualSense, DualSense Edge, DualShock 4 - read as an Xbox pad: Cross
+//                        confirms, Circle backs out, the right stick turns; 0 = as DirectInput gives it)
+//   pad_blocks_mouse = 1 (while a pad is connected and read, the game gets no mouse input and its bee pointer is
+//                        hidden: it moved the level select and the ship jumped to the mouse - owner 2026-12-04;
+//                        no pad = the mouse and pointer work)
 //   input_log = 0     (1: log each pad button press with its index. The owner's Xbox pad: A 0, B 1, Back 6)
 //   max_fps = 60      (frame cap; 0 = none. 60 by default: the game's logic steps once a frame - at 120 it ran
 //                     fast (owner) - so it is held to 60, each frame shown for two refreshes of a 120 Hz screen)
@@ -30,6 +37,9 @@
 //                        rotate_aim_speed; speed: the push sets the turn speed, rotate_curve / rotate_speed)
 //   rotate_aim_speed = 198 (aim: the fastest turn, percent of the game's own speed - 110% x 1.8, owner 2026-12-04;
 //                        0 = instant, the ship points where the stick does)
+//   rotate_aim_threshold = 50 (aim: how far the stick must be pushed, percent, for its direction to count - the
+//                        spring-back of a flick passes the centre and overshoots, and was read as an aim the
+//                        other way: "it will spin out for a moment"; after a flick the ship finishes its turn)
 //   rotate_deadzone = 10 (percent of the stick's travel, 0..25)
 //   rotate_curve = 2.0   (response: speed = push ^ curve; 1 = linear, higher = finer near the centre)
 //   rotate_speed = 110   (percent of the game's own rotation speed, reached at a full push; no limit in the game)
@@ -49,6 +59,7 @@
 #include <intrin.h>
 #include <tlhelp32.h>
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -68,10 +79,14 @@ int g_max_fps = 60;   // (the game steps once a frame: faster above 60 - owner)
 int g_esc_button = 1;    // the pad button that presses Esc instead (DirectInput index: B on an Xbox pad); -1 = none
 int g_hide_button = 6;   // a pad button the game doesn't see (Back: the launcher's menu); -1 = none
 int g_loopback = 1;      // the music visualiser hears what the PC plays (WASAPI loopback), not the microphone
+char g_score_name[48] = "";   // (empty: the game's own name entry)
+int g_sony_layout = 1;   // PlayStation pads rearranged into the Xbox layout the game expects
+int g_pad_blocks_mouse = 1;   // no mouse input to the game while a pad is in use
 int g_input_log = 0;     // log each pad button press (its index; 1 to find a pad's numbers)
 int g_rotate_analog = 1;
 int g_rotate_aim = 1;          // rotate_mode: 1 aim (twin-stick), 0 speed
 int g_rotate_aim_speed = 198;  // percent of the game's turn speed; 0 = instant
+int g_rotate_aim_threshold = 50;   // percent: a push this far sets the aim (less: the aim is kept)
 int g_rotate_deadzone = 10;
 float g_rotate_curve = 2.0f;   // (owner 2026-12-04: 1.6 "a bit too shallow")
 int g_rotate_speed = 110;   // (owner 2026-12-04: the game's own +10% at the top end)
@@ -104,7 +119,18 @@ void LoadSettings() {
   FILE* f = _wfopen((ExeDir() + L"grrev_helper.txt").c_str(), L"r");
   if (f) {
     char line[256];
+    g_score_name[0] = 0;   // (a file without it: the game's own entry)
     while (std::fgets(line, sizeof line, f)) {
+      if (!std::strncmp(line, "score_name", 10) && std::strchr(line, '=')) {   // the rest of the line (spaces too)
+        const char* v = std::strchr(line, '=') + 1;
+        while (*v == ' ' || *v == '\t') ++v;
+        size_t n = 0;
+        for (; v[n] && v[n] != '\r' && v[n] != '\n' && n < 40; ++n)
+          g_score_name[n] = static_cast<char>(std::toupper(static_cast<unsigned char>(v[n])));
+        while (n > 0 && g_score_name[n - 1] == ' ') --n;
+        g_score_name[n] = 0;
+        continue;
+      }
       char key[64] = {}, val[128] = {};
       if (line[0] == '#' || std::sscanf(line, " %63[a-z_] = %127s", key, val) != 2) continue;
       if (!std::strcmp(key, "borderless")) g_borderless = std::atoi(val);
@@ -114,12 +140,15 @@ void LoadSettings() {
       else if (!std::strcmp(key, "esc_button")) g_esc_button = std::atoi(val);
       else if (!std::strcmp(key, "hide_button")) g_hide_button = std::atoi(val);
       else if (!std::strcmp(key, "input_log")) g_input_log = std::atoi(val);
+      else if (!std::strcmp(key, "pad_blocks_mouse")) g_pad_blocks_mouse = std::atoi(val);
+      else if (!std::strcmp(key, "sony_layout")) g_sony_layout = std::atoi(val);
       else if (!std::strcmp(key, "loopback")) g_loopback = std::atoi(val);
       else if (!std::strcmp(key, "dump_image")) g_dump_image = std::atoi(val);
       else if (!std::strcmp(key, "rotate_analog")) g_rotate_analog = std::atoi(val);
       else if (!std::strcmp(key, "rotate_deadzone")) g_rotate_deadzone = std::atoi(val);
       else if (!std::strcmp(key, "rotate_mode")) g_rotate_aim = std::strcmp(val, "speed") != 0;
       else if (!std::strcmp(key, "rotate_aim_speed")) g_rotate_aim_speed = std::atoi(val);
+      else if (!std::strcmp(key, "rotate_aim_threshold")) g_rotate_aim_threshold = std::atoi(val);
       else if (!std::strcmp(key, "rotate_curve")) g_rotate_curve = static_cast<float>(std::atof(val));
       else if (!std::strcmp(key, "rotate_speed")) g_rotate_speed = std::atoi(val);
     }
@@ -133,8 +162,30 @@ void LoadSettings() {
   if (g_rotate_curve < 0.2f || g_rotate_curve > 5.0f) g_rotate_curve = 2.0f;
   if (g_rotate_speed < 10 || g_rotate_speed > 300) g_rotate_speed = 110;
   if (g_rotate_aim_speed < 0 || g_rotate_aim_speed > 1000) g_rotate_aim_speed = 198;
+  if (g_rotate_aim_threshold < 0 || g_rotate_aim_threshold > 95) g_rotate_aim_threshold = 50;
+  Log("sony_layout %d\n", g_sony_layout);
+  Log("pad_blocks_mouse %d, score_name \"%s\"\n", g_pad_blocks_mouse, g_score_name);
   Log("rotate: analog %d, mode %s, aim speed %d%%, deadzone %d%%, curve %.2f, speed %d%%\n", g_rotate_analog,
       g_rotate_aim ? "aim" : "speed", g_rotate_aim_speed, g_rotate_deadzone, g_rotate_curve, g_rotate_speed);
+}
+
+// The settings again whenever grrev_helper.txt changes (the launcher writes it when its Gridrunner Revolution settings
+// change - our menu over the game: applied as it resumes). Display settings (borderless, vsync, dpi) take effect only
+// at the game's next start; the controls ones at once.
+DWORD WINAPI SettingsWatchThread(void*) {
+  const std::wstring path = ExeDir() + L"grrev_helper.txt";
+  FILETIME last{};
+  WIN32_FILE_ATTRIBUTE_DATA a{};
+  if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) last = a.ftLastWriteTime;
+  for (;;) {
+    Sleep(500);
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) continue;
+    if (CompareFileTime(&a.ftLastWriteTime, &last) == 0) continue;
+    last = a.ftLastWriteTime;
+    Sleep(100);   // (the writer done)
+    Log("grrev_helper.txt changed: settings read again\n");
+    LoadSettings();
+  }
 }
 
 HMODULE Real() {
@@ -682,6 +733,10 @@ float RawAxis(LONG idx) {
 }
 
 extern "C" int __cdecl AnalogRotate(BYTE* ship) {
+  if (!g_rotate_analog) {   // (the game's own, exactly: its thrust check at 0.1 again)
+    g_turn_threshold = 0.1;
+    return 0;
+  }
   g_turn_threshold = 1e-6;
   if (!g_raw_valid) return 0;
   const DWORD_PTR g = *reinterpret_cast<DWORD_PTR*>(0x54d54c);
@@ -692,18 +747,35 @@ extern "C" int __cdecl AnalogRotate(BYTE* ship) {
   const float dz = static_cast<float>(g_rotate_deadzone) / 100.0f;
   const LONG idy = *reinterpret_cast<LONG*>(g + 0x155374);
   if (g_rotate_aim && ship && idy >= 0 && idy <= 5) {
+    // The aim: set while the stick is pushed past rotate_aim_threshold; between the deadzone and that it is kept
+    // (a flick's spring-back overshoots the centre - read as an aim the other way, it spun the ship); let go, the
+    // ship finishes its turn to it, then the game's own (keys, mouse buttons) again. A turn not finished 0.5 s
+    // after letting go is dropped (a new life faces up again).
+    static float target = 0.0f;
+    static bool turning = false;
+    static int released = 0;
     const float y = RawAxis(idy);
-    if (x * x + y * y <= dz * dz) return 0;
+    const float mag = std::sqrt(x * x + y * y);
+    const float aim_at = std::fmax(dz, static_cast<float>(g_rotate_aim_threshold) / 100.0f);
+    const bool held = mag > dz;
+    if (mag >= aim_at) {
+      target = std::atan2(x, -y);
+      turning = true;
+    }
+    released = held ? 0 : released + 1;
+    if (released > 30) turning = false;
+    if (!turning) return 0;
     const float pi = 3.14159265f;
     const float angle = *reinterpret_cast<float*>(ship + 0x153c);
-    float d = std::atan2(x, -y) - angle;
+    float d = target - angle;
     while (d > pi) d -= 2.0f * pi;
     while (d <= -pi) d += 2.0f * pi;
     const float most = 0.1f * static_cast<float>(g_rotate_aim_speed) / 100.0f;
     if (g_rotate_aim_speed > 0 && d > most) d = most;
-    if (g_rotate_aim_speed > 0 && d < -most) d = -most;
+    else if (g_rotate_aim_speed > 0 && d < -most) d = -most;
+    else if (!held) turning = false;   // (lands on it this frame: done)
     *reinterpret_cast<float*>(0x89f238) = d;
-    g_turn_threshold = -1.0;
+    g_turn_threshold = held ? -1.0 : 1e30;   // (finishing a turn after letting go: no turn held, as for the game)
     return 1;
   }
   const float a = std::fabs(x);
@@ -776,6 +848,60 @@ void InstallAnalogRotate() {
   Log("analog rotation installed\n");
 }
 
+// ---- The high-score name filled in (owner 2026-12-04: "the game asks for our name for the scoreboard ... set our
+// GRRev name, and have it auto-fill and complete") ----
+// A game whose score makes the profile's 8-entry table (0x48d660) opens the name entry: UI state [0x59c690] = 0x3c,
+// and every frame 0x435900 calls the letter-picker widget 0x48dad0 (buffer 0x5a0268; argument 18 = 0x5a02e8, the
+// "don't send it online" flag; returns 0x1e once confirmed). On confirming, the widget writes the name into the
+// buffer, copies it (0x40 bytes) to the profile's last name ([G+0x15691c]+0x3b06, "DAD" in the owner's save), sets
+// [0x5a02e8] from its own switch and [0xf136ec] = 0; the game then copies the buffer to 0x5a0300 and inserts it in
+// the table (0x48d760), saved as before. With 0x5a02e8 = 0 it would go on to Llamasoft's online scoreboard (state
+// 0x12c, "syncronizing") - long gone. Ours: the call at 0x435900 -> NameStub: with a score_name it does what the
+// widget's confirm does - the name in the buffer and the profile, the online flag 1 (not sent) - and returns 0x1e
+// at once (no picker shown); without one it goes on to the widget as it was. Found from memory snapshots (dump_image
+// = 3: the buffer went "" -> "_" -> letters -> JOHN) and the code around them.
+void FillScoreName() {
+  static bool logged = false;
+  char* buf = reinterpret_cast<char*>(0x5a0268);
+  std::strcpy(buf, g_score_name);
+  const DWORD_PTR g = *reinterpret_cast<DWORD_PTR*>(0x54d54c);
+  if (g) {
+    if (BYTE* prof = *reinterpret_cast<BYTE**>(g + 0x15691c)) {
+      std::memset(prof + 0x3b06, 0, 0x40);
+      std::strncpy(reinterpret_cast<char*>(prof + 0x3b06), g_score_name, 0x3f);
+    }
+  }
+  *reinterpret_cast<DWORD*>(0x5a02e8) = 1;   // (not sent online)
+  *reinterpret_cast<DWORD*>(0xf136ec) = 0;
+  if (!logged) {
+    logged = true;
+    Log("high score: name \"%s\" filled in\n", g_score_name);
+  }
+}
+
+__declspec(naked) void NameStub() {
+  __asm {
+    cmp byte ptr g_score_name, 0
+    je game_own
+    pushad
+    call FillScoreName
+    popad
+    mov eax, 0x1e
+    ret
+  game_own:
+    push 0x48dad0   // (a tail jump: the widget returns to the game's call)
+    ret
+  }
+}
+
+void InstallNameFill() {
+  static const BYTE call_old[5] = {0xe8, 0xcb, 0x81, 0x05, 0x00};   // call 0x48dad0
+  BYTE call_new[5] = {0xe8, 0, 0, 0, 0};
+  const DWORD rel = reinterpret_cast<DWORD>(&NameStub) - (0x435900 + 5);
+  std::memcpy(call_new + 1, &rel, 4);
+  if (PatchCode(0x435900, call_old, call_new, 5, "high-score name")) Log("high-score name fill installed\n");
+}
+
 // ---- the pad (DirectInput 8: the game polls GetDeviceState; from the Space Giraffe helper's investigation hooks) ----
 // B presses Esc (owner 2026-12-01: in the game's menus any button confirms, so there was no way back on the pad): the
 // esc_button is cleared from what the game reads and an Esc key is sent instead (SendInput, scan code 1: the game sees
@@ -785,7 +911,34 @@ void InstallAnalogRotate() {
 // Vtable indices: IDirectInput8 CreateDevice 3; IDirectInputDevice8 GetDeviceState 9, SetDataFormat 11.
 
 void* g_joys[8] = {};   // the game's joystick devices
+bool g_joy_sony[8] = {};   // a PlayStation pad (USB vendor 054C)
 int g_joy_count = 0;
+
+// A PlayStation pad as an Xbox pad (owner 2026-12-04: "the dualsense doesn't work in this game ... without steam
+// input"). The game gives every pad its Xbox profile (logged: axes 0 1 3 4 = lX lY lRx lRy; buttons 0..7 = A B X Y
+// LB RB Back Start). DirectInput's DualSense (and DualShock 4): the right stick on lZ / lRz, the triggers on lRx /
+// lRy (resting at -1000: read as rotation held), buttons Square 0 Cross 1 Circle 2 Triangle 3 L1 4 R1 5 L2 6 R2 7
+// Create 8 Options 9 L3 10 R3 11 PS 12 touchpad 13 (owner's presses, in that order). So: Square confirmed, Cross
+// backed out, R2 paused (Start), L2 turned the ship, the right stick did nothing. Rearranged here, first thing on
+// each read: buttons A <- Cross, B <- Circle, X <- Square, Y <- Triangle, LB / RB <- L1 / R1, Back <- Create,
+// Start <- Options, LS / RS <- L3 / R3 (L2 / R2 clicks, PS and touchpad dropped); lRx / lRy <- the right stick, lZ
+// <- the triggers as the Xbox pad gives them (L - R, resting at 0), lRz 0. Everything after (B = Esc, Back hidden,
+// the analog rotation) sees an Xbox pad.
+void SonyAsXbox(BYTE* state) {
+  auto* axes = reinterpret_cast<LONG*>(state);   // lX lY lZ lRx lRy lRz (the game's range: -1000..1000)
+  BYTE* b = state + 48;
+  const LONG right_x = axes[2], right_y = axes[5];
+  const LONG l2 = (axes[3] + 1000) / 2, r2 = (axes[4] + 1000) / 2;   // 0..1000
+  axes[2] = l2 - r2;
+  axes[3] = right_x;
+  axes[4] = right_y;
+  axes[5] = 0;
+  BYTE in[14];
+  std::memcpy(in, b, sizeof in);
+  static const int kFrom[10] = {1, 2, 0, 3, 4, 5, 8, 9, 10, 11};   // Xbox button k <- Sony button kFrom[k]
+  for (int k = 0; k < 10; ++k) b[k] = in[kFrom[k]];
+  for (int k = 10; k < 14; ++k) b[k] = 0;
+}
 bool g_esc_down = false;
 using CreateDevFn = HRESULT(STDMETHODCALLTYPE*)(void*, REFGUID, void**, void*);
 using GetStateFn = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, void*);
@@ -922,6 +1075,44 @@ DWORD WINAPI WatchThread(void*) {
   }
 }
 
+// (investigation, dump_image = 3) memory snapshots on F9 while the game is in front: the exe's .data (0x514000,
+// 0xa05000 bytes) and the engine's globals block (G = [0x54d54c], 0x160000 bytes) -> grrev_snapN_data.bin /
+// grrev_snapN_g.bin, for finding the high-score name entry by comparing them.
+bool GameInFront();
+void WriteRegion(const wchar_t* name, const BYTE* p, DWORD size) {
+  FILE* f = _wfopen((ExeDir() + name).c_str(), L"wb");
+  if (!f) return;
+  static BYTE zero[4096];
+  for (DWORD off = 0; off < size; off += 4096) {
+    MEMORY_BASIC_INFORMATION mi{};
+    const bool ok = VirtualQuery(p + off, &mi, sizeof mi) && mi.State == MEM_COMMIT &&
+                    !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+    std::fwrite(ok ? p + off : zero, 1, size - off < 4096 ? size - off : 4096, f);
+  }
+  std::fclose(f);
+}
+
+DWORD WINAPI SnapThread(void*) {
+  int n = 0;
+  bool was = false;
+  for (;;) {
+    Sleep(30);
+    const bool down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+    if (down && !was && GameInFront()) {
+      ++n;
+      wchar_t name[64];
+      std::swprintf(name, 64, L"grrev_snap%d_data.bin", n);
+      WriteRegion(name, reinterpret_cast<BYTE*>(0x514000), 0xa05000);
+      const DWORD_PTR g = *reinterpret_cast<DWORD_PTR*>(0x54d54c);
+      std::swprintf(name, 64, L"grrev_snap%d_g.bin", n);
+      if (g) WriteRegion(name, reinterpret_cast<BYTE*>(g), 0x160000);
+      Log("snapshot %d (G = %lx)\n", n, static_cast<unsigned long>(g));
+      MessageBeep(MB_OK);   // (heard: the snapshot is taken)
+    }
+    was = down;
+  }
+}
+
 void StartWatch() {
   const DWORD_PTR g = *reinterpret_cast<DWORD_PTR*>(0x54d54c);
   for (int w = 0; w < 4; ++w) g_watch[w] = g + kWatchOffsets[w];
@@ -963,18 +1154,119 @@ HRESULT STDMETHODCALLTYPE HookSetFmt(void* dev, const void* fmt) {
   return g_di_setfmt(dev, fmt);
 }
 
+// ---- No mouse while a pad is in use (owner 2026-12-04: "the cursor interferes with level select, and using it
+// combined with the stick causes the ship to jump to the last mouse position ... if a pad is active, then no mouse
+// control. if no pad, then mouse is OK"). The game reads the mouse only from window messages (no GetCursorPos, raw
+// input or DirectInput mouse; its imports): PeekMessageA (its message loop) is hooked and a client-area mouse message
+// (WM_MOUSEFIRST..WM_MOUSELAST: moves, buttons, wheel) it fetches becomes WM_NULL while a pad is active - one of the
+// game has a joystick (from its CreateDevice: before the long first load - it reads the pad only after it) and its
+// last read of it succeeded. Unplugged (its reads fail) = the mouse is back.
+// The bee pointer (owner: "visible throughout the load screens"): a Windows cursor (the exe's cursor resource 0x90)
+// that the game makes its window class's cursor (0x405340) and sets once (0x40720d). While a pad is in use the class
+// cursor is cleared and SetCursor(NULL) called (on the game's thread: from its PeekMessageA / DirectInput calls), and
+// its own SetCursor calls are held back; when no pad is in use the bee is put back.
+// Parked (owner, same day: with every mouse message held back "a single level in the centre of screen is highlighted
+// and we can't select with the dpad" - the game keeps the mouse's place from its messages, so it stayed at the
+// centre, over the level grid, which takes the d-pad's place; the owner's idea: "hide the mouse in the top corner"):
+// when a pad comes into use one WM_MOUSEMOVE to the window's top-left corner (0,0) is posted and let through, so the
+// game sees the mouse off the grid; every other mouse message is still held back (a real move passed on as the
+// corner could throw the ship there in play - it follows the mouse when the mouse moves).
+bool g_pad_present = false;   // a joystick created and its last read succeeded
+bool g_mouse_blocked_logged = false;
+
+bool PadActive() { return g_pad_blocks_mouse && g_pad_present; }
+
+using SetCursorFn = HCURSOR(WINAPI*)(HCURSOR);
+SetCursorFn g_set_cursor = nullptr;
+HCURSOR g_game_cursor = nullptr;      // the cursor the game last asked for
+HCURSOR g_class_cursor = nullptr;     // its window class's, set aside while hidden
+bool g_cursor_hidden = false;
+bool g_park_pending = false;          // a parking move posted, to be let through as (0,0)
+
+void ApplyCursor() {   // (call on the game's thread)
+  if (!g_window || !g_set_cursor) return;
+  const bool hide = PadActive();
+  if (hide == g_cursor_hidden) return;
+  g_cursor_hidden = hide;
+  if (hide) {
+    g_class_cursor = reinterpret_cast<HCURSOR>(SetClassLongPtrA(g_window, GCLP_HCURSOR, 0));
+    if (!g_game_cursor) g_game_cursor = g_class_cursor;
+    g_set_cursor(nullptr);
+    g_park_pending = PostMessageA(g_window, WM_MOUSEMOVE, 0, 0) != 0;
+  } else {
+    if (g_class_cursor) SetClassLongPtrA(g_window, GCLP_HCURSOR, reinterpret_cast<LONG_PTR>(g_class_cursor));
+    g_set_cursor(g_game_cursor ? g_game_cursor : g_class_cursor);
+  }
+  Log("pointer %s (pad %s)\n", hide ? "hidden" : "shown", hide ? "in use" : "not in use");
+}
+
+HCURSOR WINAPI HookSetCursor(HCURSOR c) {
+  g_game_cursor = c;
+  if (PadActive()) return g_set_cursor(nullptr);
+  return g_set_cursor(c);
+}
+
+using PeekFn = BOOL(WINAPI*)(MSG*, HWND, UINT, UINT, UINT);
+PeekFn g_peek = nullptr;
+
+BOOL WINAPI HookPeekMessageA(MSG* msg, HWND w, UINT lo, UINT hi, UINT remove) {
+  static bool name_fill = false;   // (its message loop is running: the code is decrypted)
+  if (!name_fill) {
+    name_fill = true;
+    InstallNameFill();
+  }
+  ApplyCursor();
+  const BOOL got = g_peek(msg, w, lo, hi, remove);
+  if (got && msg && g_pad_blocks_mouse && msg->message >= WM_MOUSEFIRST && msg->message <= WM_MOUSELAST &&
+      PadActive()) {
+    if (msg->message == WM_MOUSEMOVE && g_park_pending && (remove & PM_REMOVE)) {
+      g_park_pending = false;
+      msg->wParam = 0;
+      msg->lParam = 0;   // (the corner)
+      Log("mouse parked in the corner for the game\n");
+      return got;
+    }
+    if (msg->message == WM_MOUSEMOVE && g_park_pending) {   // (only peeked: show it as the corner too)
+      msg->wParam = 0;
+      msg->lParam = 0;
+      return got;
+    }
+    if (!g_mouse_blocked_logged) {
+      g_mouse_blocked_logged = true;
+      Log("mouse input held back: a pad is in use\n");
+    }
+    msg->message = WM_NULL;
+  }
+  return got;
+}
+
 HRESULT STDMETHODCALLTYPE HookGetState(void* dev, DWORD size, void* data) {
   const HRESULT hr = g_di_getstate(dev, size, data);
   const int slot = JoySlot(dev);
+  if (slot >= 0) {
+    g_pad_present = SUCCEEDED(hr);
+    ApplyCursor();
+  }
+  if (SUCCEEDED(hr) && slot >= 0 && size >= 80 && g_joy_sony[slot] && g_sony_layout) SonyAsXbox(static_cast<BYTE*>(data));
   if (FAILED(hr) || slot < 0 || size < 80) return hr;
   if (slot == 0) {
+    static bool profile_logged = false;
+    if (!profile_logged) {
+      profile_logged = true;
+      if (const DWORD_PTR g = *reinterpret_cast<DWORD_PTR*>(0x54d54c)) {
+        const LONG* prof = reinterpret_cast<const LONG*>(g + 0x155328);   // pad 0's profile (0x70 bytes)
+        Log("pad 0 profile: buttons %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx; axes %ld %ld %ld %ld\n",
+            prof[0], prof[1], prof[2], prof[3], prof[4], prof[5], prof[6], prof[7], prof[8], prof[9], prof[10],
+            prof[11], prof[12], prof[13], prof[14], prof[15], prof[16], prof[17], prof[18], prof[19]);
+      }
+    }
     const auto* axes = static_cast<const LONG*>(data);
     for (int a = 0; a < 6; ++a) g_raw_axes[a] = axes[a];
     g_raw_valid = 1;
     static bool installed = false;   // (the code is decrypted by now)
     if (!installed) {
       installed = true;
-      if (g_rotate_analog) InstallAnalogRotate();
+      InstallAnalogRotate();   // (always: rotate_analog = 0 runs the game's own through it, and can change live)
     }
   }
   if (g_dump_image) {
@@ -982,6 +1274,7 @@ HRESULT STDMETHODCALLTYPE HookGetState(void* dev, DWORD size, void* data) {
     if (!dumped) {
       dumped = true;
       if (g_dump_image == 2) StartWatch();
+      else if (g_dump_image == 3) CloseHandle(CreateThread(nullptr, 0, &SnapThread, nullptr, 0, nullptr));
       else DumpImage();
     }
     LogCaller("pad GetDeviceState", _ReturnAddress());
@@ -1027,7 +1320,28 @@ HRESULT STDMETHODCALLTYPE HookCreateDev(void* di, REFGUID guid, void** out, void
   Log("DirectInput CreateDevice %s -> %08lx dev %p\n", kb ? "keyboard" : mouse ? "mouse" : "joystick", hr,
       out ? *out : nullptr);
   if (SUCCEEDED(hr) && out && *out) {
-    if (!kb && !mouse && g_joy_count < 8) g_joys[g_joy_count++] = *out;
+    if (!kb && !mouse && g_joy_count < 8) {
+      // which pad (its name and USB vendor / product: GetDeviceInfo, vtable 15; DIDEVICEINSTANCEA)
+      struct {
+        DWORD size;
+        GUID inst, product;
+        DWORD type;
+        char inst_name[260], product_name[260];
+        GUID ff;
+        WORD usage_page, usage;
+      } info{};
+      info.size = sizeof info;
+      using InfoFn = HRESULT(STDMETHODCALLTYPE*)(void*, void*);
+      const HRESULT ih = reinterpret_cast<InfoFn>(Vtbl(*out)[15])(*out, &info);
+      // (DirectInput's product GUID: Data1 = PID << 16 | VID for HID pads)
+      Log("  pad %d: \"%s\" type %08lx vid %04lx pid %04lx (%08lx)\n", g_joy_count, SUCCEEDED(ih) ? info.product_name : "?",
+          info.type, info.product.Data1 & 0xffff, info.product.Data1 >> 16, ih);
+      g_joy_sony[g_joy_count] = SUCCEEDED(ih) && (info.product.Data1 & 0xffff) == 0x054c;
+      if (g_joy_sony[g_joy_count]) Log("  a PlayStation pad: read as an Xbox pad (sony_layout %d)\n", g_sony_layout);
+      g_joys[g_joy_count++] = *out;
+      g_pad_present = true;   // (a pad found: no mouse from here on, the first load included)
+      ApplyCursor();
+    }
     PatchVtbl(*out, 9, reinterpret_cast<void*>(&HookGetState), reinterpret_cast<void**>(&g_di_getstate));
     PatchVtbl(*out, 11, reinterpret_cast<void*>(&HookSetFmt), reinterpret_cast<void**>(&g_di_setfmt));
     PatchVtbl(*out, 6, reinterpret_cast<void*>(&HookSetProp), reinterpret_cast<void**>(&g_di_setprop));
@@ -1116,6 +1430,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     QueryPerformanceCounter(&g_start);
     g_log = _wfopen((ExeDir() + L"grrev_helper.log").c_str(), L"w");
     LoadSettings();
+    CloseHandle(CreateThread(nullptr, 0, &SettingsWatchThread, nullptr, 0, nullptr));
     // Not DPI aware on its own: with display scaling it would see a scaled-down desktop.
     HMODULE u32 = GetModuleHandleW(L"user32.dll");
     using SetCtx = BOOL(WINAPI*)(HANDLE);
@@ -1124,6 +1439,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     ResolveForwards();
     HookImport("DINPUT8.dll", "DirectInput8Create", reinterpret_cast<void*>(&HookDirectInput8Create),
                reinterpret_cast<void**>(&g_di8_create));
+    HookImport("USER32.dll", "PeekMessageA", reinterpret_cast<void*>(&HookPeekMessageA),
+               reinterpret_cast<void**>(&g_peek));
+    HookImport("USER32.dll", "SetCursor", reinterpret_cast<void*>(&HookSetCursor),
+               reinterpret_cast<void**>(&g_set_cursor));
     // (audit) the music visualiser's recording device
     HookImport("DSOUND.dll", "DirectSoundCaptureCreate", reinterpret_cast<void*>(&HookDSCCreate),
                reinterpret_cast<void**>(&g_dsc_create), 6);

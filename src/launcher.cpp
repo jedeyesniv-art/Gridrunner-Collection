@@ -242,6 +242,78 @@ std::string PrepareHelpers(const SteamHelper& h, const fs::path& base) {
   return "";
 }
 
+// Gridrunner Revolution's settings (owner 2026-12-04: its own section - controls, the right stick, the sliders):
+// launcher settings grrev_* -> grrev_helper.txt next to the game's program, read by our helper (src/grrev) at its
+// start and again whenever the file changes (live: applied when the game resumes). Lines with other keys (the
+// helper's investigation switches) are kept. Written before each start and when one of our menus closes; only when
+// it would change.
+void WriteGrrevSettings() {
+  const fs::path dir = lwin::SteamGameDir("27810");
+  if (dir.empty()) return;
+  const std::string controls = settings::Str("grrev_controls", "pad");
+  const std::string rotate = settings::Str("grrev_rotate", "aim");
+  char ours[512];
+  std::snprintf(ours, sizeof ours,
+                "pad_blocks_mouse = %d\nrotate_analog = %d\nrotate_mode = %s\nrotate_aim_speed = %d\n"
+                "rotate_aim_threshold = %d\nrotate_deadzone = %d\nrotate_curve = %.1f\nrotate_speed = %d\nscore_name = %s\n",
+                controls == "mouse" ? 0 : 1, rotate == "game" ? 0 : 1, rotate == "speed" ? "speed" : "aim",
+                int(std::lround(settings::Num("grrev_aim_speed", 198))),
+                int(std::lround(settings::Num("grrev_aim_threshold", 50))),
+                int(std::lround(settings::Num("grrev_deadzone", 10))), settings::Num("grrev_curve", 2.0),
+                int(std::lround(settings::Num("grrev_speed", 110))), settings::Str("grrev_name", "").c_str());
+  static const char* kOurs[] = {"pad_blocks_mouse", "rotate_analog", "rotate_mode", "rotate_aim_speed",
+                                "rotate_aim_threshold",
+                                "rotate_deadzone", "rotate_curve", "rotate_speed", "score_name"};
+  const fs::path file = dir / "grrev_helper.txt";
+  std::string old, kept;
+  if (FILE* f = _wfopen(file.c_str(), L"rb")) {
+    char line[512];
+    while (std::fgets(line, sizeof line, f)) {
+      old += line;
+      std::string k = line;
+      k = k.substr(0, k.find_first_of(" =\t\r\n"));
+      bool mine = k == "#";
+      for (const char* o : kOurs) mine = mine || k == o;
+      if (!mine && line[0] != '#' && line[0] != '\r' && line[0] != '\n') kept += line;
+    }
+    std::fclose(f);
+  }
+  if (!kept.empty() && kept.back() != '\n') kept += '\n';
+  const std::string text =
+      std::string("# Gridrunner Revolution helper settings - written by the Gridrunner Collection launcher (its\n"
+                  "# Gridrunner Revolution settings); other lines are kept.\n") + ours + kept;
+  if (text == old) return;
+  if (FILE* f = _wfopen(file.c_str(), L"wb")) {
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+  }
+}
+
+// The Gridrunner Revolution section (the launcher's settings while its panel is chosen; our menu over the game).
+void AddGrrevSettings(menu::Page& p) {
+  p.Header("GRIDRUNNER REVOLUTION");
+  p.Choice("Controls", "grrev_controls", {"pad", "mouse"}, {"Pad", "Mouse & keys"});
+  p.Choice("Right stick", "grrev_rotate", {"aim", "speed", "game"},
+           {"Aim", "Turn speed", "Game's own"});
+  p.Number("Aim turn speed (0 = instant)", "grrev_aim_speed", 0, 400, 10, "%.0f%%", 198)->when = [] {
+    return settings::Str("grrev_rotate", "aim") == "aim";
+  };
+  p.Number("Aim needs a push of", "grrev_aim_threshold", 20, 90, 5, "%.0f%%", 50)->when = [] {
+    return settings::Str("grrev_rotate", "aim") == "aim";
+  };
+  p.Number("Top turn speed", "grrev_speed", 50, 200, 5, "%.0f%%", 110)->when = [] {
+    return settings::Str("grrev_rotate", "aim") == "speed";
+  };
+  p.Number("Turn curve", "grrev_curve", 1.0, 3.0, 0.1, "%.1f", 2.0)->when = [] {
+    return settings::Str("grrev_rotate", "aim") == "speed";
+  };
+  p.Number("Right stick dead zone", "grrev_deadzone", 0, 25, 1, "%.0f%%", 10)->when = [] {
+    return settings::Str("grrev_rotate", "aim") != "game";
+  };
+  // (owner 2026-12-04: "set our GRRev name, and have it auto-fill and complete"; not set = its own letter picker)
+  p.Text("High-score name", "grrev_name", "", 12, menu::kNone);
+}
+
 std::vector<Game> MakeGames(const fs::path& base) {
   std::vector<Game> g = {
       {"gridrunner", "GRIDRUNNER", "1982 - C64 - VIC-20 - ATARI 8-BIT", "LLAMASOFT", Kind::Versions},
@@ -615,6 +687,7 @@ int main(int argc, char** argv) {
         message = err;
         return;
       }
+      if (std::strcmp(g.target, "27810") == 0) WriteGrrevSettings();
     }
     AllowSetForegroundWindow(ASFW_ANY);
     const std::string url = std::string("steam://rungameid/") + g.target;
@@ -812,6 +885,7 @@ int main(int argc, char** argv) {
     p.Button("Fullscreen", menu::kToggleFullscreen);
     p.Choice("Background motion", "motion", {"full", "reduced", "still"}, {"Full", "Reduced", "Still"});
     p.Choice("Hide games that can't start here", "hide_missing", {"0", "1"}, {"Off", "On"});
+    if (sel >= 0 && sel < int(games.size()) && std::strcmp(games[sel].id, "grrev") == 0) AddGrrevSettings(p);
     p.Header("");
     p.Button("Quit the collection", menu::kQuit, true);
     menu::SetPage("GRIDRUNNER COLLECTION - SETTINGS", std::move(p));
@@ -824,7 +898,10 @@ int main(int argc, char** argv) {
     menu::Page p;
     p.Button("Resume", menu::kClose, true);
     if (std::strcmp(g.id, "grios") != 0) {   // Gridrunner 2018, Revolution, Gridrunner++: a way out (their own options)
-      if (std::strcmp(g.id, "grrev") == 0) menu::SetAccent(80 / 255.f, 200 / 255.f, 1.f);   // (their launcher colours)
+      if (std::strcmp(g.id, "grrev") == 0) {   // (their launcher colours)
+        menu::SetAccent(80 / 255.f, 200 / 255.f, 1.f);
+        AddGrrevSettings(p);   // (applied when it resumes: the helper reads its file again)
+      }
       else if (std::strcmp(g.id, "grpp") == 0) menu::SetAccent(1.f, 90 / 255.f, 170 / 255.f);
       else menu::SetAccent(1.f, 80 / 255.f, 80 / 255.f);
       p.Header("");
@@ -861,7 +938,7 @@ int main(int argc, char** argv) {
     SDL_SetWindowFullscreen(win, on);
     settings::Save("fullscreen", on ? "1" : "0");
   };
-  if (menu_test) menu::Open(menu_test == 2);
+  if (menu_test) install_launcher_menu(), menu::Open(menu_test == 2);
   if (more_test >= 0) {
     more_open = true;
     more_sel = std::min(more_test, int(std::size(kMore)) - 1);
@@ -994,6 +1071,8 @@ int main(int argc, char** argv) {
   // game's window closed (touchHLE quits as iOS would: applicationWillTerminate - it saves), ended after 5 s if not.
   auto close_game_menu = [&](int how) {
     menu::Close();
+    if (starting_i >= 0 && starting_i < int(games.size()) && std::strcmp(games[starting_i].id, "grrev") == 0)
+      WriteGrrevSettings();
     install_launcher_menu();
     game_menu = false;
     if (game_menu_tex) SDL_DestroyTexture(game_menu_tex), game_menu_tex = nullptr;
@@ -1065,8 +1144,10 @@ int main(int argc, char** argv) {
     }
     if (child && game_menu) {   // our menu over the hosted game, frozen (its last picture behind, dimmed)
       SDL_Event e;
-      while (SDL_PollEvent(&e))
+      while (SDL_PollEvent(&e)) {
+        if (menu::IsOpen() && menu::HandleEvent(e)) continue;   // (a text entry's typing)
         if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
+      }
       const uint64_t now = SDL_GetTicksNS();
       SDL_Gamepad* mp = menu_pad ? SDL_GetGamepadFromID(menu_pad) : nullptr;
       int act = menu::Update(menu::ReadNav(mp ? mp : FirstPad(), SDL_GetKeyboardState(nullptr)), now);
@@ -1227,6 +1308,7 @@ int main(int argc, char** argv) {
       if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX && live)
         sx = stick_step(e.gaxis.value / 32767.f, stick_x);
 
+      if (menu::IsOpen() && menu::HandleEvent(e)) continue;   // (a text entry's typing)
       if (e.type == SDL_EVENT_QUIT) running = false;
       else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
       else if (menu::IsOpen()) {   // the menu reads the held state itself (below)
@@ -1241,8 +1323,8 @@ int main(int argc, char** argv) {
         if (up || sy < 0) cycle_version(-1);
         if (down || sy > 0) cycle_version(1);
         if (ok) request_start(sel);
-        if (sc == SDL_SCANCODE_ESCAPE && !e.key.repeat && pending < 0) menu::Open();
-        if (b == SDL_GAMEPAD_BUTTON_BACK && pending < 0) menu::Open();
+        if (sc == SDL_SCANCODE_ESCAPE && !e.key.repeat && pending < 0) install_launcher_menu(), menu::Open();
+        if (b == SDL_GAMEPAD_BUTTON_BACK && pending < 0) install_launcher_menu(), menu::Open();
         if (b == SDL_GAMEPAD_BUTTON_EAST) running = false;
         if (sc == SDL_SCANCODE_F11) toggle_fullscreen();
         if ((b == SDL_GAMEPAD_BUTTON_NORTH || sc == SDL_SCANCODE_S) && pending < 0) steam_button();
@@ -1257,7 +1339,10 @@ int main(int argc, char** argv) {
         case menu::kToggleFullscreen: toggle_fullscreen(); break;
         default: break;
       }
-      if (!menu::IsOpen()) ignore_until = SDL_GetTicksNS() + 150000000ull;
+      if (!menu::IsOpen()) {
+        ignore_until = SDL_GetTicksNS() + 150000000ull;
+        if (std::strcmp(games[sel].id, "grrev") == 0) WriteGrrevSettings();
+      }
     }
     apply_settings();
     if (pending >= 0 && !lview::Warping()) {   // the start warp has played: start the game

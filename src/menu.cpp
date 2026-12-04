@@ -33,6 +33,17 @@ int g_capture = 0;                    // the function waiting for a button (0 = 
 std::string g_toast;
 uint64_t g_toast_until = 0;
 std::function<std::string()> g_slot_info;
+// The open text entry (Text items): the item (-1 = none), its text and the cursor (0..size; at size = a new one).
+int g_edit = -1;
+std::string g_edit_text;
+size_t g_edit_pos = 0;
+const std::string kTextChars = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-.!&_";
+SDL_Window* g_text_window = nullptr;   // the window SDL's text input was started on
+void EndEdit() {
+  g_edit = -1;
+  if (g_text_window) SDL_StopTextInput(g_text_window);
+  g_text_window = nullptr;
+}
 
 bool Visible(const Item& i) { return !i.when || i.when(); }
 
@@ -69,6 +80,15 @@ std::string ValueText(const Item& i) {
     return buf;
   }
   if (i.kind == Kind::Bind) return g_capture == i.fn ? "press a button..." : controls::ButtonsFor(i.fn);
+  if (i.kind == Kind::Text) {
+    if (g_edit != int(&i - g_items.data())) {
+      const std::string v = settings::Str(i.key, i.def_value);
+      return v.empty() ? "Not set" : v;
+    }
+    const std::string& t = g_edit_text;   // the cursor's character in brackets
+    return t.substr(0, g_edit_pos) + "(" + (g_edit_pos < t.size() ? t.substr(g_edit_pos, 1) : "_") + ")" +
+           (g_edit_pos < t.size() ? t.substr(g_edit_pos + 1) : "");
+  }
   if (IsFullscreenItem(i) && g_window) return (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) ? "On" : "Off";
   if (i.slot_info && g_slot_info) return g_slot_info();
   return "";
@@ -127,6 +147,19 @@ Item* Page::Number(const std::string& label, const std::string& key, double lo, 
   i.label = label;
   i.key = key;
   i.lo = lo; i.hi = hi; i.step = step; i.fmt = fmt; i.def = def;
+  items.push_back(std::move(i));
+  return &items.back();
+}
+
+Item* Page::Text(const std::string& label, const std::string& key, const std::string& def, int max_chars,
+                 int action) {
+  Item i;
+  i.kind = Kind::Text;
+  i.label = label;
+  i.key = key;
+  i.def_value = def;
+  i.hi = max_chars;
+  i.action = action;
   items.push_back(std::move(i));
   return &items.back();
 }
@@ -196,15 +229,19 @@ Nav ReadNav(SDL_Gamepad* pad, const bool* keys) {
     n.ok = btn(SDL_GAMEPAD_BUTTON_SOUTH);
     n.back = btn(SDL_GAMEPAD_BUTTON_EAST) || btn(SDL_GAMEPAD_BUTTON_BACK);
     n.cancel = btn(SDL_GAMEPAD_BUTTON_BACK);
+    n.reset = btn(SDL_GAMEPAD_BUTTON_NORTH);
   }
   if (keys) {
     n.up |= keys[SDL_SCANCODE_UP];
     n.down |= keys[SDL_SCANCODE_DOWN];
     n.left |= keys[SDL_SCANCODE_LEFT];
     n.right |= keys[SDL_SCANCODE_RIGHT];
-    n.ok |= keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_Z];
-    n.back |= keys[SDL_SCANCODE_ESCAPE] || keys[SDL_SCANCODE_BACKSPACE];
+    // (while a text entry is open, Z / Backspace / Delete are typing: HandleEvent)
+    const bool typing = g_edit >= 0;
+    n.ok |= keys[SDL_SCANCODE_RETURN] || (!typing && keys[SDL_SCANCODE_Z]);
+    n.back |= keys[SDL_SCANCODE_ESCAPE] || (!typing && keys[SDL_SCANCODE_BACKSPACE]);
     n.cancel |= keys[SDL_SCANCODE_ESCAPE];
+    n.reset |= !typing && keys[SDL_SCANCODE_DELETE];
   }
   return n;
 }
@@ -233,8 +270,80 @@ void Close() {
   if (g_open) g_changed_at = SDL_GetTicksNS();
   g_open = false;
   g_capture = 0;
+  EndEdit();
+}
+
+bool HandleEvent(const SDL_Event& e) {
+  if (g_edit < 0) return false;
+  const size_t max = size_t(g_items[size_t(g_edit)].hi);
+  if (e.type == SDL_EVENT_TEXT_INPUT && e.text.text) {
+    for (const char* c = e.text.text; *c; ++c)
+      if (kTextChars.find(*c) != std::string::npos && g_edit_text.size() < max)
+        g_edit_text.insert(g_edit_pos++, 1, *c);
+    return true;
+  }
+  if (e.type == SDL_EVENT_KEY_DOWN) {
+    if (e.key.scancode == SDL_SCANCODE_BACKSPACE && g_edit_pos > 0) g_edit_text.erase(--g_edit_pos, 1);
+    else if (e.key.scancode == SDL_SCANCODE_DELETE && g_edit_pos < g_edit_text.size()) g_edit_text.erase(g_edit_pos, 1);
+    else if (e.key.scancode == SDL_SCANCODE_HOME) g_edit_pos = 0;
+    else if (e.key.scancode == SDL_SCANCODE_END) g_edit_pos = g_edit_text.size();
+    else return false;
+    return true;
+  }
+  return false;
 }
 void SetSlotInfo(std::function<std::string()> f) { g_slot_info = std::move(f); }
+
+namespace {
+// Repeat for held directions: the direction to act on this frame (-2 up, 2 down, -1 left, 1 right; 0 = none).
+int RepeatDir(const Nav& nav, const Nav& p, uint64_t now) {
+  int dir = nav.up ? -2 : nav.down ? 2 : nav.left ? -1 : nav.right ? 1 : 0;
+  if (dir != g_repeat_dir) {
+    g_repeat_dir = dir;
+    bool was = (dir == -2 && p.up) || (dir == 2 && p.down) || (dir == -1 && p.left) || (dir == 1 && p.right);
+    g_repeat_at = now + 350000000ull;
+    return dir != 0 && !was ? dir : 0;
+  }
+  if (dir != 0 && now >= g_repeat_at) {
+    g_repeat_at = now + 70000000ull;
+    return dir;
+  }
+  return 0;
+}
+
+// The open text entry: pad / arrows edit (typing comes through HandleEvent), A / Enter saves, B / Esc cancels.
+int UpdateEdit(const Nav& nav, const Nav& p, uint64_t now) {
+  const Item& it = g_items[size_t(g_edit)];
+  std::string& t = g_edit_text;
+  if (nav.back && !p.back) { EndEdit(); return kNone; }
+  if (nav.ok && !p.ok) {
+    while (!t.empty() && t.back() == ' ') t.pop_back();
+    while (!t.empty() && t.front() == ' ') t.erase(0, 1);
+    const bool changed = t != settings::Str(it.key, it.def_value);   // (empty too: the name cleared)
+    if (changed) settings::Save(it.key, t);
+    EndEdit();
+    return changed ? it.action : kNone;
+  }
+  if (nav.reset && !p.reset) {   // Y: delete the cursor's character (at the end: the one before it)
+    if (g_edit_pos < t.size()) t.erase(g_edit_pos, 1);
+    else if (!t.empty()) t.erase(--g_edit_pos, 1);
+  }
+  const int dir = RepeatDir(nav, p, now);
+  if (dir == -1 && g_edit_pos > 0) --g_edit_pos;
+  if (dir == 1 && g_edit_pos < t.size()) ++g_edit_pos;
+  if (dir == -2 || dir == 2) {   // the cursor's character to the next / previous one (at the end: a new one)
+    if (g_edit_pos == t.size()) {
+      if (t.size() >= size_t(it.hi)) return kNone;
+      t.push_back(' ');
+    }
+    size_t k = kTextChars.find(t[g_edit_pos]);
+    if (k == std::string::npos) k = 0;
+    const int n = int(kTextChars.size());
+    t[g_edit_pos] = kTextChars[size_t((int(k) + (dir < 0 ? 1 : -1) + n) % n)];
+  }
+  return kNone;
+}
+}  // namespace
 
 int Update(const Nav& nav, uint64_t now) {
   for (Item& it : g_items)
@@ -254,6 +363,7 @@ int Update(const Nav& nav, uint64_t now) {
     return kNone;
   }
 
+  if (g_edit >= 0) return UpdateEdit(nav, p, now);
   if (nav.back && !p.back) { Close(); return kClose; }
   if (nav.ok && !p.ok) {
     const Item& it = items[g_sel];
@@ -263,6 +373,14 @@ int Update(const Nav& nav, uint64_t now) {
     if (it.kind == Kind::Button) {
       if (it.closes) Close();
       return it.action;
+    }
+    if (it.kind == Kind::Text) {
+      g_edit = g_sel;
+      g_edit_text = settings::Str(it.key, it.def_value);
+      g_edit_pos = g_edit_text.size();
+      g_repeat_dir = 0;
+      if (g_window && SDL_StartTextInput(g_window)) g_text_window = g_window;
+      return kNone;
     }
     Change(it, 1);
   }
@@ -381,7 +499,11 @@ void Draw(SDL_Renderer* ren, int w, int h) {
 
   // Help at the bottom (wrapped), under its own faint rule.
   const Kind sel_kind = items[g_sel].kind;
-  const std::string help = g_capture != 0
+  const std::string help = g_edit >= 0
+      ? "Up / Down change the letter, Left / Right move, Y deletes - or type. A / Enter saves, B / Esc cancels."
+      : sel_kind == Kind::Text
+      ? "A: change it (pad or keyboard). B / Back closes."
+      : g_capture != 0
       ? "Press the button to bind (Back cancels). A bound button pressed again is removed."
       : sel_kind == Kind::Bind
       ? "A, then press a button to bind it to this (pressing a bound one again removes it). B / Back closes."

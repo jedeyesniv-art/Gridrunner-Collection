@@ -572,6 +572,45 @@ sections in the order the work was done.
   raw rotate X / Y (profile +0x155370 / +0x155374) - the thrust moves along (sin a, -cos a): 0 = up, larger =
   clockwise - at up to rotate_aim_speed (198% = 110% x 1.8; 0 = instant), landing exactly; radial deadzone; let go =
   keeps its heading; while held the thrust check's threshold is -1 (a turn even when lined up). Owner: "awesome".
+  Flicks (owner: "it will spin out for a moment" on a flick): the stick's spring-back overshoots the centre, past the
+  deadzone, and was read as an aim the other way. Now the aim is set only past rotate_aim_threshold (50%); below it
+  the last aim is kept, and after letting go the ship finishes its turn (dropped 0.5 s after release); the thrust
+  check sees no turn held while it finishes.
+- No mouse while a pad is in use (2026-12-04, owner: the cursor moved the level select; mixed with the stick the ship
+  jumped to the mouse; the bee pointer showed through the loads). The game reads the mouse only from window messages
+  (imports: no GetCursorPos / raw input / DirectInput mouse): PeekMessageA hooked, client mouse messages -> WM_NULL
+  while a pad is active (the game created a joystick and its last read succeeded - from creation, before the first
+  load). The bee is a Windows cursor (resource 0x90): the class cursor (0x405340) cleared + SetCursor(NULL) on the
+  game's thread, its SetCursor calls held back; back when no pad. With every move dropped, the game kept its mouse at
+  the centre - over the level grid, which takes the d-pad's place ("a single level ... highlighted"): one
+  WM_MOUSEMOVE to (0,0) is posted and let through when a pad comes into use (owner's idea: "hide the mouse in the top
+  corner"; real moves are never passed as the corner - the ship follows the mouse in play). pad_blocks_mouse.
+- Launcher settings (2026-12-04, owner: a Revolution section in the launcher - name, controls, the sliders): the
+  launcher's settings menu (Back) while its panel is chosen and our Back menu over the game: Controls (Pad / Mouse &
+  keys), Right stick (Aim / Turn speed / Game's own), Aim turn speed, Aim needs a push of, Top turn speed, Turn curve,
+  Right stick dead zone, High-score name. launcher grrev_* -> WriteGrrevSettings: grrev_helper.txt in the game's
+  folder (other keys kept), before each start and when a menu closes; the helper re-reads the file when it changes
+  (0.5 s poll): applied on resume. The rotation patch is now always installed; rotate_analog 0 runs the game's own
+  through it (the thrust check back at 0.1). The menu's Text item (a name: pad letters or typing) ported from the
+  Tempest Collection's menu (only that: its key binding / reset-all need newer controls / settings).
+- High-score name (2026-12-04, owner: "asks for our name for the scoreboard ... auto-fill and complete"): found with
+  memory snapshots (dump_image = 3: F9 saves .data + the engine block, a beep; the owner's run entering JOHN: the
+  buffer 0x5a0268 went "" -> "_" -> letters -> JOHN). A score that makes the profile's 8-entry table (0x48d660) opens
+  the entry (UI state 0x59c690 = 0x3c); each frame 0x435900 calls the picker widget 0x48dad0 (buffer 0x5a0268;
+  argument 18 = 0x5a02e8, "don't send online"; returns 0x1e when confirmed). Its confirm: the name (UTF-8 from its
+  wide text) in the buffer, copied 0x40 to the profile's last name ([G+0x15691c]+0x3b06), [0x5a02e8] from its own
+  switch, [0xf136ec] = 0; then the game copies it to 0x5a0300 and inserts it (0x48d760). [0x5a02e8] = 0 -> the
+  online scoreboard (state 0x12c, "syncronizing", long gone). Ours: 0x435900 -> NameStub: with score_name it does
+  the confirm's writes, online flag 1, returns 0x1e (no picker); without, a tail jump to the widget. Installed at
+  the game's first PeekMessageA. Upper case, at most 40 (the launcher: 12). Owner: "that was good".
+- PlayStation pads (2026-12-04, owner: the DualSense "doesn't work ... without steam input"): DirectInput gives it
+  (probe: tools in C:\Tempest2k\tools\dinput_probe.cpp, 32-bit) as "DualSense Wireless Controller", type 00010215;
+  the game gives every pad its Xbox profile (logged: buttons 1000 2000 4000 8000 100 200 20 10 for 0..7; axes
+  0 1 3 4). The DualSense: right stick lZ / lRz, triggers lRx / lRy (rest -1000 = rotation held), buttons Square 0
+  Cross 1 Circle 2 Triangle 3 L1 4 R1 5 L2 6 R2 7 Create 8 Options 9 L3 10 R3 11 (owner's presses). Helper:
+  vendor 054C (GetDeviceInfo's product GUID) -> SonyAsXbox on each read, first thing: A Cross, B Circle, X Square,
+  Y Triangle, LB / RB L1 / R1, Back Create, Start Options, LS / RS L3 / R3; lRx / lRy the right stick, lZ the
+  triggers (L - R), lRz 0. sony_layout. Owner: "really good".
 ## Play folder (2026-12-01)
 - OWNER'S PLAY FOLDER: C:\JohnGames\GridrunnerCollection (the owner copies it to the Steam Deck). Made / refreshed by
   powershell -ExecutionPolicy Bypass -File tools\package_collection.ps1 [-SkipBuild] [-Dest <folder>]: build.bat, then

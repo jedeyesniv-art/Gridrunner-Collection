@@ -48,6 +48,10 @@
   speed), the right direction from the start (NOTES "Gridrunner Revolution"). Owner tested: direction right, "the curve
   feels good"; 110% top speed set. Then twin-stick aim (the default, rotate_mode = aim): the ship turns to face the
   stick at up to 198% of the game's speed (owner: "awesome"); speed mode kept. Play folder refreshed.
+- 2026-12-04, also: no mouse / no bee pointer while a pad is in use (the mouse parked in a corner for the level
+  select), flicks no longer spin the ship, PlayStation pads (DualSense etc.) work without Steam Input, the high-score
+  name fills itself in, and a GRIDRUNNER REVOLUTION section in the launcher's settings / our Back menu over the game
+  (applied live). Owner-tested; committed, play folder refreshed. Not yet: the Deck run of all this.
 
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only

@@ -24,17 +24,20 @@ constexpr int kEnemies = 32;
 struct Cadence {
   uint16_t passes[16] = {};
   uint32_t last[kEnemies] = {};
+  uint16_t own[kEnemies] = {};   // each enemy's own last step, in passes (0: none yet)
   double frames_per_pass = 1.0 / 38, last_clock = -1;
+  uint32_t sync = 0;             // the pass count at last_clock
 };
 
-// At each pass (the observer): the frames a pass takes - the passes' mean over ~384 (the pass clock's window), IRQs
-// and all.
-inline void CadencePass(Cadence& c, double clock) {
+// At each pass (the observer, `sync` = the machine's SyncCount): the frames a pass takes - the passes' mean over ~384
+// (the pass clock's window), IRQs and all.
+inline void CadencePass(Cadence& c, double clock, uint32_t sync) {
   if (c.last_clock >= 0) {
     const double dt = clock - c.last_clock;
     if (dt >= 0 && dt < 2) c.frames_per_pass += (dt - c.frames_per_pass) / 384;   // (not across a load, a skip)
   }
   c.last_clock = clock;
+  c.sync = sync;
 }
 
 // Enemy k (of `type`) at the pass `now` (SyncCount), live at x, y, its track as before this pass: the frames its glide
@@ -44,15 +47,68 @@ inline double EnemyStep(Cadence& c, const glide::Track& t, int k, int type, uint
   if (!live) return 0;
   if (!t.live) {   // new in play: counted from here
     c.last[k] = now;
+    c.own[k] = 0;
     return 0;
   }
   if (x == t.cx && y == t.cy) return 0;
   const uint32_t passes = now - c.last[k];
   c.last[k] = now;
+  c.own[k] = passes >= 24 && passes <= 1000 ? uint16_t(passes) : 0;
   if (passes >= 24 && passes <= 1000) c.passes[type] = uint16_t(passes);   // (longer: a pause, not a pace)
   // (6% longer: a step due a little early - the moments jitter +-0.2 frame - cuts the glide short, a touch slower,
   // instead of one due late stopping it a moment)
   return c.passes[type] * c.frames_per_pass * 1.06;
+}
+
+// Enemies drawn at a steady speed, by the game's own phase (2026-12-04, owner: the enemies "sometimes slow down and
+// speed up"). The phase of enemy k's step is exact in passes: the passes since its last step (the pass count now -
+// at `clock`, between passes, from the frames a pass takes) over the passes its steps take (its own last one, else
+// its type's). The place that phase gives - from the cell before to its cell - is where the glide would be if the
+// passes were even in time; they aren't (none while the frame's IRQ works, more in a quiet pass), so the place
+// jitters a little picture to picture. Drawn: a place moving on at the step's own speed (a cell in passes x frames a
+// pass), steered toward the phase's place (35% of the gap a frame) - even motion, on the game's timing. Display
+// state only (not in the snapshots: it follows whatever the tracks say). False: not stepping steadily (new, a jump,
+// a pace not known): the caller draws the glide.
+struct Steady {
+  float x = 0, y = 0;
+  double clock = -1;
+};
+inline bool SteadyAt(Steady& s, const Cadence& c, const glide::Track& t, int k, int type, double clock, float* x,
+                     float* y) {
+  const int passes = c.own[k] ? c.own[k] : c.passes[type & 15];
+  const glide::Seg& seg = t.seg[t.n > 0 ? t.n - 1 : 0];
+  if (!t.live || t.n == 0 || seg.dur <= 0 || (t.dx == 0 && t.dy == 0) || passes <= 0 || c.last_clock < 0 ||
+      c.frames_per_pass <= 0) {
+    s.clock = -1;
+    return false;
+  }
+  const float u = float(t.unit);
+  const float cx = float(t.cx) * u, cy = float(t.cy) * u, dx = float(t.dx) * u, dy = float(t.dy) * u;
+  const double now = double(c.sync) + (clock - c.last_clock) / c.frames_per_pass;   // passes, fractional
+  const double phase = (now - double(c.last[k])) / passes;
+  // the phase's place: from the cell before (0) to its cell (1); a step due a little late: on a little past it (up to
+  // 0.15 of a cell); later still, it has stopped - at its cell
+  float px = cx, py = cy, vx = 0, vy = 0;
+  const double frames_a_step = passes * c.frames_per_pass;
+  if (phase <= 1.15) {
+    const float f = float(std::max(phase, -0.1)) - 1.f;
+    px = cx + dx * f;
+    py = cy + dy * f;
+    vx = float(dx / frames_a_step);
+    vy = float(dy / frames_a_step);
+  }
+  const double dt = clock - s.clock;
+  if (s.clock < 0 || dt < 0 || dt > 3 || std::fabs(px - s.x) > u * 0.75f || std::fabs(py - s.y) > u * 0.75f) {
+    s.x = px, s.y = py;   // (a start, a turn the place can't follow, a jump)
+  } else {
+    const float k_dt = float(std::min(1.0, 0.35 * dt));
+    s.x += vx * float(dt) + (px - s.x) * k_dt;
+    s.y += vy * float(dt) + (py - s.y) * k_dt;
+  }
+  s.clock = clock;
+  *x = s.x;
+  *y = s.y;
+  return true;
 }
 
 // Each enemy's glyph as last seen on screen at its cell (display state): drawn from it for up to kLookHold frames

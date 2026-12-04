@@ -388,7 +388,12 @@ sections in the order the work was done.
   controls released, until the CPU reaches the main loop (c64lite::SyncCount changes; cap 4000 frames) - the game as
   it would have been, only sooner. Quiet frames (~0.17 ms each), then c64lite::SyncSid() (the registers as last
   written - quiet frames don't feed reSID); ~12 ms of them per display frame (g_skip_ms; headless: all at once). A
-  title press starts the game and its release skips the intro. games8::Skip -> SkipRule {busy $4F02, lives $6534,
+  title press starts the game and (until 2026-12-04) its release skipped the intro. Now (owner: "an A press will
+  start the loading animations rather than skipping them outright. Then another A press will skip them") a press
+  that began on the title only starts the game; the next one skips (retro8 g_at_title: from boot / reset until the
+  game plays, and after a GAME OVER - the lives digit at its game-over value out of play; the boot title's digit is
+  "5" C64, "0" C16, no use). Checked, both Voidrunners: --press=300:b:15 alone -> the "ENTER YAK LEVEL" intro at
+  600; with --press=400:b:15 too -> skip at 415, in play at 600. games8::Skip -> SkipRule {busy $4F02, lives $6534,
   game_over $2F, level_end $45C0}: not while busy (a death's explosion) unless level_end (the level's fly-away +
   next intro skip in one), not GAME OVER, not the respawn after a death (lives below the last play's: the death
   path DECs $6534 at $6390 and replays the arrival, 60-100 frames - first version skipped those, 12 of 15 skips in
@@ -709,6 +714,23 @@ sections in the order the work was done.
   - vr_smooth's TileDots reads the height; the filled tile with cut-out dots (a12D7 = $FF, title / hi-score
   screens) isn't dots: the game's tile drawn. Measured at 4 pictures a frame: 0-2 fine px a picture (levels 1, 2).
   Matrix C16 (fixed share) and Voidrunner C16 Enhanced off: pictures byte-identical.
+- Voidrunner enemies at a steady speed (2026-12-04, owner: the enemies "sometimes slow down and speed up"). Measured
+  with retro8 --enemylog=<csv> (vr64_view: each picture's enemies as drawn, with the glide, the run-ahead offset and
+  the pass count) + --picdump=650:4600:2:nul, busy_input 650 4600 11; scratchpad enspeed / ensteps / enlocal.py.
+  (1) A RUN-AHEAD BUG: c64lite / c16lite (and atarilite) didn't keep the pass count (SyncCount) in Snapshot /
+  Restore, so every prediction's passes were counted into the real frames': EnemyStep's passes a step came out
+  ~588 for 144, glides ~16 frames for a ~4-frame step (gap - glide median -12), each prediction different - with
+  no input at all 87% of pictures carried a correction offset > 0.5 px. Speed per picture vs nominal, middle 80%:
+  0.44-2.11 at run-ahead 3 vs 0.79-1.25 at 0. Fixed (the count in the snapshots): run-ahead 3 = run-ahead 0, no
+  offsets without input. (2) The steps' own pace: type 8 3.4-5.05 frames a step (middle 80%) in busy play -
+  144 passes each (picture-sampled 123-164), the passes a frame 27-43 with the load (the original slows when busy
+  too); a gap is within +-6% of its 5-step average, so mostly a slow drift. $4416 + k is NOT a step countdown for
+  type 8 (stays 237). (3) Now vrsmooth::SteadyAt: the step's phase exact in passes (passes since the enemy's step /
+  its own last step's passes, else its type's; the pass count at a picture from Cadence::sync + the frames a pass
+  takes), the drawn place moving at the step's speed and steered 35% of the gap a frame toward the phase's place
+  (up to 0.15 cell past it when a step is late; later: back to the cell). Display state, not in the snapshots;
+  glide::PosAt when not stepping steadily. Speed / its local mean (+-4 pictures), run-ahead 3: 2-98% 0.95-1.08,
+  10-90% 0.98-1.02, stalls 0.4% (the glides after the fix: 0.48-1.21, 0.96-1.09, 1.6%). Voidrunner C16 shares it.
 - Voidrunner C16 background dots speed (setting dots_speed, default 0.3; owner: "really fast ... slow them down by
   70%"). The play IRQ steps the dots once a frame (JSR $1028 at $31A9). Skipping the JSR on some frames changed
   the game (the IRQ shorter: more main-loop time). So the call always runs, and on the frames that skip a step,

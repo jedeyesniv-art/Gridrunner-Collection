@@ -41,5 +41,7 @@ void SetLive(bool on, float vx, float vy, double lead);
 // The picture `scale` times finer (the dots and everything moving at fractions of a pixel; the CRT takes it as a
 // supersampled picture) - 1: the machine's.
 void SetFine(int scale);
+// Tests: each picture's enemies as drawn, "clock,slot,type,x,y,cx,cy,timer" (x, y in pixels; nullptr: off).
+void SetEnemyLog(const char* path);
 
 }  // namespace vr64view

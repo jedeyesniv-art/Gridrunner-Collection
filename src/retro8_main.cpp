@@ -23,6 +23,8 @@
 //                                         frame rate shows them), raw XRGB one after another
 //   --glide=F:N:<prefix>                  (headless) after frame F, N pictures through that frame (<prefix>K.bmp):
 //                                         the enhanced renderer's in-between moments
+//   --enemylog=<file.csv>                 (Voidrunner C64 native) each picture's enemies as drawn (with --picdump=...:nul
+//                                         for N pictures a frame): "clock,slot,type,x,y,cx,cy,timer"
 //   --framelog=F0:F1:<file.csv>           (headless) per frame: pixels changed, first / last changed row
 //   --pcprof=F0:F1:<file.csv>             (native C16, headless) CPU cycles by instruction address over frames F0..F1:
 //                                         "pc,irq,cycles", busiest first
@@ -327,11 +329,26 @@ bool CanSkip() {
   if (g_m->peek(r.level_end)) return true;
   return g_m->peek(r.busy) == 0 && lives != r.game_over && !(g_play_lives >= 0 && lives < g_play_lives);
 }
+// On the title (2026-12-04, owner: "an A press will start the loading animations rather than skipping them outright.
+// Then another A press will skip them"): a press that starts the game only starts it - the intro plays - and the next
+// press skips it. The title: from boot / a reset until the game first plays, and after a GAME OVER (the lives digit
+// at its game-over value out of play: back to the title). (The digit at the boot title is no use: "5" on the C64,
+// "0" on the C16.)
+bool g_at_title = true;
+bool g_press_from_title = false;   // this press began on the title
 void WatchSkip() {   // once a frame, before it runs: fire let go outside play starts a skip
   const bool fire = g_buttons >> lr::B & 1;
-  if (g_fire_was && !fire && !g_skip_left && g_out_of_play >= kSkipOut && CanSkip()) {
+  games8::SkipRule r;
+  if (g_native && g_out_of_play > 0 && g_ver && games8::Skip(*g_ver, &r) && g_m->peek(r.lives) == r.game_over)
+    g_at_title = true;
+  if (fire && !g_fire_was) g_press_from_title = g_at_title;
+  if (g_fire_was && !fire && !g_skip_left && g_out_of_play >= kSkipOut && !g_press_from_title && CanSkip()) {
     std::fprintf(stderr, "skip: fast-forward to the play (out of play %d frames)\n", g_out_of_play);
     g_skip_left = kSkipCap;
+  }
+  if (g_fire_was && !fire && g_press_from_title) {
+    g_press_from_title = false;
+    g_at_title = false;   // (the game has started: a press from here on skips its intro)
   }
   g_fire_was = fire;
 }
@@ -436,7 +453,7 @@ void RunFrame() {
       if (played) g_m->view_reset();   // (no glides from where things were before the jump)
       if (played) std::fprintf(stderr, "skip: in play (%d frames skipped)\n", kSkipCap - g_skip_left);
     }
-    if (played) g_skip_left = 0;
+    if (played) g_skip_left = 0, g_at_title = false;
     g_out_of_play = played ? 0 : g_out_of_play + 1;
     games8::SkipRule r;
     if (played && games8::Skip(*g_ver, &r)) g_play_lives = g_m->peek(r.lives);
@@ -480,6 +497,8 @@ bool LoadState(const std::vector<uint8_t>& i) {
   g_ahead_due = true;
   g_skip_left = 0;
   g_play_lives = -1;
+  g_at_title = false;   // (a state is mostly of play; one of the title: its first press skips, as before)
+  g_press_from_title = false;
   g_m->view_reset();
   g_have_prev_ahead = false;
   return g_m->load_state(i);
@@ -489,6 +508,8 @@ void Reset() {
   if (g_native) {
     g_skip_left = 0;
     g_play_lives = -1;
+    g_at_title = true;
+    g_press_from_title = false;
     g_m->view_reset();
     g_have_prev_ahead = false;
     g_m->load(g_native_image, &err);
@@ -1352,6 +1373,7 @@ int main(int argc, char** argv) {
     else if (a.rfind("--winshot=", 0) == 0) { auto s = frame_file("--winshot="); winshot_at = s.frame; winshot_file = s.path; }
     else if (a.rfind("--shot=", 0) == 0) shots.push_back(frame_file("--shot="));
     else if (a.rfind("--timing=", 0) == 0) timing_file = fs::absolute(val("--timing=")).string();
+    else if (a.rfind("--enemylog=", 0) == 0) vr64view::SetEnemyLog(fs::absolute(val("--enemylog=")).string().c_str());
     else if (a.rfind("--glide=", 0) == 0) {
       const std::string v = val("--glide=");
       const auto c1 = v.find(':'), c2 = v.find(':', c1 + 1);

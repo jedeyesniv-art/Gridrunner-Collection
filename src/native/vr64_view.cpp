@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 
@@ -42,10 +43,12 @@ double g_shown_clock = -1;
 using vrsmooth::Look;
 vrsmooth::Cadence g_cadence;
 Look g_look[kEnemies];
+vrsmooth::Steady g_steady[kEnemies];   // (the enemies at a steady speed: display state)
 constexpr double kLookHold = vrsmooth::kLookHold;
 constexpr uint16_t kTile = 0x2078;   // characters $0F..$1E at $2000
 vrsmooth::Dots g_dots;
 int g_fine = 1;
+FILE* g_enemy_log = nullptr;   // (tests: SetEnemyLog)
 
 // Direct ship control (see vr64_view.h): the pilot's state, plain data (in the snapshots with the tracks).
 constexpr uint16_t kJoyRead = 0x6792;   // the mover's LDA $5FBA (AD BA 5F) -> LDA #dirs (A9 xx EA)
@@ -286,7 +289,7 @@ double EnemyStep(int k, bool live, int x, int y) {
 
 void Observe(double clock) {
   vrsmooth::ObserveDots(g_dots, c64lite::Ram() + kTile, clock);
-  vrsmooth::CadencePass(g_cadence, clock);
+  vrsmooth::CadencePass(g_cadence, clock, c64lite::SyncCount());
   PilotPass(clock);
   for (int i = 0; i < kObjects; ++i) {
     int x = 0, y = 0;
@@ -415,6 +418,7 @@ void Reset() {
   g_pilot = Pilot{};
   g_cadence = vrsmooth::Cadence{};
   for (Look& l : g_look) l = Look{};
+  for (vrsmooth::Steady& s : g_steady) s = vrsmooth::Steady{};
   g_dots = vrsmooth::Dots{};
   for (glide::Track& t : g_tracks) t = glide::Track{};
   for (glide::Shown& s : g_shown) s = glide::Shown{};
@@ -541,14 +545,31 @@ void Render(lr::Frame& out, double clock) {
     } else if (KindOf(d.i) == kShip && g_ship_from_on && g_ship_from[d.i].live) {
       glide::PosAt(g_ship_from[d.i], clock - g_ship_back, &x, &y);
     } else {
-      glide::PosAt(g_tracks[d.i], clock, &x, &y);
+      const int k = d.i - kFirstEnemy;
+      if (KindOf(d.i) != kEnemy || !vrsmooth::SteadyAt(g_steady[k], g_cadence, g_tracks[d.i], k,
+                                                       c64lite::Ram()[0x43D6 + k], clock, &x, &y))
+        glide::PosAt(g_tracks[d.i], clock, &x, &y);
       x += g_shown[d.i].ox;
       y += g_shown[d.i].oy;
+    }
+    if (g_enemy_log && KindOf(d.i) == kEnemy) {
+      const int k = d.i - kFirstEnemy;
+      const uint8_t* m = c64lite::Ram();
+      const glide::Track& t = g_tracks[d.i];
+      const glide::Seg& s = t.seg[t.n > 0 ? t.n - 1 : 0];
+      std::fprintf(g_enemy_log, "%.4f,%d,%d,%.3f,%.3f,%d,%d,%d,%.4f,%.4f,%.3f,%.3f,%u\n", clock, k, m[0x43D6 + k], x, y,
+                   t.cx, t.cy, m[0x4416 + k], t.n ? s.t0 : -1.0, t.n ? s.dur : 0.0, g_shown[d.i].ox, g_shown[d.i].oy,
+                   c64lite::SyncCount());
     }
     c64lite::DrawGlyphFine(out, x, y, d.ch, d.col);
   }
 }
 
 void SetFine(int scale) { g_fine = std::clamp(scale, 1, 8); }
+
+void SetEnemyLog(const char* path) {
+  if (g_enemy_log) std::fclose(g_enemy_log), g_enemy_log = nullptr;
+  if (path) g_enemy_log = std::fopen(path, "w");
+}
 
 }  // namespace vr64view

@@ -43,6 +43,7 @@ double g_shown_clock = -1;
 using vrsmooth::Look;
 vrsmooth::Cadence g_cadence;
 Look g_look[kEnemies];
+vrsmooth::Steady g_steady[kEnemies];   // (the enemies at a steady speed: display state)
 constexpr double kLookHold = vrsmooth::kLookHold;
 constexpr uint16_t kCharset = 0x3C00, kTile = 0x3C78;   // (characters $0F..$1E)
 vrsmooth::Dots g_dots;
@@ -281,7 +282,7 @@ double EnemyStep(int k, bool live, int x, int y) {
 
 void Observe(double clock) {
   vrsmooth::ObserveDots(g_dots, c16lite::RamW() + kTile, clock);
-  vrsmooth::CadencePass(g_cadence, clock);
+  vrsmooth::CadencePass(g_cadence, clock, c16lite::SyncCount());
   PilotPass(clock);
   for (int i = 0; i < kObjects; ++i) {
     int x = 0, y = 0;
@@ -419,6 +420,7 @@ void Reset() {
   g_pilot = Pilot{};
   g_cadence = vrsmooth::Cadence{};
   for (Look& l : g_look) l = Look{};
+  for (vrsmooth::Steady& s : g_steady) s = vrsmooth::Steady{};
   g_dots = vrsmooth::Dots{};
   for (glide::Track& t : g_tracks) t = glide::Track{};
   for (glide::Shown& s : g_shown) s = glide::Shown{};
@@ -542,7 +544,10 @@ void Render(lr::Frame& out, double clock) {
     } else if (KindOf(d.i) == kShip && g_ship_from_on && g_ship_from[d.i].live) {
       glide::PosAt(g_ship_from[d.i], clock - g_ship_back, &x, &y);
     } else {
-      glide::PosAt(g_tracks[d.i], clock, &x, &y);
+      const int k = d.i - kFirstEnemy;
+      if (KindOf(d.i) != kEnemy || !vrsmooth::SteadyAt(g_steady[k], g_cadence, g_tracks[d.i], k,
+                                                       c16lite::RamW()[0x13E2 + k], clock, &x, &y))
+        glide::PosAt(g_tracks[d.i], clock, &x, &y);
       x += g_shown[d.i].ox;
       y += g_shown[d.i].oy;
     }

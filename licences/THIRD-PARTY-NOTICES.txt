@@ -19,10 +19,9 @@ Shipped beside our programs:
  9. VICE (libretro/vice-libretro, with our patches) - GNU GPL version 2 (VICE - COPYING.txt) - cores\vice_*.dll.
     roms\ holds the Commodore C64, VIC-20 and Plus/4 (C16) system ROMs, as VICE distributes them (VICE's data\).
 10. Atari800 (libretro/libretro-atari800) - GNU GPL version 2 (Atari800 - COPYING.txt) - cores\atari800_libretro.dll.
-11. PUAE (libretro/libretro-uae) - GNU GPL version 2 (PUAE - COPYING.txt) - cores\puae_libretro.dll.
-12. Gridrunner++ Enhanced Edition by Frogacuda - https://github.com/Frogacuda/Gridrunner-Enhanced-Edition -
+11. Gridrunner++ Enhanced Edition by Frogacuda - https://github.com/Frogacuda/Gridrunner-Enhanced-Edition -
     grpp\ (its own LICENSE.txt, LICENSES\ and THIRD-PARTY-NOTICES.txt are there, with our patches applied).
-13. touchHLE (the Minotaur Project Remastered fork) - Mozilla Public License 2.0 (touchHLE - LICENSE (MPL-2.0).txt)
+12. touchHLE (the Minotaur Project Remastered fork) - Mozilla Public License 2.0 (touchHLE - LICENSE (MPL-2.0).txt)
     - grios\Gridrunner.exe, Gridrunner iOS: touchHLE with the game built in, distributed with permission.
 
 The source of everything above, at the exact versions we build, is in the Gridrunner Collection's repository

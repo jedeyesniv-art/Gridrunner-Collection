@@ -57,7 +57,7 @@ Everything needed is in this repository or fetched by its scripts at pinned comm
 and zlib (`third_party`), and our changes to others' code as patches (`third_party/patches`). You need Windows,
 Visual Studio 2026 (18) with its clang, CMake, Ninja, Git Bash, and Python 3 with Pillow for the art tools.
 
-1. `bash tools/get_third_party.sh` fetches SDL 3.4.16, the VICE / Atari800 / PUAE libretro cores, Musashi,
+1. `bash tools/get_third_party.sh` fetches SDL 3.4.16, the VICE / Atari800 libretro cores (and PUAE, a reference for our Amiga - not packaged), Musashi,
    Gridrunner++ Enhanced Edition and touchHLE, and applies our patches. Unzip Strawberry Perl Portable 5.42.3.1
    (64-bit) to `third_party/strawberry` (MinGW for the cores).
 2. `build.bat` builds the launcher, `retro8.exe` (the 8-bit versions), `sgr.exe` (Super Gridrunner), the Steam
@@ -82,7 +82,7 @@ Visual Studio 2026 (18) with its clang, CMake, Ninja, Git Bash, and Python 3 wit
 - [VICE](https://vice-emu.sourceforge.io) ([libretro](https://github.com/libretro/vice-libretro), GPL-2.0, with its
   Commodore system ROMs), [reSID](https://github.com/libsidplayfp/resid) (GPL-2.0+),
   [Atari800](https://github.com/libretro/libretro-atari800) (GPL-2.0) and AltirraOS by Avery Lee,
-  [PUAE](https://github.com/libretro/libretro-uae) (GPL-2.0), [Musashi](https://github.com/kstenerud/Musashi) (MIT),
+  [Musashi](https://github.com/kstenerud/Musashi) (MIT),
   [touchHLE](https://github.com/jedeyesniv-art/MinotaurProjectRemastered-touchHLE) (MPL-2.0),
   [SDL 3](https://libsdl.org) (zlib) and zlib.
 - Our own code is MIT No Attribution (`LICENSE`). `retro8.exe` contains reSID and is distributed under the GPL,

@@ -60,7 +60,8 @@ foreach ($d in @("", "game", "cores", "art", "ma", "grrev", "grios")) {
 Copy-Item (Join-Path $build "gridrunner.exe") (Join-Path $dist "GridrunnerCollection.exe")
 Copy-Item (Join-Path $build "retro8.exe") $dist
 Copy-Item (Join-Path $build "sgr.exe") $dist
-Copy-Item (Join-Path $build "cores\*.dll") (Join-Path $dist "cores") -Exclude "fuse_libretro.dll"   # (Voidrunner ZX: removed)
+Copy-Item (Join-Path $build "cores\*.dll") (Join-Path $dist "cores") -Exclude "fuse_libretro.dll", "puae_libretro.dll"
+# (not packaged: fuse - Voidrunner ZX, removed; puae - only the reference for our own Amiga: build\ keeps it)
 Copy-Item -Recurse (Join-Path $build "system") (Join-Path $dist "system")
 Copy-Item -Recurse (Join-Path $build "roms") (Join-Path $dist "roms")
 Copy-Item -Recurse (Join-Path $build "grpp") (Join-Path $dist "grpp")
@@ -150,7 +151,6 @@ $texts = @(
     @("reSID - COPYING.txt", "resid\COPYING"),
     @("VICE - COPYING.txt", "vice-libretro\COPYING"),
     @("Atari800 - COPYING.txt", "atari800\atari800\COPYING"),
-    @("PUAE - COPYING.txt", "libretro-uae\COPYING"),
     @("SDL 3 - LICENSE.txt", "SDL\LICENSE.txt"),
     @("touchHLE - LICENSE (MPL-2.0).txt", "touchhle\LICENSE")
 )
@@ -180,7 +180,6 @@ reSID and is distributed under the GNU GPL, version 2 or later.
                                   tools/get_third_party.sh to the exact upstream commits:
                                     VICE (libretro)      https://github.com/libretro/vice-libretro at 9dba3735
                                     Atari800 (libretro)  https://github.com/libretro/libretro-atari800 at 87ed799f
-                                    PUAE (libretro)      https://github.com/libretro/libretro-uae at f239f064
                                     Gridrunner++ Enhanced https://github.com/Frogacuda/Gridrunner-Enhanced-Edition
                                                          at 5e7a8f98
                                     Musashi              https://github.com/kstenerud/Musashi at 313ebf1b

@@ -60,6 +60,8 @@ uint16_t NativeFreeRoutine(const Version& v);
 // and the machine cycles a pass takes (its average; follow: the start of a running average, c64lite; exit: where the
 // game leaves the loop, 0 none - c64lite::SetPassExit) - false: none.
 bool NativePassClock(const Version& v, uint16_t* pc, int* cycles, bool* follow = nullptr, uint16_t* exit = nullptr);
+// The Game speed setting's default (Enhanced, even pace; 1 = the original's).
+double NativeSpeed(const Version& v);
 
 // The stick's pulse length for this version (frames): about one of the game's own movement steps, so a pulse is a
 // step and a nudge moves once (stick.h).

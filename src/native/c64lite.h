@@ -84,7 +84,8 @@ uint8_t RowReg(int py, int k);
 void SetFreeRoutine(uint16_t pc);
 // follow: a pass's share is the mean of the last 384 passes' own cycles (cycles: the start), not fixed - the game's
 // own speed kept whatever it's doing (busy: slower, as the machine), the passes evened within it.
-void SetPassClock(uint16_t pc, int cycles, bool follow = false);
+// scale: a pass's share times this (the Game speed setting: 1 / speed - 1.111 = 90%)
+void SetPassClock(uint16_t pc, int cycles, bool follow = false, double scale = 1.0);
 // Where the game leaves its main loop (0: none): a pass reaching it is out at once - its time from there real (else
 // only after kPassOut cycles; following, that's long enough for the game's own longest passes).
 void SetPassExit(uint16_t pc);

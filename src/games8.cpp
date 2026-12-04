@@ -147,6 +147,10 @@ uint16_t NativeFreeRoutine(const Version& v) {
 }
 
 constexpr int kVr16Pass = 205;   // (the pass log: 209 cycles a pass on average over busy PAL play, 199 NTSC; median 98)
+// Matrix C64 at 90% (owner, 2026-12-04: "the enemies are hard to keep up with" - measured: the original's speed, ours
+// within 4% of VICE; the squads step a cell every 2 frames). Every other version: the original's.
+double NativeSpeed(const Version& v) { return std::string(v.id) == "matrix_c64_native" ? 0.9 : 1.0; }
+
 bool NativePassClock(const Version& v, uint16_t* pc, int* cycles, bool* follow, uint16_t* exit) {
   if (follow) *follow = false;
   if (exit) *exit = 0;

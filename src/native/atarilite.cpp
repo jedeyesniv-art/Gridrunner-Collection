@@ -105,15 +105,16 @@ uint32_t g_sync_count = 0;
 uint16_t g_free_pc = 0, g_pass_pc = 0, g_log_pc = 0;
 int g_pass_cycles = 0;
 bool g_pass_follow = false;
+double g_pass_scale = 1.0;   // (SetPassClock's scale: the Game speed)
 constexpr int kPassHist = 384;
 constexpr int kPassOut = 16000;
 void (*g_log)(uint32_t, uint32_t) = nullptr;
 uint32_t g_log_cycles = 0;
 
 int PassShare() {
-  if (!g_pass_follow) return g_pass_cycles;
+  if (!g_pass_follow) return int(g_pass_cycles * g_pass_scale + 0.5);
   const uint32_t sum = g.pass_hist_sum + uint32_t(kPassHist - g.pass_hist_n) * uint32_t(g_pass_cycles);
-  return int(sum / kPassHist);
+  return int(double(sum) / kPassHist * g_pass_scale);   // (truncated: at 1, exactly as before)
 }
 
 // ---- POKEY's poly counters (clocked at 1.79 MHz: the bit at a machine cycle is the table's at its index mod length) --
@@ -776,7 +777,8 @@ void RunFrame() {
 }
 
 void SetFreeRoutine(uint16_t pc) { g_free_pc = pc; }
-void SetPassClock(uint16_t pc, int cycles, bool follow) {
+void SetPassClock(uint16_t pc, int cycles, bool follow, double scale) {
+  g_pass_scale = scale;
   if (pc != g_pass_pc) g.pass_on = g.pass_wait = false;
   g_pass_pc = pc;
   g_pass_cycles = cycles;

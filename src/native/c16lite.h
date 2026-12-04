@@ -73,7 +73,8 @@ uint8_t RowReg(int py, int k);
 
 // As c64lite: a routine whose CPU time doesn't count, the pass clock (fixed or following the game), the pass log.
 void SetFreeRoutine(uint16_t pc);
-void SetPassClock(uint16_t pc, int cycles, bool follow = false);
+// scale: a pass's share times this (the Game speed setting: 1 / speed - 1.111 = 90%)
+void SetPassClock(uint16_t pc, int cycles, bool follow = false, double scale = 1.0);
 void SetPassExit(uint16_t pc);   // (as c64lite: where the game leaves its main loop, 0 none)
 // Called at the start of every frame the machine runs (run-ahead's too) - a patch that follows the frame count
 // (Clock()) is the same in every replay (nullptr: none).

@@ -499,10 +499,10 @@ void SetPassLog(uint16_t pc, void (*log)(uint32_t, uint32_t)) {
   g_log = log;
   g_log_cycles = 0;
 }
-void SetPassClock(uint16_t pc, int cycles) {
+void SetPassClock(uint16_t pc, int cycles, double scale) {
   if (pc != g_pass_pc) g.pass_on = false;
   g_pass_pc = pc;
-  g_pass_cycles = cycles;
+  g_pass_cycles = int(cycles * scale + 0.5);
 }
 
 void SetObserver(void (*observer)(double), uint16_t sync_pc) {

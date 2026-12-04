@@ -119,6 +119,8 @@ laser_slowdown = removed
 # Gridrunner VIC-20 enhanced: even = every main-loop pass takes the same time (the game's average), so every step is
 # evenly spaced; original = each pass as long as the CPU took (uneven: steps land early and late).
 pace = even
+# Game speed (even pace), each native version its own: game_speed_<id> = 0.7 .. 1 (1 = the original's; Matrix C64's
+# default 0.9). The whole game evenly slower; deaths and level intros at their own speed.
 # The native versions' smooth look: the ship in steps (cell to cell, as the original) or smooth (gliding); the other
 # things glide either way.
 ship_motion = steps
@@ -173,7 +175,7 @@ namespace emu {
 // A native machine's own calls that the views don't need: the pass clock and free routine (pace, laser slowdown), the
 // main loop's pass count (skips), the sound put back after quiet frames, RAM written (tests' pokes), the pass log.
 struct Ops {
-  void (*set_pass_clock)(uint16_t pc, int cycles, bool follow);
+  void (*set_pass_clock)(uint16_t pc, int cycles, bool follow, double scale);
   void (*set_free_routine)(uint16_t pc);
   uint32_t (*sync_count)();
   void (*sync_sound)();
@@ -184,7 +186,7 @@ struct Ops {
 };
 const Ops kOpsC64{c64lite::SetPassClock, c64lite::SetFreeRoutine, c64lite::SyncCount, c64lite::SyncSid,
                   c64lite::RamW, 0xFFFF, c64lite::SetPassLog, c64lite::SetPassExit};
-const Ops kOpsVic20{[](uint16_t pc, int cycles, bool) { vic20lite::SetPassClock(pc, cycles); },
+const Ops kOpsVic20{[](uint16_t pc, int cycles, bool, double scale) { vic20lite::SetPassClock(pc, cycles, scale); },
                     vic20lite::SetFreeRoutine, [] { return uint32_t(0); }, [] {}, nullptr, 0,
                     vic20lite::SetPassLog};
 const Ops kOpsC16{c16lite::SetPassClock, c16lite::SetFreeRoutine, c16lite::SyncCount, c16lite::SyncSound,
@@ -390,6 +392,14 @@ const char* RunAheadKey(int* def) {
   if (g_ver) games8::OwnRunAhead(*g_ver, &key, def);
   return key;
 }
+// Game speed (Enhanced, the even pace; per version, games8::NativeSpeed's default - owner 2026-12-04: Matrix C64 at
+// 90%, "the enemies are hard to keep up with"): the pass clock's share stretched by 1 / speed - the whole game slower,
+// evenly (out of the main loop - deaths, level intros - real time, as before).
+std::string GameSpeedKey() { return std::string("game_speed_") + (g_ver ? g_ver->id : ""); }
+double GameSpeed() {
+  if (!g_ver || !Enhanced()) return 1.0;
+  return std::clamp(settings::Num(GameSpeedKey().c_str(), games8::NativeSpeed(*g_ver)), 0.5, 1.0);
+}
 int AheadFrames() {
   if (!g_native || !Enhanced()) return 0;
   int def = 3;
@@ -426,7 +436,7 @@ void RunFrame() {
     // (the even pace always keeps the laser's redraw free: a pass that long would leave the clock)
     const uint16_t free_pc = !even && (!Enhanced() || settings::Str("laser_slowdown", "removed") == "original")
                                  ? 0 : games8::NativeFreeRoutine(*g_ver);
-    g_m->ops->set_pass_clock(even ? pc : 0, cycles, follow);
+    g_m->ops->set_pass_clock(even ? pc : 0, cycles, follow, 1.0 / GameSpeed());
     if (g_m->ops->set_pass_exit) g_m->ops->set_pass_exit(even ? exit : 0);
     g_m->ops->set_free_routine(free_pc);
   }
@@ -1277,8 +1287,13 @@ void InstallMenu(bool from_launcher) {
     if (std::string(key) == "run_ahead") p.Number("Run-ahead for the ship", "ship_ahead", 0.0, 5.0, 1.0, "%.0f", 1.0);
     uint16_t pc = 0;
     int cycles = 0;
-    if (games8::NativePassClock(*g_ver, &pc, &cycles))
+    if (games8::NativePassClock(*g_ver, &pc, &cycles)) {
       p.Choice("Pace", "pace", {"even", "original"}, {"Even (every step evenly spaced)", "Original (the CPU's)"});
+      char def[16];
+      std::snprintf(def, sizeof def, "%g", games8::NativeSpeed(*g_ver));
+      p.Choice("Game speed (even pace)", emu::GameSpeedKey(), {"1", "0.95", "0.9", "0.85", "0.8", "0.75", "0.7"},
+               {"100% (the original's)", "95%", "90%", "85%", "80%", "75%", "70%"})->def_value = def;
+    }
     if (games8::NativeFreeRoutine(*g_ver))
       p.Choice("Laser slowdown (original pace)", "laser_slowdown", {"removed", "original"},
                {"Removed (even speed)", "Original"});

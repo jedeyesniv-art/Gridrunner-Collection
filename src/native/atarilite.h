@@ -62,7 +62,8 @@ uint32_t Rgb(int color);   // a GTIA colour register value
 void DrawGlyph(lr::Frame& out, int x, int y, uint8_t ch);
 // As c64lite: a routine whose CPU time doesn't count, the pass clock (fixed or following the game), the pass log.
 void SetFreeRoutine(uint16_t pc);
-void SetPassClock(uint16_t pc, int cycles, bool follow = false);
+// scale: a pass's share times this (the Game speed setting: 1 / speed - 1.111 = 90%)
+void SetPassClock(uint16_t pc, int cycles, bool follow = false, double scale = 1.0);
 void SetPassLog(uint16_t pc, void (*log)(uint32_t cpu_cycles, uint32_t frame));
 uint8_t Peek(uint16_t addr);   // RAM
 const uint8_t* Ram();

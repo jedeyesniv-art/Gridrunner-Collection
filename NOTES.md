@@ -1069,3 +1069,14 @@ sections in the order the work was done.
   4.45 / 4.82), PAL 2.56 / 2.61 vs 2.55 / 2.61 (was 2.53 / 2.56). Enhanced (even pace, following) = the original pace
   (NTSC 4.10 / 4.97 vs 4.11 / 4.97; PAL 2.34 / 2.51 vs 2.35 / 2.51). VICE on NTSC boots slower: --press=300:b:10
   starts it (--fn=100:fire is too early). Matrix C16 (Plus/4, PAL) ~1% slower, as above. C64 machines untouched.
+
+## Game speed (2026-12-04, owner: Matrix C64 "seems really fast ... the enemies are hard to keep up with")
+- Measured first: Matrix C64 native runs at the original's speed. The lead squad's moves a second over the first
+  level (start, then no input; same .prg): NTSC VICE 27.5, ours Enhanced off 27.4, on (even pace) 26.4; PAL 26.5 /
+  26.6 / 25.6. NTSC is only ~3-4% faster than PAL. The squads step a cell every 2 frames (33 ms) - the game is fast.
+- Setting game_speed_<id> (Enhanced, with the even pace; menu "Game speed (even pace)", 100% .. 70%): the pass
+  clock's share times 1 / speed (SetPassClock's scale in c64lite / c16lite / atarilite / vic20lite; a following
+  share - Voidrunner C64 - scaled too, truncated as before so 100% is unchanged). Out of the main loop (deaths, level
+  intros) stays real time. Default games8::NativeSpeed: Matrix C64 0.9 (owner), the rest 1. Measured: 100% 26.4,
+  90% 23.7, 80% 21.1 moves a second - exactly the share.
+- (Matrix's title takes fire only at moments of its cycle - presses at 300 / 900 do nothing on NTSC, in VICE too.)

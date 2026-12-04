@@ -90,6 +90,7 @@ uint32_t g_sync_count = 0;                // (SyncCount)                  // the
 uint16_t g_free_pc = 0, g_pass_pc = 0, g_log_pc = 0;
 int g_pass_cycles = 0;
 bool g_pass_follow = false;
+double g_pass_scale = 1.0;   // (SetPassClock's scale: the Game speed)
 constexpr int kPassHist = 384;           // (following: the passes averaged - a whole number of the game's work cycles)
 // CPU cycles without a pass: out of the main loop (the time from there on is real - a fixed share's games: Matrix's
 // death runs out of the loop). Following (Voidrunner C64): its long passes are the game's own - the enemy batch passes
@@ -104,9 +105,9 @@ uint32_t g_log_cycles = 0;
 // A pass's share of machine time: fixed, or following the game - the mean of the last kPassHist passes' own cycles
 // (the start value filling in until there are that many).
 int PassShare() {
-  if (!g_pass_follow) return g_pass_cycles;
+  if (!g_pass_follow) return int(g_pass_cycles * g_pass_scale + 0.5);
   const uint32_t sum = g.pass_hist_sum + uint32_t(kPassHist - g.pass_hist_n) * uint32_t(g_pass_cycles);
-  return int(sum / kPassHist);
+  return int(double(sum) / kPassHist * g_pass_scale);   // (truncated: at 1, exactly as before)
 }
 int Lines() { return g_time.frame_cycles / g_time.line_cycles; }
 // The raster line: the frame's machine time so far (the CPU's budget is the frame), laid over the lines as a real
@@ -643,7 +644,8 @@ void RunFrame() {
 
 void SetNtsc(bool ntsc) { g_time = ntsc ? kNtsc : kPal; }
 void SetFreeRoutine(uint16_t pc) { g_free_pc = pc; }
-void SetPassClock(uint16_t pc, int cycles, bool follow) {
+void SetPassClock(uint16_t pc, int cycles, bool follow, double scale) {
+  g_pass_scale = scale;
   if (pc != g_pass_pc) g.pass_on = g.pass_wait = false;
   g_pass_pc = pc;
   g_pass_cycles = cycles;

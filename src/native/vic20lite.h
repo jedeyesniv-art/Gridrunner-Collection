@@ -60,7 +60,8 @@ void SetFreeRoutine(uint16_t pc);
 // (the frame budget, the VIA timers, the sound): the same game at its average speed, every step evenly spaced. Inside a
 // pass, machine time follows the CPU until the share is used, then waits; out of the loop (no pass for kPassOut CPU
 // cycles: the title, an explosion) it's the CPU's cycles again.
-void SetPassClock(uint16_t pc, int cycles);
+// scale: a pass's share times this (the Game speed setting: 1 / speed)
+void SetPassClock(uint16_t pc, int cycles, double scale = 1.0);
 
 // Testing: every pass of the loop at `pc` (0: off) reported with its CPU cycles (free routines included) and the frame.
 void SetPassLog(uint16_t pc, void (*log)(uint32_t cpu_cycles, uint32_t frame));

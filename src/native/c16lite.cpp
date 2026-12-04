@@ -184,6 +184,7 @@ uint32_t g_sync_count = 0;
 uint16_t g_free_pc = 0, g_pass_pc = 0, g_log_pc = 0;
 int g_pass_cycles = 0;
 bool g_pass_follow = false;
+double g_pass_scale = 1.0;   // (SetPassClock's scale: the Game speed)
 constexpr int kPassHist = 384;
 // CPU cycles without a pass: out of the main loop (as c64lite: following - Voidrunner C16 - its own long passes,
 // the enemy batch's ~16,000 every 288 passes, go in the share, and the pass exit says when it's out).
@@ -193,9 +194,9 @@ void (*g_log)(uint32_t, uint32_t) = nullptr;
 uint32_t g_log_cycles = 0;
 
 int PassShare() {
-  if (!g_pass_follow) return g_pass_cycles;
+  if (!g_pass_follow) return int(g_pass_cycles * g_pass_scale + 0.5);
   const uint32_t sum = g.pass_hist_sum + uint32_t(kPassHist - g.pass_hist_n) * uint32_t(g_pass_cycles);
-  return int(sum / kPassHist);
+  return int(double(sum) / kPassHist * g_pass_scale);   // (truncated: at 1, exactly as before)
 }
 
 // ---- timing: the CPU's share of each raster line ----------------------------------------------------------------
@@ -716,7 +717,8 @@ void RunFrame() {
 }
 
 void SetFreeRoutine(uint16_t pc) { g_free_pc = pc; }
-void SetPassClock(uint16_t pc, int cycles, bool follow) {
+void SetPassClock(uint16_t pc, int cycles, bool follow, double scale) {
+  g_pass_scale = scale;
   if (pc != g_pass_pc) g.pass_on = g.pass_wait = false;
   g_pass_pc = pc;
   g_pass_cycles = cycles;

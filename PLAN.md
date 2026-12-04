@@ -43,6 +43,11 @@
 - 2026-12-03: owner pad-tested every game - all good, Matrix C16 good now. C16 timing fixed (the DMA line's steal 44,
   was 40): Voidrunner C16 NTSC within ~0.6% of VICE (was ~4% fast in play), PAL within 0.4% (NOTES "C16 timing").
 
+## Gridrunner Revolution: analog right stick (2026-12-04, committed)
+- Our d3d9 helper patches the game's rotation in memory: speed follows the push (10% deadzone, curve 2.0, 110% top
+  speed), the right direction from the start (NOTES "Gridrunner Revolution"). Owner tested: direction right, "the curve
+  feels good"; 110% top speed set. Play folder refreshed (its launcher installs the new helper).
+
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only
    the zappers glide), grid stick, even pace, its own run-ahead 1, save states. Owner: "much better but still a little

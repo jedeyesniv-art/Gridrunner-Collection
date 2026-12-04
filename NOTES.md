@@ -552,6 +552,21 @@ sections in the order the work was done.
   a window close (our Return) Frontend::close() (the run finished, records flushed) and out, no "Save Replay?" prompt
   (it would sit hidden behind the launcher until the 5 s kill). Tested (scratch folder, --autostart=grpp/standard
   --game-menu-at=8): return 0.13 s after Return; resume runs on. Borderless (--default-fullscreen): no minimise wait.
+- Analog rotation (2026-12-04, owner: right stick "wide deadzone, no analog effect from distance of pushes", once
+  reversed at the start; the left stick is fine - the engine's curve). Found in the decrypted code (helper setting
+  dump_image = 1 writes the image + the pad's callers; 2 = hardware data watchpoints on the input values; capstone):
+  the engine's pad read 0x416740 (GetDeviceState from 0x4168e8; ranges -1000..1000, no DirectInput deadzone) gives per
+  axis 0 within 200, else (|v| - 200) / 800 with the sign; the profile (G = [0x54d54c]; pad 0 at G+0x155368: move X,
+  move Y, rotate X, rotate Y axis indices, Xbox default 0 1 3 4) picks them; 0x442a80 smooths (0.8 a frame in pad
+  mode) and hands them on (pad 0 rotate X -> G+0x152074). The rotation code 0x468f90 sets the turn rate [0x89f238]
+  (radians a frame, added to the angle at G-block +0x153c by 0x44d6c0, which only wraps it - no speed limit): in pad
+  mode ([mode+0x32a4]) |x| <= 0.1 -> 0, else a FIXED 0.1 (dead area ~28% of the travel); out of pad mode the stick's
+  sign is the other way round. Helper: 0x469046 -> RotateStub: raw right stick past rotate_deadzone (10%) -> rate
+  sign(x) x 0.1 x rotate_speed (110%) x t^rotate_curve (2.0); else the game's own code (keys, mouse buttons). The
+  thrust check 0x45975e (|rate| > 0.1) compares with 1e-6. Code bytes checked before patching. Owner tested: the
+  pad-mode sign was wrong ("reversed for the whole run") - the out-of-pad-mode sign is right; curve 1.6 "a bit too
+  shallow" -> 2.0 "feels good"; top speed +10% (110, to be tried). Settings rotate_analog / rotate_deadzone /
+  rotate_curve / rotate_speed in grrev_helper.txt.
 ## Play folder (2026-12-01)
 - OWNER'S PLAY FOLDER: C:\JohnGames\GridrunnerCollection (the owner copies it to the Steam Deck). Made / refreshed by
   powershell -ExecutionPolicy Bypass -File tools\package_collection.ps1 [-SkipBuild] [-Dest <folder>]: build.bat, then

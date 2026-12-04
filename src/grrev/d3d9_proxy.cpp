@@ -24,6 +24,14 @@
 //   max_fps = 60      (frame cap; 0 = none. 60 by default: the game's logic steps once a frame - at 120 it ran
 //                     fast (owner) - so it is held to 60, each frame shown for two refreshes of a 120 Hz screen)
 //   dpi_aware = 1
+//   rotate_analog = 1    (the right stick rotates the ship at a speed that follows the push - see "Analog rotation";
+//                        0 = the game's own: a fixed speed past a ~28% deadzone)
+//   rotate_deadzone = 10 (percent of the stick's travel, 0..25)
+//   rotate_curve = 2.0   (response: speed = push ^ curve; 1 = linear, higher = finer near the centre)
+//   rotate_speed = 110   (percent of the game's own rotation speed, reached at a full push; no limit in the game)
+//   dump_image = 0    (investigation: 1 = at the first pad read, write the game's decrypted image to grrev_image.bin
+//                     and log where it reads the pad from and which DirectInput properties it sets; with input_log
+//                     the stick axes are logged as they change)
 // Steam Deck / Proton: launch option  WINEDLLOVERRIDES="d3d9=n,b" %command%
 // Log: grrev_helper.log next to the exe.
 #define NOMINMAX
@@ -33,6 +41,9 @@
 #include <dsound.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+
+#include <intrin.h>
+#include <tlhelp32.h>
 
 #include <cmath>
 #include <cstdio>
@@ -54,6 +65,11 @@ int g_esc_button = 1;    // the pad button that presses Esc instead (DirectInput
 int g_hide_button = 6;   // a pad button the game doesn't see (Back: the launcher's menu); -1 = none
 int g_loopback = 1;      // the music visualiser hears what the PC plays (WASAPI loopback), not the microphone
 int g_input_log = 0;     // log each pad button press (its index; 1 to find a pad's numbers)
+int g_rotate_analog = 1;
+int g_rotate_deadzone = 10;
+float g_rotate_curve = 2.0f;   // (owner 2026-12-04: 1.6 "a bit too shallow")
+int g_rotate_speed = 110;   // (owner 2026-12-04: the game's own +10% at the top end)
+int g_dump_image = 0;    // investigation: dump the decrypted exe image + log the pad's callers / properties
 
 HWND g_window = nullptr;
 
@@ -93,12 +109,23 @@ void LoadSettings() {
       else if (!std::strcmp(key, "hide_button")) g_hide_button = std::atoi(val);
       else if (!std::strcmp(key, "input_log")) g_input_log = std::atoi(val);
       else if (!std::strcmp(key, "loopback")) g_loopback = std::atoi(val);
+      else if (!std::strcmp(key, "dump_image")) g_dump_image = std::atoi(val);
+      else if (!std::strcmp(key, "rotate_analog")) g_rotate_analog = std::atoi(val);
+      else if (!std::strcmp(key, "rotate_deadzone")) g_rotate_deadzone = std::atoi(val);
+      else if (!std::strcmp(key, "rotate_curve")) g_rotate_curve = static_cast<float>(std::atof(val));
+      else if (!std::strcmp(key, "rotate_speed")) g_rotate_speed = std::atoi(val);
     }
     std::fclose(f);
   }
-  Log("settings%s: borderless %d, vsync %d, dpi_aware %d, max_fps %d, esc_button %d, hide_button %d, input_log %d, loopback %d\n",
+  Log("settings%s: borderless %d, vsync %d, dpi_aware %d, max_fps %d, esc_button %d, hide_button %d, input_log %d, loopback %d, dump_image %d\n",
       f ? "" : " (no grrev_helper.txt: defaults)", g_borderless, g_vsync, g_dpi_aware, g_max_fps, g_esc_button,
-      g_hide_button, g_input_log, g_loopback);
+      g_hide_button, g_input_log, g_loopback, g_dump_image);
+  if (g_rotate_deadzone < 0) g_rotate_deadzone = 0;
+  if (g_rotate_deadzone > 25) g_rotate_deadzone = 25;   // (above the game's own ~28% its digital turn would show)
+  if (g_rotate_curve < 0.2f || g_rotate_curve > 5.0f) g_rotate_curve = 2.0f;
+  if (g_rotate_speed < 10 || g_rotate_speed > 300) g_rotate_speed = 110;
+  Log("rotate: analog %d, deadzone %d%%, curve %.2f, speed %d%%\n", g_rotate_analog, g_rotate_deadzone,
+      g_rotate_curve, g_rotate_speed);
 }
 
 HMODULE Real() {
@@ -613,6 +640,105 @@ HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEV
   return hr;
 }
 
+// ---- Analog rotation (owner 2026-12-04: "the right stick ... wide deadzone, no analog effect from distance of
+// pushes"; once it rotated the wrong way at the start, then flipped) ----
+// What the game does (its decrypted code, base 0x400000, no relocation; NOTES "Gridrunner Revolution"): the engine
+// reads the pad (0x416740: per axis 20% deadzone, then linear 0..1) and the profile maps rotate X to an axis (pad 0:
+// index at G+0x155370, G = [0x54d54c]; the Xbox default 3 = lRx). The rotation code (0x468f90) then sets the turn rate
+// [0x89f238] (radians a frame, added to the ship's angle by 0x44d6c0): in pad mode ([mode+0x32a4] != 0) |x| <= 0.1
+// -> 0, else a FIXED -/+0.1 (x > 0 -> -0.1) - digital, its dead area ~28% of the travel. Out of pad mode (keys / mouse
+// buttons) the stick's sign is the OTHER way round (x < -0.1 -> -0.1). Owner's pad test: the out-of-pad-mode way is
+// the right one (with the pad-mode sign "left / right was reversed for the whole run").
+// Ours: 0x469046 (the "pad mode?" test, 9 bytes) jumps to RotateStub. With the right stick (the RAW axis the profile
+// names, from our GetDeviceState hook) past rotate_deadzone it sets the rate itself - sign(x) x 0.1 x speed x
+// ((|x| - dz) / (1 - dz)) ^ curve, the same sign whatever the mode - and skips the game's choice; else the game's
+// own code runs as it was (keys, mouse buttons, a centred stick). One more reader, 0x459756 (a thrust: the ship
+// pushed along its angle while |rate| > 0.1), compares with a tiny number instead (0x45975e: fcomp qword [0x4c56e0]
+// -> our kTinyRate), as any turn counted there before.
+volatile LONG g_raw_axes[6] = {};   // pad 0 (the game's first joystick): lX lY lZ lRx lRy lRz, as read
+volatile LONG g_raw_valid = 0;
+const double kTinyRate = 1e-6;
+__declspec(align(16)) BYTE g_fx_save[512];
+int g_rotate_took = 0;
+
+extern "C" int __cdecl AnalogRotate() {
+  if (!g_raw_valid) return 0;
+  const DWORD_PTR g = *reinterpret_cast<DWORD_PTR*>(0x54d54c);
+  if (!g) return 0;
+  const LONG idx = *reinterpret_cast<LONG*>(g + 0x155370);
+  if (idx < 0 || idx > 5) return 0;   // (mapped to something we don't read: the game's own)
+  float x = static_cast<float>(g_raw_axes[idx]) / 1000.0f;   // (the game sets the range -1000..1000)
+  if (x > 1.0f) x = 1.0f;
+  if (x < -1.0f) x = -1.0f;
+  const float dz = static_cast<float>(g_rotate_deadzone) / 100.0f;
+  const float a = std::fabs(x);
+  if (a <= dz) return 0;
+  float t = (a - dz) / (1.0f - dz);
+  if (t > 1.0f) t = 1.0f;
+  const float rate = 0.1f * static_cast<float>(g_rotate_speed) / 100.0f * std::pow(t, g_rotate_curve);
+  *reinterpret_cast<float*>(0x89f238) = x > 0.0f ? rate : -rate;
+  return 1;
+}
+
+// At 0x469046 the FPU holds (0.1f, 0.1, 0); ecx = the mode block; the game goes on at 0x469102 with one entry (0).
+__declspec(naked) void RotateStub() {
+  __asm {
+    pushad
+    fxsave g_fx_save
+    fninit                            // (an empty x87 stack for the C code; fxrstor puts it all back)
+    call AnalogRotate
+    mov g_rotate_took, eax
+    fxrstor g_fx_save
+    popad
+    cmp g_rotate_took, 0
+    jne ours
+    cmp dword ptr [ecx + 0x32a4], 0   // the game's own: pad mode?
+    je not_pad
+    push 0x46904f
+    ret
+  not_pad:
+    push 0x46908f
+    ret
+  ours:
+    fstp st(0)
+    fstp st(0)
+    push 0x469102
+    ret
+  }
+}
+
+bool PatchCode(DWORD addr, const BYTE* expect, const BYTE* with, size_t n, const char* what) {
+  auto* p = reinterpret_cast<BYTE*>(addr);
+  if (std::memcmp(p, expect, n) != 0) {
+    Log("%s: code at %lx is not as expected - not patched\n", what, addr);
+    return false;
+  }
+  DWORD old = 0;
+  VirtualProtect(p, n, PAGE_EXECUTE_READWRITE, &old);
+  std::memcpy(p, with, n);
+  VirtualProtect(p, n, old, &old);
+  FlushInstructionCache(GetCurrentProcess(), p, n);
+  return true;
+}
+
+void InstallAnalogRotate() {
+  static const BYTE test_old[9] = {0x83, 0xb9, 0xa4, 0x32, 0x00, 0x00, 0x00, 0x74, 0x40};
+  BYTE test_new[9] = {0xe9, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90};
+  const DWORD rel = reinterpret_cast<DWORD>(&RotateStub) - (0x469046 + 5);
+  std::memcpy(test_new + 1, &rel, 4);
+  static const BYTE thrust_old[6] = {0xdc, 0x1d, 0xe0, 0x56, 0x4c, 0x00};
+  BYTE thrust_new[6] = {0xdc, 0x1d, 0, 0, 0, 0};
+  const DWORD tiny = reinterpret_cast<DWORD>(&kTinyRate);
+  std::memcpy(thrust_new + 2, &tiny, 4);
+  // both or neither (the thrust check first: harmless alone)
+  if (!PatchCode(0x45975e, thrust_old, thrust_new, 6, "analog rotation (thrust check)")) return;
+  if (!PatchCode(0x469046, test_old, test_new, 9, "analog rotation")) {
+    PatchCode(0x45975e, thrust_new, thrust_old, 6, "analog rotation (thrust check undone)");
+    return;
+  }
+  Log("analog rotation installed\n");
+}
+
 // ---- the pad (DirectInput 8: the game polls GetDeviceState; from the Space Giraffe helper's investigation hooks) ----
 // B presses Esc (owner 2026-12-01: in the game's menus any button confirms, so there was no way back on the pad): the
 // esc_button is cleared from what the game reads and an Esc key is sent instead (SendInput, scan code 1: the game sees
@@ -627,6 +753,10 @@ bool g_esc_down = false;
 using CreateDevFn = HRESULT(STDMETHODCALLTYPE*)(void*, REFGUID, void**, void*);
 using GetStateFn = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, void*);
 using SetFmtFn = HRESULT(STDMETHODCALLTYPE*)(void*, const void*);
+using SetPropFn = HRESULT(STDMETHODCALLTYPE*)(void*, REFGUID, const void*);
+using GetDataFn = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, void*, DWORD*, DWORD);
+SetPropFn g_di_setprop = nullptr;
+GetDataFn g_di_getdata = nullptr;
 CreateDevFn g_di_create = nullptr;
 GetStateFn g_di_getstate = nullptr;
 SetFmtFn g_di_setfmt = nullptr;
@@ -656,6 +786,140 @@ bool GameInFront() {
   return pid == GetCurrentProcessId();
 }
 
+// (investigation, dump_image) the exe's image as it is in memory - SteamStub has decrypted it by the first pad read -
+// written whole to grrev_image.bin (unreadable pages as zeros) for disassembly; base and size logged.
+void DumpImage() {
+  auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+  const DWORD size = nt->OptionalHeader.SizeOfImage;
+  FILE* f = _wfopen((ExeDir() + L"grrev_image.bin").c_str(), L"wb");
+  if (!f) return;
+  static BYTE zero[4096];
+  for (DWORD off = 0; off < size; off += 4096) {
+    MEMORY_BASIC_INFORMATION mi{};
+    const bool ok = VirtualQuery(base + off, &mi, sizeof mi) && mi.State == MEM_COMMIT &&
+                    !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+    std::fwrite(ok ? base + off : zero, 1, 4096, f);
+  }
+  std::fclose(f);
+  Log("image dumped: base %p size %lx -> grrev_image.bin\n", static_cast<void*>(base), size);
+  const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+  for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i)
+    Log("  section %.8s rva %lx size %lx\n", sec[i].Name, sec[i].VirtualAddress, sec[i].Misc.VirtualSize);
+}
+
+// (investigation, dump_image = 2) who reads the pad's move / rotate values in play: hardware data breakpoints
+// (DR0-3, read / write, 4 bytes) on every game thread; a vectored handler logs each new instruction that touched
+// one (the address after it - data breakpoints are traps) and its exe rva.
+// Watched (G = [0x54d54c], the engine's globals; pad 0): G+0x1535bc move X, +0x1535c4 rotate X (after the
+// engine's smoothing), +0x1535cc move X, +0x1535d4 rotate X (as read).
+const DWORD kWatchOffsets[4] = {0x1535bc, 0x1535c4, 0x1535cc, 0x1535d4};
+DWORD_PTR g_watch[4] = {};
+volatile LONG g_watch_hits[4][32] = {};
+void* volatile g_watch_eip[4][32] = {};
+
+LONG CALLBACK WatchHandler(EXCEPTION_POINTERS* ep) {
+  if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
+  CONTEXT* c = ep->ContextRecord;
+  const DWORD dr6 = static_cast<DWORD>(c->Dr6);
+  if (!(dr6 & 0xf)) return EXCEPTION_CONTINUE_SEARCH;
+  void* eip = ep->ExceptionRecord->ExceptionAddress;
+  for (int w = 0; w < 4; ++w) {
+    if (!(dr6 & (1u << w))) continue;
+    for (int i = 0; i < 32; ++i) {
+      void* cur = g_watch_eip[w][i];
+      if (cur == eip) {
+        InterlockedIncrement(&g_watch_hits[w][i]);
+        break;
+      }
+      if (!cur && InterlockedCompareExchangePointer(const_cast<void**>(&g_watch_eip[w][i]), eip, nullptr) == nullptr) {
+        InterlockedIncrement(&g_watch_hits[w][i]);
+        break;
+      }
+    }
+  }
+  c->Dr6 = 0;
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+DWORD WINAPI WatchThread(void*) {
+  const DWORD self = GetCurrentThreadId();
+  for (int round = 0; round < 3; ++round) {   // again later: threads the game starts after the first pad read
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 te{sizeof te};
+    int set = 0;
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+      if (te.th32OwnerProcessID != GetCurrentProcessId() || te.th32ThreadID == self) continue;
+      HANDLE t = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID);
+      if (!t) continue;
+      if (SuspendThread(t) != static_cast<DWORD>(-1)) {
+        CONTEXT c{};
+        c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+        if (GetThreadContext(t, &c)) {
+          c.Dr0 = g_watch[0];
+          c.Dr1 = g_watch[1];
+          c.Dr2 = g_watch[2];
+          c.Dr3 = g_watch[3];
+          c.Dr6 = 0;
+          // L0-L3 enabled, each RW = 11 (read or write), LEN = 11 (4 bytes)
+          c.Dr7 = 0x55 | (0xfu << 16) | (0xfu << 20) | (0xfu << 24) | (0xfu << 28);
+          if (SetThreadContext(t, &c)) ++set;
+        }
+        ResumeThread(t);
+      }
+      CloseHandle(t);
+    }
+    CloseHandle(snap);
+    Log("watch: breakpoints set on %d threads\n", set);
+    Sleep(5000);
+  }
+  // then report every 10 s
+  const auto base = reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+  for (;;) {
+    Sleep(10000);
+    for (int w = 0; w < 4; ++w)
+      for (int i = 0; i < 32 && g_watch_eip[w][i]; ++i)
+        Log("watch G+%lx: after rva %lx (%p) x%ld\n", kWatchOffsets[w],
+            static_cast<unsigned long>(reinterpret_cast<ULONG_PTR>(g_watch_eip[w][i]) - base), g_watch_eip[w][i],
+            g_watch_hits[w][i]);
+  }
+}
+
+void StartWatch() {
+  const DWORD_PTR g = *reinterpret_cast<DWORD_PTR*>(0x54d54c);
+  for (int w = 0; w < 4; ++w) g_watch[w] = g + kWatchOffsets[w];
+  Log("watch: G = %lx\n", static_cast<unsigned long>(g));
+  AddVectoredExceptionHandler(1, &WatchHandler);
+  CloseHandle(CreateThread(nullptr, 0, &WatchThread, nullptr, 0, nullptr));
+}
+
+void LogCaller(const char* what, void* ret) {
+  static void* seen[16];
+  static int count = 0;
+  for (int i = 0; i < count; ++i)
+    if (seen[i] == ret) return;
+  if (count < 16) seen[count++] = ret;
+  const auto base = reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
+  Log("%s called from %p (exe rva %lx)\n", what, ret, static_cast<unsigned long>(reinterpret_cast<ULONG_PTR>(ret) - base));
+}
+
+HRESULT STDMETHODCALLTYPE HookSetProp(void* dev, REFGUID prop, const void* hdr) {
+  const HRESULT hr = g_di_setprop(dev, prop, hdr);
+  if (g_dump_image && JoySlot(dev) >= 0) {
+    const auto* h = static_cast<const DWORD*>(hdr);   // DIPROPHEADER: size, header size, obj, how; then data
+    const ULONG_PTR id = reinterpret_cast<ULONG_PTR>(&prop);   // DIPROP_* are MAKEDIPROP(n): small numbers
+    Log("pad SetProperty %lu obj %lu how %lu data %ld %ld -> %08lx\n", static_cast<unsigned long>(id < 0x10000 ? id : 0),
+        h[2], h[3], h[0] > 16 ? static_cast<long>(h[4]) : 0, h[0] > 20 ? static_cast<long>(h[5]) : 0, hr);
+    LogCaller("pad SetProperty", _ReturnAddress());
+  }
+  return hr;
+}
+
+HRESULT STDMETHODCALLTYPE HookGetData(void* dev, DWORD size, void* data, DWORD* count, DWORD flags) {
+  if (g_dump_image && JoySlot(dev) >= 0) LogCaller("pad GetDeviceData", _ReturnAddress());
+  return g_di_getdata(dev, size, data, count, flags);
+}
+
 HRESULT STDMETHODCALLTYPE HookSetFmt(void* dev, const void* fmt) {
   const auto* f = static_cast<const DWORD*>(fmt);   // DIDATAFORMAT: size, objsize, flags, datasize, numobjs, objs
   if (JoySlot(dev) >= 0) Log("pad data format: %lu bytes (buttons from byte 48)\n", f[3]);
@@ -666,6 +930,36 @@ HRESULT STDMETHODCALLTYPE HookGetState(void* dev, DWORD size, void* data) {
   const HRESULT hr = g_di_getstate(dev, size, data);
   const int slot = JoySlot(dev);
   if (FAILED(hr) || slot < 0 || size < 80) return hr;
+  if (slot == 0) {
+    const auto* axes = static_cast<const LONG*>(data);
+    for (int a = 0; a < 6; ++a) g_raw_axes[a] = axes[a];
+    g_raw_valid = 1;
+    static bool installed = false;   // (the code is decrypted by now)
+    if (!installed) {
+      installed = true;
+      if (g_rotate_analog) InstallAnalogRotate();
+    }
+  }
+  if (g_dump_image) {
+    static bool dumped = false;
+    if (!dumped) {
+      dumped = true;
+      if (g_dump_image == 2) StartWatch();
+      else DumpImage();
+    }
+    LogCaller("pad GetDeviceState", _ReturnAddress());
+  }
+  if (g_input_log) {   // the axes as they change (DIJOYSTATE: lX lY lZ lRx lRy lRz, then sliders, POVs)
+    static LONG last_axes[8][6];
+    const auto* axes = static_cast<const LONG*>(data);
+    bool moved = false;
+    for (int a = 0; a < 6; ++a) moved |= axes[a] != last_axes[slot][a];
+    if (moved) {
+      Log("pad %d axes X %ld Y %ld Z %ld RX %ld RY %ld RZ %ld\n", slot, axes[0], axes[1], axes[2], axes[3], axes[4],
+          axes[5]);
+      std::memcpy(last_axes[slot], axes, sizeof last_axes[slot]);
+    }
+  }
   BYTE* buttons = static_cast<BYTE*>(data) + 48;   // DIJOYSTATE / DIJOYSTATE2: rgbButtons
   const int count = size >= 272 ? 128 : 32;
   if (g_input_log) {   // each press (its index), for setting esc_button / hide_button
@@ -699,6 +993,8 @@ HRESULT STDMETHODCALLTYPE HookCreateDev(void* di, REFGUID guid, void** out, void
     if (!kb && !mouse && g_joy_count < 8) g_joys[g_joy_count++] = *out;
     PatchVtbl(*out, 9, reinterpret_cast<void*>(&HookGetState), reinterpret_cast<void**>(&g_di_getstate));
     PatchVtbl(*out, 11, reinterpret_cast<void*>(&HookSetFmt), reinterpret_cast<void**>(&g_di_setfmt));
+    PatchVtbl(*out, 6, reinterpret_cast<void*>(&HookSetProp), reinterpret_cast<void**>(&g_di_setprop));
+    PatchVtbl(*out, 10, reinterpret_cast<void*>(&HookGetData), reinterpret_cast<void**>(&g_di_getdata));
   }
   return hr;
 }

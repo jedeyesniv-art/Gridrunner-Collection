@@ -1006,6 +1006,11 @@ int main(int argc, char** argv) {
   h.opt = ParseArgs(argc, argv);
   const Options& opt = h.opt;
   const bool amiga = opt.amiga;
+  SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "0");   // (a Bluetooth DualSense left in its DirectInput mode:
+  // SDL's enhanced reports break DirectInput for games without SDL - Gridrunner Revolution - until the pad is
+  // switched off. "0", not "auto" as in the launcher / retro8: our rumble would switch them on. So no rumble on a
+  // Bluetooth PlayStation pad here (owner 2026-12-04: "I'd remove the rumble if that's the only option"); USB and
+  // Xbox pads rumble as before)
   if (!SDL_Init(SDL_INIT_VIDEO | (opt.headless ? 0 : SDL_INIT_AUDIO | SDL_INIT_GAMEPAD))) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;

@@ -1480,6 +1480,9 @@ int main(int argc, char** argv) {
   for (auto* v : {&shots, &savestates, &loadstates, &ramdumps})
     for (auto& s : *v) s.path = fs::absolute(s.path).string();
 
+  SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "auto");   // (a Bluetooth DualSense left in its DirectInput
+  // mode: SDL's enhanced reports break DirectInput for games without SDL - Gridrunner Revolution - until the
+  // pad is switched off; "auto" switches only when rumble etc. is used)
   if (!SDL_Init(SDL_INIT_VIDEO | (headless ? 0 : SDL_INIT_AUDIO | SDL_INIT_GAMEPAD))) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;

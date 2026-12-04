@@ -540,6 +540,9 @@ int main(int argc, char** argv) {
   // The pad in the background too: Back over a game with our menu hosted here (Gridrunner iOS); the Deck's Steam
   // games. (The launcher's own controls still need the focus on Windows: pad_ours.)
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "auto");   // (a Bluetooth DualSense left in its DirectInput
+  // mode: SDL's enhanced reports break DirectInput for games without SDL - Gridrunner Revolution - until the
+  // pad is switched off; "auto" switches only when rumble etc. is used)
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;

@@ -611,6 +611,11 @@ sections in the order the work was done.
   vendor 054C (GetDeviceInfo's product GUID) -> SonyAsXbox on each read, first thing: A Cross, B Circle, X Square,
   Y Triangle, LB / RB L1 / R1, Back Create, Start Options, LS / RS L3 / R3; lRx / lRy the right stick, lZ the
   triggers (L - R), lRz 0. sony_layout. Owner: "really good".
+  From our launcher it then failed ("not recognising the dualsense at all"): SDL3's HIDAPI driver switches a
+  Bluetooth PlayStation pad to "enhanced reports", which breaks DirectInput for other programs until the pad is
+  switched off. SDL_HINT_JOYSTICK_ENHANCED_REPORTS = "auto" in the launcher and retro8 (no rumble there), "0" in
+  sgr.exe (its rumble would switch it): no rumble on a Bluetooth PlayStation pad in Super Gridrunner (owner's
+  choice); USB and Xbox pads rumble. Owner: "that worked" (after switching the pad off and on).
 ## Play folder (2026-12-01)
 - OWNER'S PLAY FOLDER: C:\JohnGames\GridrunnerCollection (the owner copies it to the Steam Deck). Made / refreshed by
   powershell -ExecutionPolicy Bypass -File tools\package_collection.ps1 [-SkipBuild] [-Dest <folder>]: build.bat, then

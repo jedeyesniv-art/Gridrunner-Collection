@@ -43,7 +43,7 @@ program per game (separate processes).
 - Commit / push / release only when the owner asks; public repo later, commits under the GitHub no-reply email.
 - All sources the release builds from live in THIS repo (vendored, or patches + tools/get_third_party.sh). No forks.
 - Credit Frogacuda by that name only; link https://github.com/Frogacuda/Gridrunner-Enhanced-Edition (and OpenMinotaur).
-- Game images are never in git (nor reference/*/orig/). Scripted runs use --userdata=logs\... (never the owner's saves).
+- Game images are never in git (nor reference/*/orig/) - the release zip ships them (owner 2026-12-05), git does not. Scripted runs use --userdata=logs\... (never the owner's saves).
 - Let the owner test controls with a real pad; ask before spawning subagents; ask before starting a Steam game on the
   owner's screen (they take it over).
 
@@ -67,8 +67,11 @@ matrix-c16.zip, voidrunner-c16.zip, Voidrunner_C64_EN.zip (Voidrunner_ZX-Spectru
   tools/more_art.py -> MORE LLAMASOFT pictures.
 - Play folder: tools/package_collection.ps1 [-SkipBuild] -> C:\JohnGames\GridrunnerCollection (the owner copies it to
   the Deck). Its userdata\ is its own - kept on every refresh. Never publish it (it holds the games).
-  -Release: the public package (dist\release\ + dist\GridrunnerCollection-<date>.zip): no games but the iOS exe (owner has permission for the IPA), empty
-  userdata, licences\ (licences/THIRD-PARTY-NOTICES.txt + texts + SOURCE.txt); refuses game files. LICENSE = MIT-0.
+  -Release: the public package (dist\release\ + dist\GridrunnerCollection-<date>.zip): EVERY GAME BUT THE TWO STEAM ONES
+  (owner 2026-12-05: Llamasoft have blessed the use of their old games - the 8-bit images + both Super Gridrunner
+  disks in game\, from the repo folder; the iOS exe with its IPA. NEVER ship a game Llamasoft or Atari sell now: those
+  are bring-your-own), empty userdata, licences\ (licences/THIRD-PARTY-NOTICES.txt + texts + SOURCE.txt); refuses owner files and any
+  game file not on its list. LICENSE = MIT-0.
 
 ## Testing kit
 - `build/retro8.exe --game=<id> --headless --frames=N --userdata=logs/x --press=F:b:30 --shot=F:x.bmp`; --list;

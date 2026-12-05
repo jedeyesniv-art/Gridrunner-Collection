@@ -46,14 +46,10 @@ This project was created with AI as a tool. Claude's full feature notes follow:
 - **Everything:** pad first, fullscreen, and one Back menu (settings, save states, quit to the launcher) over every
   game, including the Steam ones.
 
-## You need to bring your own games
+## Bring your own: the two Steam games
 
-Apart from Gridrunner iOS (included with permission), no games are included. Put your copies in `game\`;
-`game\PUT YOUR GAMES HERE.txt` lists the file names. The launcher greys out a version until its file is there, and
-says what it is looking for.
-
-Gridrunner Revolution and Gridrunner 2018 are bought and installed in Steam; the launcher starts them and sets up
-our helpers each time. A copy from elsewhere (another store, a backup) works too: it is found in the usual Amazon
+Every game is included except Gridrunner Revolution and Gridrunner 2018 (Minotaur Arcade Volume 1). Buy and install
+them in Steam; the launcher starts them and sets up our helpers each time. A copy from elsewhere (another store, a backup) works too: it is found in the usual Amazon
 Games and GOG folders, or choose its program in the launcher's settings (Back): "Games from outside Steam".
 
 ## Installing
@@ -83,7 +79,8 @@ Visual Studio 2026 (18) with its clang, CMake, Ninja, Git Bash, and Python 3 wit
 3. `bash tools/get_grios.sh <Gridrunner.exe>` copies the Gridrunner iOS exe (built from
    [Minotaur Project Remastered](https://github.com/jedeyesniv-art/MinotaurProjectRemastered)) into `build\grios\`.
 4. `powershell -ExecutionPolicy Bypass -File tools\package_collection.ps1 -Release -SkipBuild` makes the release
-   folder and zip in `dist\`. It refuses to package any game file.
+   folder and zip in `dist\`, with the game files from the repository's folder (they are not in git: the script
+   names any that are missing). It refuses saves, settings and any game file not on its list.
 
 ## Credits and licences
 

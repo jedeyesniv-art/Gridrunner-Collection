@@ -18,9 +18,11 @@
 #   README.txt                 Steam Deck steps
 #
 # -Release: the PUBLIC package instead - dist\release\GridrunnerCollection\ + dist\GridrunnerCollection-<date>.zip:
-#   no games (game\ says what goes there) except Gridrunner iOS (its exe with the IPA built in: the owner has
-#   permission to distribute it, as in the earlier collections), an empty userdata\ (each program writes its defaults on first start), licences\ with the licence texts and where
-#   the source is. Ends with a check that refuses game or owner files.
+#   every game but the two Steam ones (owner 2026-12-05: "we will ship all the games except the steam ones"): the
+#   game images the launcher's versions use in game\ (not gridrunner-c64.zip: only the hidden emulated C64 one reads
+#   it) and Gridrunner iOS (its exe with the IPA built in), an empty userdata\ (each program writes its defaults on
+#   first start), licences\ with the licence texts and where the source is. Ends with a check that refuses the
+#   owner's files (saves, states, settings) and any game file not on the list.
 #
 # Usage: powershell -ExecutionPolicy Bypass -File tools\package_collection.ps1 [-SkipBuild] [-Dest <folder>] [-Release]
 param([switch]$SkipBuild, [string]$Dest = "C:\JohnGames\GridrunnerCollection", [switch]$Release)
@@ -99,27 +101,15 @@ if (Test-Path (Join-Path $sounds "move.wav")) {
 $games = @("gridrunner-c64.zip", "gridrunner-c64.prg", "gridrunner-vic20-cart.prg", "gridrunner-atari8.zip",
            "matrix-c64.prg", "matrix-vic20.zip", "matrix-c16.zip", "voidrunner-c16.zip", "Voidrunner_C64_EN.zip",
            "Llamatron ST.msa", "super-gridrunner-amiga.zip")
-if ($Release) {
-@"
-NO GAMES ARE INCLUDED: put your own copies here, with these names (the launcher greys out a version until its file
-is here and says what it is looking for):
-
-  gridrunner-vic20-cart.prg     Gridrunner, VIC-20 (the HES cartridge, `$A000)
-  gridrunner-c64.prg            Gridrunner, C64 (the original program - mwenge/gridrunner's orig/gridrunner.prg)
-  gridrunner-atari8.zip         Gridrunner, Atari 8-bit (a zip holding the .atr disk)
-  matrix-vic20.zip              Matrix, VIC-20 (a zip holding the program)
-  matrix-c64.prg                Matrix, C64 (the original program - mwenge/matrix's orig/matrix.prg)
-  matrix-c16.zip                Matrix, C16 / Plus/4 (a zip holding the program)
-  voidrunner-c16.zip            Voidrunner, C16 (a zip holding the program)
-  Voidrunner_C64_EN.zip         Voidrunner, C64 (a zip holding the tape)
-  Llamatron ST.msa              Super Gridrunner, Atari ST (it is on the Llamatron disk)
-  super-gridrunner-amiga.zip    Super Gridrunner, Amiga (a zip holding the .adf, or the .adf itself)
-"@ | Set-Content -Encoding ascii (Join-Path $dist "game\PUT YOUR GAMES HERE.txt")
-$games = @()
-}
+# The release's: each one a version the launcher offers reads (owner 2026-12-05: every game but the Steam ones).
+$releaseGames = @($games | Where-Object { $_ -ne "gridrunner-c64.zip" })
+if ($Release) { $games = $releaseGames }
 foreach ($g in $games) {
     $src = Join-Path $repo $g
-    if (-not (Test-Path -LiteralPath $src)) { Write-Warning "missing: $g"; continue }
+    if (-not (Test-Path -LiteralPath $src)) {
+        if ($Release) { Write-Error "game file missing for the release: $g" }
+        Write-Warning "missing: $g"; continue
+    }
     New-Item -ItemType HardLink -Path (Join-Path $dist "game\$g") -Target $src | Out-Null
 }
 
@@ -201,8 +191,8 @@ reSID and is distributed under the GNU GPL, version 2 or later.
 
 if ($Release) {
 $gamesText = @"
-  GRIDRUNNER / MATRIX / VOIDRUNNER   retro8.exe (VIC-20, C64, C16, Atari 8-bit)   game\ (see below)
-  SUPER GRIDRUNNER (Atari ST, Amiga) sgr.exe                                      game\ (see below)
+  GRIDRUNNER / MATRIX / VOIDRUNNER   retro8.exe (VIC-20, C64, C16, Atari 8-bit)   game\
+  SUPER GRIDRUNNER (Atari ST, Amiga) sgr.exe                                      game\
   GRIDRUNNER++                       grpp\ (Frogacuda's Enhanced Edition; UP / DOWN: Arse on Fire)
   GRIDRUNNER iOS                     grios\Gridrunner.exe (touchHLE, the game included; its saves beside it)
   GRIDRUNNER REVOLUTION              your Steam copy; the launcher puts grrev\d3d9.dll next to it
@@ -210,8 +200,9 @@ $gamesText = @"
   GRIDRUNNER 2018                    your Steam copy (Minotaur Arcade Volume 1); the launcher puts ma\d3d11.dll and
                                      ma\opengl32.dll next to it (display modes, graphics fix, no mouse pointer)
 
-Apart from Gridrunner iOS, NO GAMES ARE INCLUDED: bring your own. game\PUT YOUR GAMES HERE.txt says what goes where; the launcher greys out a
-version until its file is there and says what it is looking for.
+Every game is included except the two Steam ones: Gridrunner Revolution and Gridrunner 2018 (Minotaur Arcade
+Volume 1) - buy and install them in Steam, or use a copy from another store (the launcher's settings: Back > Games
+from outside Steam).
 
 Settings, saves and save states live in userdata\ (made on first start).
 Licences and where the source is: licences\. The games are (c) Jeff Minter / Llamasoft.
@@ -261,14 +252,17 @@ $size = ($files | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("{0}: {1} ({2:N0} MB)" -f $(if ($Release) { "release folder" } else { "play folder" }), $dist, $size)
 
 if ($Release) {
-    # Safety: nothing of the owner's may be in a public package - no game images (grios\Gridrunner.exe, the iOS game,
-    # is allowed: the owner has permission), no saves, states or settings.
+    # Safety: nothing of the owner's may be in a public package - no saves, states or settings - and no game file but
+    # the release's list in game\ (and grios\Gridrunner.exe, the iOS game).
+    $gameDir = Join-Path $dist "game"
     $bad = $files | Where-Object {
-        $_.Extension -in @(".prg", ".t64", ".d64", ".tap", ".atr", ".xex", ".msa", ".st", ".adf", ".ipa", ".state",
-                           ".bak") -or
-        ($_.Extension -eq ".zip") -or
+        $listed = $_.DirectoryName -eq $gameDir -and $releaseGames -contains $_.Name
+        $_.Extension -in @(".ipa", ".state", ".bak") -or
+        (-not $listed -and $_.Extension -in @(".prg", ".t64", ".d64", ".tap", ".atr", ".xex", ".msa", ".st", ".adf",
+                                              ".zip")) -or
         ($_.FullName -match "\\grios\\" -and $_.Name -ne "Gridrunner.exe") -or
-        ($_.FullName -match "\\(game|userdata)\\" -and $_.Name -notlike "PUT * HERE.txt") }
+        ($_.FullName -match "\\game\\" -and -not $listed) -or
+        ($_.FullName -match "\\userdata\\") }
     if ($bad) { $bad | ForEach-Object { Write-Host "  NOT ALLOWED: $($_.FullName)" }; Write-Error "game or owner files in the release" }
     $zip = Join-Path $repo ("dist\GridrunnerCollection-{0}.zip" -f (Get-Date -Format "yyyy-MM-dd"))
     . (Join-Path $PSScriptRoot "zip_folder.ps1")

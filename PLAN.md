@@ -75,11 +75,13 @@
    cameloid levels unseen in tests.
 1. (Done 2026-12-03: the C16's NTSC timing.) The Deck test of the newest versions.
 2. Release prep (2026-12-04, owner: MIT-0 for our code as Llamatron; ship the Commodore ROMs as VICE does):
-   LICENSE (MIT-0), licences/THIRD-PARTY-NOTICES.txt, README.md (the intro is a placeholder for the owner's own
-   words), package_collection.ps1 -Release -> dist\release\GridrunnerCollection + dist\GridrunnerCollection-<date>.zip
-   (no games, empty userdata, licences\ + SOURCE.txt, a check that refuses game files; zip_folder.ps1 from Tempest).
-   Checked: the release launcher shows "game files needed" with the names. Gridrunner iOS: shipped in the release,
-   the exe with the IPA (owner has permission, as for the earlier collections). Left: owner's intro, GitHub repo + first commit / release (owner asks), the
+   LICENSE (MIT-0), licences/THIRD-PARTY-NOTICES.txt, README.md (the owner's intro: done 2026-12-05),
+   package_collection.ps1 -Release -> dist\release\GridrunnerCollection + dist\GridrunnerCollection-<date>.zip
+   (empty userdata, licences\ + SOURCE.txt, zip_folder.ps1 from Tempest). 2026-12-05, owner: "we will ship all the
+   games except the steam ones" - the release's game\ holds the 10 images the launcher's versions read (not
+   gridrunner-c64.zip: hidden emulated C64 only); its check refuses owner files and unlisted game files. Checked: the
+   release launcher's panels ready, zip 48.5 MB. Gridrunner iOS: shipped, the exe with the IPA (owner has permission).
+   Left: GitHub repo + first commit / release (owner asks), the
    owner's pad / Deck run of the release zip, maybe a header picture (Tempest's tools/github_art.py).
 3. Launcher sounds (2026-12-04, owner: Gridrunner iOS's shot "swsh" when moving, its power-up "twinkle" when
    starting): tools/launcher_sounds.py -> art\sounds\move.wav (acshoot2.wav) / launch.wav (powerupget.wav), shared

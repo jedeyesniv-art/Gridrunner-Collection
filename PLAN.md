@@ -1,9 +1,12 @@
 # Gridrunner Collection - plan
 
-## Where we are (2026-12-05): ready for release
-- Owner, 2026-12-05: "have tested all the games on pc and deck, all seem good". The release package is built
-  (tools/package_collection.ps1 -Release -> dist\GridrunnerCollection-2026-12-05.zip, every game but the two Steam
-  ones). Left: the GitHub repo (no remote yet) + first push / release when the owner asks; maybe a header picture.
+## Where we are (2026-12-05): released - 1.0
+- Owner, 2026-12-05: "have tested all the games on pc and deck, all seem good". Released the same day:
+  https://github.com/jedeyesniv-art/Gridrunner-Collection (public, branch main; local master tracks origin/main),
+  release v1.0 "Gridrunner Collection 1.0" = GridrunnerCollection-v1.0.zip (tools/package_collection.ps1 -Release:
+  every game but the two Steam ones). README header / YouTube thumbnail: art/github/header_1280x720.png
+  (tools/github_art.py: the Steam wide capsule laid out again at 1280x720). Next releases: v1.1 ... as the other
+  collections (release notes: what changed, then "Updating: unzip over your old folder").
 - Neon (Revolution's light-synth engine alone) was tried here on 2026-12-05 and handed over to the Lightsynth
   Collection (C:\Lightsynth\neonrev); nothing of it is in this repo (NOTES.md "Gridrunner Revolution" has the pointer).
 - The sections below are the history, oldest first; "Next" further down is the open list.

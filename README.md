@@ -1,13 +1,29 @@
 # Gridrunner Collection
 
-<!-- OWNER: the introduction is yours to write, in your own words, as in the Tempest Collection's README. The text
-     below is a factual placeholder. -->
+I am pleased to present here the latest in a series of collections aimed to bring the historic games of Llamasoft aka Jeff Minter and Ivan Zorzin into the modern age, with remaster features designed to make the games look and play better than ever before.
 
-Every game in Jeff Minter's Gridrunner series, from the 1982 original to Gridrunner 2018, in one launcher for Windows
-and the Steam Deck. It follows the Tempest Collection and Llamasoft on the Atari, and uses the same approach:
-**Emulation++**. The 8-bit games run their own original code, on our own machines built for each game, and that layer
-lets us improve the controls and the picture without changing the game. Every addition can be turned off: in each
-8-bit game's menu, Enhanced mode off plays the original as it was.
+This collection brings together all of the Gridrunner games for the first time. Inspired by Centipede, Gridrunner is an arcade-style single screen shooter, originally developed for the Vic 20 and Commodore C64 in 1982, with subsequent sequels and remakes released every few years until the most recent edition in 2018.
+
+This collection contains:
+
+- Gridrunner - Vic 20, C64, Atari 8 Bit
+- Matrix - Vic 20, C64, C16/4
+- Voidrunner - C64, C16/4
+- Super Gridrunner - Atari ST, Amiga
+- Gridrunner++ - PocketPC, ported by Frogacuda
+- Gridrunner Revolution - Steam link with remaster patch
+- Gridrunner iOS - custom TouchHLE port
+- Gridrunner 2018 - Steam link with performance patch
+
+The 8 and 16 bit games in this collection have been remastered using our Emulation++ approach that we have developed for these Llamasoft projects. The approach here is that the game runs unchanged on a small machine we have written for these ports, which lets us improve how the game looks and plays without changing what it actually does. The main goals we aim for are smooth analog stick control, an even pace of gameplay, slowdown removed and the game presenting a smoother, unlocked framerate. Voidrunner in particular shines with this treatment and becomes a very smooth experience. The player is able to disable these enhancements in play as well to get a purely emulated experience.
+
+Gridrunner++ is a brand new PC edition from Frogacuda that remasters the visuals beautifully and widens the field from the original portrait presentation to a full screen picture.
+
+The iOS edition here is also included in our Minotaur Project collection and appears here unchanged from that version.
+
+Revolution and 2018 (part of the Minotaur Arcade release) are included here as Steam links. If you own the games on Steam (you should!) then you can launch them here with our patches. For Revolution, we have removed some of the bilinear filtered textures to give a sharper look (note, the ship and sheep are actually built ingame from hundreds of tiny dots!), given analog controls for stick players (including twin-stick aiming on the right stick), added DualSense support and enabled borderless fullscreen. For Gridrunner 2018 we have fixed various visual bugs in both D3D and openGL modes, unlocked every display mode up to 4K, made it start straight into fullscreen at a steady 60 fps (even on 120 Hz screens), added launch options for screen mode, fullscreen and VR, and added DualSense support.
+
+This project was created with AI as a tool. Claude's full feature notes follow:
 
 ## What you get
 
@@ -37,7 +53,8 @@ Apart from Gridrunner iOS (included with permission), no games are included. Put
 says what it is looking for.
 
 Gridrunner Revolution and Gridrunner 2018 are bought and installed in Steam; the launcher starts them and sets up
-our helpers each time.
+our helpers each time. A copy from elsewhere (another store, a backup) works too: it is found in the usual Amazon
+Games and GOG folders, or choose its program in the launcher's settings (Back): "Games from outside Steam".
 
 ## Installing
 

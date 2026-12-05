@@ -646,6 +646,8 @@ sections in the order the work was done.
   switched off. SDL_HINT_JOYSTICK_ENHANCED_REPORTS = "auto" in the launcher and retro8 (no rumble there), "0" in
   sgr.exe (its rumble would switch it): no rumble on a Bluetooth PlayStation pad in Super Gridrunner (owner's
   choice); USB and Xbox pads rumble. Owner: "that worked" (after switching the pad off and on).
+- Neon (Revolution's light-synth engine) shown alone, 2026-12-05: started here, handed over to the Lightsynth
+  Collection as Neon Rev - C:\Lightsynth\neonrev (its own DLL, notes and tools). Nothing of it is in this repo.
 ## Play folder (2026-12-01)
 - OWNER'S PLAY FOLDER: C:\JohnGames\GridrunnerCollection (the owner copies it to the Steam Deck). Made / refreshed by
   powershell -ExecutionPolicy Bypass -File tools\package_collection.ps1 [-SkipBuild] [-Dest <folder>]: build.bat, then

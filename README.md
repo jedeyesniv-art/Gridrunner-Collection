@@ -1,3 +1,5 @@
+![Gridrunner Collection](art/github/header_1280x720.png)
+
 # Gridrunner Collection
 
 I am pleased to present here the latest in a series of collections aimed to bring the historic games of Llamasoft aka Jeff Minter and Ivan Zorzin into the modern age, with remaster features designed to make the games look and play better than ever before.

@@ -508,6 +508,13 @@ sections in the order the work was done.
   OVRAppWindow, found by a thread) so WM_SETCURSOR over the picture sets no cursor while the mouse has been still 2 s
   (a move shows it; a 250 ms timer from the window's thread hides it again). Tested on a stand-in GLFW30 window in
   Python: hidden idle, shown just after a move, hidden 2.3 s later.
+- Start options and the DualSense (2026-12-05): gr2018_launch.txt (written by the launcher's GRIDRUNNER 2018 section:
+  screen mode, fullscreen, Normal / VR) read by src/ma/launch_choice.h in both DLLs. Pads: the game (GL beta) reads them
+  through GLFW 3.3 - XInput by its own LoadLibrary / GetProcAddress (so hooking the exe's XINPUT1_4 #2 import did
+  nothing), DirectInput for the rest, a DirectInput pad being a gamepad only if GLFW's built-in SDL mapping list (strings
+  in .rdata, read by glfwInit) has its GUID "030000004c050000<pid LE>000000000000". It has the DualShock 4, not the
+  DualSense. src/ma/dualsense_glfw.h rewrites, in DllMain, two "platform:Mac OS X" PS4 entries in place as Windows
+  ones for 0CE6 (DualSense) and 0DF2 (Edge), PS4 layout (= the DualSense's DirectInput one). Owner-tested: works.
 ## Gridrunner Revolution (2026-12-01): our menu over it
 - steam_exe GridRunnerRev_PC.exe (the launcher now waits for and watches it), host_menu as Gridrunner 2018: Back ->
   Resume / Return to launcher (its accent). A hosted Steam game whose window fills its monitor (lwin::CoversMonitor)

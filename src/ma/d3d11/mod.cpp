@@ -11,6 +11,9 @@
 //     appears to get it as usual.
 //  3. Starts fullscreen: once the game window is up, sends it F1 (its own fullscreen key, a WM_KEYDOWN in its
 //     window procedure) and checks that the window then covers the monitor; tries up to 4 times.
+//  Gridrunner Collection (2026-12-05): gr2018_launch.txt (../launch_choice.h, shared with opengl32.dll) sets the
+//  mode list, a fullscreen box if the dialog has one, and presses its VR button instead when asked; F1 is skipped
+//  for fullscreen = 0 and for VR. ../dualsense_glfw.h: the DualSense added to GLFW's pad list.
 // Log: %TEMP%\MinotaurArcade4K.log.
 
 #include <windows.h>
@@ -110,6 +113,9 @@ static bool CoversMonitor(HWND window) {
          r.bottom >= m.rcMonitor.bottom;
 }
 
+#include "../launch_choice.h"
+#include "../dualsense_glfw.h"
+
 static DWORD WINAPI Run(LPVOID shift_at_start) {
   // the launcher (up to 30 s)
   HWND start_normal = nullptr;
@@ -128,8 +134,19 @@ static DWORD WINAPI Run(LPVOID shift_at_start) {
     Log("launcher: Shift held - left for you");
     return 0;
   }
-  PostMessageW(start_normal, BM_CLICK, 0, 0);
-  Log("launcher: pressed Start Normal");
+  HWND dialog = GetParent(start_normal);
+  const launch_choice::Choice choice = launch_choice::Read();
+  const bool has_box = launch_choice::Apply(dialog, choice);
+  HWND start = launch_choice::StartButton(dialog, start_normal, choice);
+  PostMessageW(start, BM_CLICK, 0, 0);
+  wchar_t label[64] = {};
+  GetWindowTextW(start, label, 64);
+  Log("launcher: pressed %ls", label);
+  if (start != start_normal || choice.fullscreen == 0 || (has_box && choice.fullscreen == 1)) {
+    Log("fullscreen: left to the game (%s)", start != start_normal ? "VR" : choice.fullscreen == 0 ? "a window asked for"
+                                                                                                   : "its own box");
+    return 0;
+  }
 
   // the game window (up to 60 s), then F1 until it covers the monitor
   HWND game = nullptr;
@@ -171,6 +188,7 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
     wcscat_s(log_path, L"MinotaurArcade4K.log");
     g_log = _wfopen(log_path, L"a");
     Log("Minotaur Arcade 4K mod loaded");
+    dualsense_glfw::Patch();   // (before the game's glfwInit reads the pad list)
     StartHideCursor();
 
     PatchModeList();

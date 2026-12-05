@@ -291,7 +291,83 @@ void WriteGrrevSettings() {
   }
 }
 
-// The Gridrunner Revolution section (the launcher's settings while its panel is chosen; our menu over the game).
+// Gridrunner 2018's start (owner 2026-12-05: "We bypass the launcher that selects the res and fps ... add options in
+// the launcher to set that ... the ability to launch into VR mode"). Our d3d11.dll / opengl32.dll (src/ma, one per
+// version of the game; src/ma/launch_choice.h) skip its own launcher dialog by pressing one of its buttons; they read
+// gr2018_launch.txt next to the game first:
+//   mode = 3840x2160@120  (picked in the dialog's list - "Full Screen Video Mode ( closest of )" - before starting;
+//                          by default the display's current mode, read at each start; "last" = the dialog's own)
+//   fullscreen = 1 / 0 / last   (its "Start FullScreen" box)
+//   start = normal / vr          (its "Normal" or "VR Mode" button)
+// Written before each start and when the launcher's menu closes; only when it would change.
+// The mode to start in: the one picked, else the display's current mode (read at each start - owner 2026-12-05: "the
+// default mode should be your current display's settings, set every time we launch").
+std::string DisplayMode() {
+  const SDL_DisplayMode* d = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+  if (!d) return "last";
+  const float density = d->pixel_density > 0 ? d->pixel_density : 1.f;
+  char v[48];
+  std::snprintf(v, sizeof v, "%dx%d@%d", int(std::lround(d->w * density)), int(std::lround(d->h * density)),
+                int(std::lround(d->refresh_rate)));
+  return v;
+}
+std::string Gr2018Mode() {
+  const std::string m = settings::Str("gr2018_mode", "display");
+  return m == "display" ? DisplayMode() : m;
+}
+void WriteGr2018Settings() {
+  const fs::path dir = lwin::SteamGameDir("906110");
+  if (dir.empty()) return;
+  const std::string text =
+      "# Gridrunner 2018's start - written by the Gridrunner Collection launcher (its Gridrunner 2018 settings),\n"
+      "# read by its opengl32.dll when it skips the game's own launcher.\n"
+      "mode = " + Gr2018Mode() + "\nfullscreen = " + settings::Str("gr2018_fullscreen", "1") +
+      "\nstart = " + settings::Str("gr2018_start", "normal") + "\n";
+  const fs::path file = dir / "gr2018_launch.txt";
+  std::string old;
+  if (FILE* f = _wfopen(file.c_str(), L"rb")) {
+    char buf[1024];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) old.append(buf, n);
+    std::fclose(f);
+  }
+  if (old == text) return;
+  if (FILE* f = _wfopen(file.c_str(), L"wb")) {
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+  }
+}
+
+// The Gridrunner 2018 section: the display's own modes (the game's list holds the same ones), biggest first.
+void AddGr2018Settings(menu::Page& p) {
+  p.Header("GRIDRUNNER 2018 - ON ITS NEXT START");
+  int dw = 0, dh = 0, dhz = 0;
+  std::string now_name = "Your display's";
+  if (std::sscanf(DisplayMode().c_str(), "%dx%d@%d", &dw, &dh, &dhz) == 3)
+    now_name += " (now " + std::to_string(dw) + " x " + std::to_string(dh) + ", " + std::to_string(dhz) + " Hz)";
+  std::vector<std::string> values = {"display", "last"}, names = {now_name, "The game's last choice"};
+  int count = 0;
+  if (SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), &count)) {
+    for (int i = 0; i < count; ++i) {
+      const SDL_DisplayMode* d = modes[i];
+      const float density = d->pixel_density > 0 ? d->pixel_density : 1.f;
+      const int w = int(std::lround(d->w * density)), h = int(std::lround(d->h * density));
+      const int hz = int(std::lround(d->refresh_rate));
+      char v[48], n[48];
+      std::snprintf(v, sizeof v, "%dx%d@%d", w, h, hz);
+      std::snprintf(n, sizeof n, "%d x %d, %d Hz", w, h, hz);
+      if (std::find(values.begin(), values.end(), v) == values.end()) values.push_back(v), names.push_back(n);
+    }
+    SDL_free(modes);
+  }
+  const std::string now = settings::Str("gr2018_mode", "display");   // (a mode from another display stays offered)
+  if (std::find(values.begin(), values.end(), now) == values.end()) values.push_back(now), names.push_back(now);
+  p.Choice("Screen mode", "gr2018_mode", values, names);
+  p.Choice("Fullscreen", "gr2018_fullscreen", {"1", "0", "last"}, {"On", "Off (a window)", "The game's last choice"});
+  p.Choice("Start in", "gr2018_start", {"normal", "vr"}, {"Normal", "VR mode (a headset)"});
+}
+
+// The Gridrunner Revolution section (the launcher's settings, whichever panel is chosen; our menu over the game).
 void AddGrrevSettings(menu::Page& p) {
   p.Header("GRIDRUNNER REVOLUTION");
   p.Choice("Controls", "grrev_controls", {"pad", "mouse"}, {"Pad", "Mouse & keys"});
@@ -694,6 +770,7 @@ int main(int argc, char** argv) {
         return;
       }
       if (std::strcmp(g.target, "27810") == 0) WriteGrrevSettings();
+      if (std::strcmp(g.target, "906110") == 0) WriteGr2018Settings();
     }
     AllowSetForegroundWindow(ASFW_ANY);
     const std::string url = std::string("steam://rungameid/") + g.target;
@@ -891,7 +968,8 @@ int main(int argc, char** argv) {
     p.Button("Fullscreen", menu::kToggleFullscreen);
     p.Choice("Background motion", "motion", {"full", "reduced", "still"}, {"Full", "Reduced", "Still"});
     p.Choice("Hide games that can't start here", "hide_missing", {"0", "1"}, {"Off", "On"});
-    if (sel >= 0 && sel < int(games.size()) && std::strcmp(games[sel].id, "grrev") == 0) AddGrrevSettings(p);
+    AddGr2018Settings(p);   // (owner 2026-12-05: both on every panel)
+    AddGrrevSettings(p);
     p.Header("");
     p.Button("Quit the collection", menu::kQuit, true);
     menu::SetPage("GRIDRUNNER COLLECTION - SETTINGS", std::move(p));
@@ -1347,7 +1425,8 @@ int main(int argc, char** argv) {
       }
       if (!menu::IsOpen()) {
         ignore_until = SDL_GetTicksNS() + 150000000ull;
-        if (std::strcmp(games[sel].id, "grrev") == 0) WriteGrrevSettings();
+        WriteGrrevSettings();
+        WriteGr2018Settings();
       }
     }
     apply_settings();

@@ -54,6 +54,16 @@
   (applied live). Owner-tested; committed, play folder refreshed. Not yet: the Deck run of all this.
 - 2026-12-05: "Sprites: Crisp" (nearest-pixel for its own textures, glow kept smooth); the ship and sheep are
   clusters of a soft dot, so they stay soft (owner: keep it so). Committed, play folder refreshed.
+- 2026-12-05: Gridrunner 2018 (committed, play folder refreshed)
+  - Start options (owner-tested, works): launcher section GRIDRUNNER 2018 (on every panel, with Revolution's):
+    Screen mode (default: the display's current mode, read at each start), Fullscreen, Start in Normal / VR.
+    gr2018_launch.txt -> src/ma/launch_choice.h (both DLLs; controls found by kind and label).
+  - DualSense (owner-tested with the pad: "works great"): the game reads pads through GLFW 3.3 (its own
+    LoadLibrary of xinput1_4 + DirectInput; the first try - the exe's XInputGetState import pointed at a DirectInput
+    reader - was never called). GLFW's built-in mapping list has the DualShock 4 but no DualSense, so it was a plain
+    joystick the game ignored. src/ma/dualsense_glfw.h (both DLLs, DllMain, before glfwInit): two "Mac OS X" PS4
+    entries rewritten in place as Windows ones for the DualSense (054C:0CE6) and Edge (0DF2), PS4 layout. Stand-in
+    test: rewritten, the second DLL finds it done. dualsense_xinput.h removed.
 
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only

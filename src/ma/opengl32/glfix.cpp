@@ -17,6 +17,10 @@
 // second in wglSwapBuffers): 60 frames a second at 60 or 120 Hz, fullscreen or in a window (see below).
 // Also skips the launcher: presses "Normal" (the screen mode and "Start FullScreen" box are the launcher's own,
 // remembered from last time). Hold Shift until the launcher appears to get it as usual.
+// Gridrunner Collection (2026-12-05): gr2018_launch.txt sets the mode, the fullscreen box and Normal / VR Mode first
+// (../launch_choice.h, shared with d3d11.dll). The dialog (resource 0x20F5E0 in this build): Normal 1, VR Mode 1011,
+// 3DTV 1012, Looking Glass 1014, the mode list 2004 ("%u x %u @%-d Hz"), Start FullScreen 1013, Use Arcade Controls
+// Mapping 2005, Configure Keyboard 3, Configure 3DTV 1015.
 // Log: %TEMP%\MinotaurArcadeGLFix.log.
 
 #include <windows.h>
@@ -24,6 +28,7 @@
 #include <GL/gl.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <regex>
@@ -246,6 +251,9 @@ extern "C" PROC WINAPI wglGetProcAddress(LPCSTR name) {
   return proc;
 }
 
+#include "../launch_choice.h"
+#include "../dualsense_glfw.h"
+
 // ---- the launcher -------------------------------------------------------------------------------------------
 
 static bool ShiftHeld() {
@@ -274,8 +282,14 @@ static DWORD WINAPI SkipLauncher(LPVOID shift_at_start) {
       if (shift_at_start || ShiftHeld()) {
         Log("launcher: Shift held - left for you");
       } else {
-        PostMessageW(search.button, BM_CLICK, 0, 0);
-        Log("launcher: pressed Normal");
+        HWND dialog = GetParent(search.button);
+        const launch_choice::Choice c = launch_choice::Read();
+        launch_choice::Apply(dialog, c);
+        HWND start = launch_choice::StartButton(dialog, search.button, c);
+        PostMessageW(start, BM_CLICK, 0, 0);
+        wchar_t label[64] = {};
+        GetWindowTextW(start, label, 64);
+        Log("launcher: pressed %ls", label);
       }
       return 0;
     }
@@ -302,6 +316,7 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
     wcscat_s(log_path, L"MinotaurArcadeGLFix.log");
     g_log = _wfopen(log_path, L"a");
     Log("Minotaur Arcade GL fix loaded");
+    dualsense_glfw::Patch();   // (before the game's glfwInit reads the pad list)
     StartHideCursor();
     const bool shift = ShiftHeld();
     if (HANDLE thread = CreateThread(nullptr, 0, SkipLauncher, reinterpret_cast<LPVOID>(shift ? 1 : 0), 0, nullptr))

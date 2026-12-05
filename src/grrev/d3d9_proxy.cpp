@@ -24,6 +24,9 @@
 //                        game's own picker. Owner 2026-12-04. Up to 40 characters, upper case.)
 //   sony_layout = 1      (a PlayStation pad - DualSense, DualSense Edge, DualShock 4 - read as an Xbox pad: Cross
 //                        confirms, Circle backs out, the right stick turns; 0 = as DirectInput gives it)
+//   crisp_sprites = 0    (1: sprites, text and pictures drawn with the nearest pixel - no smoothing; the game's
+//                        render targets (glow, trails, the screen's effects) keep theirs. Owner 2026-12-04: "an
+//                        ugly filter on sprites ... have them in their crispy glory as an option")
 //   pad_blocks_mouse = 1 (while a pad is connected and read, the game gets no mouse input and its bee pointer is
 //                        hidden: it moved the level select and the ship jumped to the mouse - owner 2026-12-04;
 //                        no pad = the mouse and pointer work)
@@ -45,7 +48,9 @@
 //   rotate_speed = 110   (percent of the game's own rotation speed, reached at a full push; no limit in the game)
 //   dump_image = 0    (investigation: 1 = at the first pad read, write the game's decrypted image to grrev_image.bin
 //                     and log where it reads the pad from and which DirectInput properties it sets; with input_log
-//                     the stick axes are logged as they change)
+//                     the stick axes are logged as they change; 2 = hardware watchpoints on the turn values; 3 = F9
+//                     memory snapshots; 4 = the pictures copied into its textures, saved as grrev_upd_*.bmp; 5 = F10
+//                     logs one frame's drawing and saves it as grrev_shot_*.bmp, F11 switches crisp_sprites)
 // Steam Deck / Proton: launch option  WINEDLLOVERRIDES="d3d9=n,b" %command%
 // Log: grrev_helper.log next to the exe.
 #define NOMINMAX
@@ -60,6 +65,8 @@
 #include <tlhelp32.h>
 
 #include <cctype>
+#include <cstdarg>
+#include <unordered_set>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -81,6 +88,7 @@ int g_hide_button = 6;   // a pad button the game doesn't see (Back: the launche
 int g_loopback = 1;      // the music visualiser hears what the PC plays (WASAPI loopback), not the microphone
 char g_score_name[48] = "";   // (empty: the game's own name entry)
 int g_sony_layout = 1;   // PlayStation pads rearranged into the Xbox layout the game expects
+int g_crisp_sprites = 0;   // nearest-pixel filtering for the game's own textures (not its render targets)
 int g_pad_blocks_mouse = 1;   // no mouse input to the game while a pad is in use
 int g_input_log = 0;     // log each pad button press (its index; 1 to find a pad's numbers)
 int g_rotate_analog = 1;
@@ -141,6 +149,7 @@ void LoadSettings() {
       else if (!std::strcmp(key, "hide_button")) g_hide_button = std::atoi(val);
       else if (!std::strcmp(key, "input_log")) g_input_log = std::atoi(val);
       else if (!std::strcmp(key, "pad_blocks_mouse")) g_pad_blocks_mouse = std::atoi(val);
+      else if (!std::strcmp(key, "crisp_sprites")) g_crisp_sprites = std::atoi(val);
       else if (!std::strcmp(key, "sony_layout")) g_sony_layout = std::atoi(val);
       else if (!std::strcmp(key, "loopback")) g_loopback = std::atoi(val);
       else if (!std::strcmp(key, "dump_image")) g_dump_image = std::atoi(val);
@@ -164,6 +173,7 @@ void LoadSettings() {
   if (g_rotate_aim_speed < 0 || g_rotate_aim_speed > 1000) g_rotate_aim_speed = 198;
   if (g_rotate_aim_threshold < 0 || g_rotate_aim_threshold > 95) g_rotate_aim_threshold = 50;
   Log("sony_layout %d\n", g_sony_layout);
+  Log("crisp_sprites %d\n", g_crisp_sprites);
   Log("pad_blocks_mouse %d, score_name \"%s\"\n", g_pad_blocks_mouse, g_score_name);
   Log("rotate: analog %d, mode %s, aim speed %d%%, deadzone %d%%, curve %.2f, speed %d%%\n", g_rotate_analog,
       g_rotate_aim ? "aim" : "speed", g_rotate_aim_speed, g_rotate_deadzone, g_rotate_curve, g_rotate_speed);
@@ -289,15 +299,225 @@ std::string FailSummary() {
   return out;
 }
 
+// ---- One frame's drawing, logged (investigation, dump_image = 5: F10 in the game; the next frame is logged whole,
+// its textures saved as grrev_tex_*.bmp and the frame as grrev_shot_*.bmp; F11 switches crisp_sprites):
+// render targets (size), textures bound (size, ours = a render target), filters, draws, StretchRects, shaders.
+bool g_cap = false;
+int g_cap_lines = 0;
+void CapLog(const char* fmt, ...) {
+  if (!g_cap || ++g_cap_lines > 4000) return;
+  char buf[512];
+  va_list a;
+  va_start(a, fmt);
+  std::vsnprintf(buf, sizeof buf, fmt, a);
+  va_end(a);
+  Log("cap %s", buf);
+}
+std::string SurfDesc(IDirect3DSurface9* s) {
+  if (!s) return "null";
+  D3DSURFACE_DESC d{};
+  if (FAILED(s->GetDesc(&d))) return "?";
+  char b[64];
+  std::snprintf(b, sizeof b, "%ux%u f%d u%lx", d.Width, d.Height, d.Format, d.Usage);
+  return b;
+}
+std::string TexDesc(IDirect3DBaseTexture9* t) {
+  if (!t) return "null";
+  char b[96];
+  if (t->GetType() == D3DRTYPE_TEXTURE) {
+    D3DSURFACE_DESC d{};
+    static_cast<IDirect3DTexture9*>(t)->GetLevelDesc(0, &d);
+    std::snprintf(b, sizeof b, "%p %ux%u f%d u%lx lv%lu", static_cast<void*>(t), d.Width, d.Height, d.Format, d.Usage,
+                  t->GetLevelCount());
+  } else {
+    std::snprintf(b, sizeof b, "%p type %d", static_cast<void*>(t), t->GetType());
+  }
+  return b;
+}
+
+// ---- Crisp sprites (crisp_sprites; owner 2026-12-04: "a kind of ugly filter on sprites to smooth them out ...
+// have them in their crispy glory as an option"). The game samples its textures with linear filtering. It binds
+// them mostly without SetTexture (a frame logged with F10: ~875 draws, no SetTexture / SetSamplerState - state
+// blocks), so the filter is set at each draw: the texture really bound on stages 0 and 1 (GetTexture); one of its
+// own (not a render target: sprites - mostly point sprites -, fonts, pictures) is drawn with POINT MIN / MAG, the
+// game's values put back after the draw. Its render targets (512x512: glow, trails, the screen's effects) keep
+// their filtering. A first try at SetTexture only made the text crisp (owner: "the ship and sheep ... still
+// appear bilinear filtered").
+std::unordered_set<void*> g_rt_textures;   // the game's render-target textures
+using SetTextureFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, IDirect3DBaseTexture9*);   // 65
+using SetSamplerFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, D3DSAMPLERSTATETYPE, DWORD);  // 69
+SetTextureFn g_set_texture = nullptr;
+SetSamplerFn g_set_sampler = nullptr;
+
+struct CrispDraw {
+  IDirect3DDevice9* dev;
+  bool changed[2] = {};
+  DWORD saved[2][2] = {};
+  explicit CrispDraw(IDirect3DDevice9* d) : dev(d) {
+    if (!g_crisp_sprites || !g_set_sampler) return;
+    for (DWORD st = 0; st < 2; ++st) {
+      IDirect3DBaseTexture9* t = nullptr;
+      if (FAILED(dev->GetTexture(st, &t)) || !t) continue;
+      const bool rt = g_rt_textures.count(t) != 0;
+      t->Release();
+      if (rt) continue;
+      if (FAILED(dev->GetSamplerState(st, D3DSAMP_MAGFILTER, &saved[st][0]))) saved[st][0] = D3DTEXF_LINEAR;
+      if (FAILED(dev->GetSamplerState(st, D3DSAMP_MINFILTER, &saved[st][1]))) saved[st][1] = D3DTEXF_LINEAR;
+      if (saved[st][0] == D3DTEXF_POINT && saved[st][1] == D3DTEXF_POINT) continue;
+      g_set_sampler(dev, st, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+      g_set_sampler(dev, st, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+      changed[st] = true;
+    }
+  }
+  ~CrispDraw() {
+    for (DWORD st = 0; st < 2; ++st) {
+      if (!changed[st]) continue;
+      g_set_sampler(dev, st, D3DSAMP_MAGFILTER, saved[st][0]);
+      g_set_sampler(dev, st, D3DSAMP_MINFILTER, saved[st][1]);
+    }
+  }
+};
+HRESULT STDMETHODCALLTYPE HookSetTexture(IDirect3DDevice9* dev, DWORD stage, IDirect3DBaseTexture9* tex) {
+  if (g_cap) CapLog("  tex %lu %s\n", stage, TexDesc(tex).c_str());
+  return g_set_texture(dev, stage, tex);
+}
+HRESULT STDMETHODCALLTYPE HookSetSampler(IDirect3DDevice9* dev, DWORD stage, D3DSAMPLERSTATETYPE type, DWORD value) {
+  if (g_cap && (type == D3DSAMP_MAGFILTER || type == D3DSAMP_MINFILTER))
+    CapLog("  filter %lu %s %lu\n", stage, type == D3DSAMP_MAGFILTER ? "mag" : "min", value);
+  return g_set_sampler(dev, stage, type, value);
+}
+// (capture: each texture of its own the frame draws, saved once as grrev_tex_<address>.bmp in the game's folder -
+// level 0, A8R8G8B8 / X8R8G8B8 only; the alpha kept in a 32-bit BMP)
+std::unordered_set<void*> g_tex_dumped;
+void DumpTexture(IDirect3DBaseTexture9* base) {
+  if (!base || base->GetType() != D3DRTYPE_TEXTURE || g_rt_textures.count(base) || !g_tex_dumped.insert(base).second) return;
+  auto* t = static_cast<IDirect3DTexture9*>(base);
+  D3DSURFACE_DESC d{};
+  if (FAILED(t->GetLevelDesc(0, &d)) || (d.Format != D3DFMT_A8R8G8B8 && d.Format != D3DFMT_X8R8G8B8)) return;
+  D3DLOCKED_RECT lr{};
+  if (FAILED(t->LockRect(0, &lr, nullptr, D3DLOCK_READONLY))) {
+    Log("cap (texture %p: not lockable)\n", static_cast<void*>(base));
+    return;
+  }
+  wchar_t name[64];
+  std::swprintf(name, 64, L"grrev_tex_%p.bmp", static_cast<void*>(base));
+  if (FILE* f = _wfopen((ExeDir() + name).c_str(), L"wb")) {
+    const DWORD row = d.Width * 4, size = row * d.Height;
+    BITMAPFILEHEADER fh{};
+    BITMAPINFOHEADER ih{};
+    fh.bfType = 0x4d42;
+    fh.bfOffBits = sizeof fh + sizeof ih;
+    fh.bfSize = fh.bfOffBits + size;
+    ih.biSize = sizeof ih;
+    ih.biWidth = static_cast<LONG>(d.Width);
+    ih.biHeight = -static_cast<LONG>(d.Height);
+    ih.biPlanes = 1;
+    ih.biBitCount = 32;
+    std::fwrite(&fh, sizeof fh, 1, f);
+    std::fwrite(&ih, sizeof ih, 1, f);
+    for (UINT y = 0; y < d.Height; ++y) std::fwrite(static_cast<BYTE*>(lr.pBits) + y * lr.Pitch, row, 1, f);
+    std::fclose(f);
+  }
+  t->UnlockRect(0);
+}
+// (investigation, dump_image = 4: the pictures copied into its video-memory textures - UpdateTexture /
+// UpdateSurface from a readable copy - saved as grrev_upd_<n>_<w>x<h>.bmp)
+void SaveSurfaceBmp(IDirect3DSurface9* src, const wchar_t* tag) {
+  D3DSURFACE_DESC d{};
+  if (!src || FAILED(src->GetDesc(&d))) return;
+  if (d.Format != D3DFMT_A8R8G8B8 && d.Format != D3DFMT_X8R8G8B8) {
+    Log("upd: %ux%u format %d (not saved)\n", d.Width, d.Height, d.Format);
+    return;
+  }
+  D3DLOCKED_RECT lr{};
+  if (FAILED(src->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+    Log("upd: %ux%u not lockable\n", d.Width, d.Height);
+    return;
+  }
+  static int n = 0;
+  wchar_t name[96];
+  std::swprintf(name, 96, L"grrev_upd_%02d_%ux%u%s.bmp", n++, d.Width, d.Height, tag);
+  if (FILE* f = _wfopen((ExeDir() + name).c_str(), L"wb")) {
+    const DWORD row = d.Width * 4, size = row * d.Height;
+    BITMAPFILEHEADER fh{};
+    BITMAPINFOHEADER ih{};
+    fh.bfType = 0x4d42;
+    fh.bfOffBits = sizeof fh + sizeof ih;
+    fh.bfSize = fh.bfOffBits + size;
+    ih.biSize = sizeof ih;
+    ih.biWidth = static_cast<LONG>(d.Width);
+    ih.biHeight = -static_cast<LONG>(d.Height);
+    ih.biPlanes = 1;
+    ih.biBitCount = 32;
+    std::fwrite(&fh, sizeof fh, 1, f);
+    std::fwrite(&ih, sizeof ih, 1, f);
+    for (UINT y = 0; y < d.Height; ++y) std::fwrite(static_cast<BYTE*>(lr.pBits) + y * lr.Pitch, row, 1, f);
+    std::fclose(f);
+  }
+  src->UnlockRect();
+}
+using UpdSurfFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, IDirect3DSurface9*, const RECT*, IDirect3DSurface9*,
+                                              const POINT*);   // 30
+using UpdTexFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, IDirect3DBaseTexture9*, IDirect3DBaseTexture9*);  // 31
+UpdSurfFn g_upd_surf = nullptr;
+UpdTexFn g_upd_tex = nullptr;
+HRESULT STDMETHODCALLTYPE HookUpdSurf(IDirect3DDevice9* dev, IDirect3DSurface9* src, const RECT* r, IDirect3DSurface9* dst,
+                                      const POINT* p) {
+  if (g_dump_image == 4) SaveSurfaceBmp(src, L"_s");
+  return g_upd_surf(dev, src, r, dst, p);
+}
+HRESULT STDMETHODCALLTYPE HookUpdTex(IDirect3DDevice9* dev, IDirect3DBaseTexture9* src, IDirect3DBaseTexture9* dst) {
+  if (g_dump_image == 4 && src && src->GetType() == D3DRTYPE_TEXTURE) {
+    IDirect3DSurface9* lvl = nullptr;
+    if (SUCCEEDED(static_cast<IDirect3DTexture9*>(src)->GetSurfaceLevel(0, &lvl))) {
+      SaveSurfaceBmp(lvl, L"_t");
+      lvl->Release();
+    }
+  }
+  return g_upd_tex(dev, src, dst);
+}
+void CapDrawTex(IDirect3DDevice9* dev) {
+  if (!g_cap) return;
+  IDirect3DBaseTexture9* t = nullptr;
+  DWORD mag = 99, mn = 99;
+  dev->GetTexture(0, &t);
+  dev->GetSamplerState(0, D3DSAMP_MAGFILTER, &mag);
+  dev->GetSamplerState(0, D3DSAMP_MINFILTER, &mn);
+  IDirect3DPixelShader9* ps = nullptr;
+  IDirect3DVertexShader9* vs = nullptr;
+  dev->GetPixelShader(&ps);
+  dev->GetVertexShader(&vs);
+  DWORD psize = 0, sprite = 0;
+  dev->GetRenderState(D3DRS_POINTSPRITEENABLE, &sprite);
+  dev->GetRenderState(D3DRS_POINTSIZE, &psize);
+  CapLog("    uses %s%s mag %lu min %lu ps %p vs %p sprite %lu size %.1f\n", TexDesc(t).c_str(),
+         t && g_rt_textures.count(t) ? " (RT)" : "", mag, mn, static_cast<void*>(ps), static_cast<void*>(vs), sprite,
+         *reinterpret_cast<float*>(&psize));
+  if (ps) ps->Release();
+  if (vs) vs->Release();
+  DumpTexture(t);
+  if (t) t->Release();
+}
+
 HRESULT STDMETHODCALLTYPE HookCreateTexture(IDirect3DDevice9* dev, UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt,
                                             D3DPOOL pool, IDirect3DTexture9** tex, HANDLE* shared) {
   ++g_textures;
   const HRESULT hr = g_create_texture(dev, w, h, levels, usage, fmt, pool, tex, shared);
+  if (SUCCEEDED(hr) && tex && *tex) {
+    if (usage & D3DUSAGE_RENDERTARGET) {
+      g_rt_textures.insert(*tex);
+      Log("render-target texture %p %ux%u format %d levels %u\n", static_cast<void*>(*tex), w, h, fmt, levels);
+    }
+    else g_rt_textures.erase(*tex);   // (an address used again)
+  }
   if (FAILED(hr)) Log("  (texture %ux%u levels %u usage %lx format %d pool %d)\n", w, h, levels, usage, fmt, pool);
+  else if (g_dump_image == 4 && tex && *tex)
+    Log("texture %p %ux%u levels %u usage %lx format %d pool %d\n", static_cast<void*>(*tex), w, h, levels, usage, fmt, pool);
   return Check("CreateTexture", hr);
 }
 HRESULT STDMETHODCALLTYPE HookSetRenderTarget(IDirect3DDevice9* dev, DWORD index, IDirect3DSurface9* surface) {
   ++g_rt_switches;
+  if (g_cap) CapLog("RT %lu %p %s\n", index, static_cast<void*>(surface), SurfDesc(surface).c_str());
   return Check("SetRenderTarget", g_set_rt(dev, index, surface));
 }
 
@@ -356,19 +576,36 @@ HRESULT STDMETHODCALLTYPE HookCreateDS(DEV, UINT w, UINT h, D3DFORMAT f, D3DMULT
 }
 HRESULT STDMETHODCALLTYPE HookStretch(DEV, IDirect3DSurface9* src, const RECT* sr, IDirect3DSurface9* dst, const RECT* dr,
                                       D3DTEXTUREFILTERTYPE filter) {
+  if (g_cap) CapLog("StretchRect %s -> %s filter %d\n", SurfDesc(src).c_str(), SurfDesc(dst).c_str(), filter);
   return Check("StretchRect", g_stretch(dev, src, sr, dst, dr, filter));
 }
 HRESULT STDMETHODCALLTYPE HookBeginScene(DEV) { return Check("BeginScene", g_begin_scene(dev)); }
 HRESULT STDMETHODCALLTYPE HookEndScene(DEV) { return Check("EndScene", g_end_scene(dev)); }
-HRESULT STDMETHODCALLTYPE HookDraw(DEV, D3DPRIMITIVETYPE t, UINT a, UINT b) { return Check("DrawPrimitive", g_draw(dev, t, a, b)); }
+HRESULT STDMETHODCALLTYPE HookDraw(DEV, D3DPRIMITIVETYPE t, UINT a, UINT b) {
+  if (g_cap) CapLog("  draw t%d n%u\n", t, b);
+  CapDrawTex(dev);
+  CrispDraw crisp(dev);
+  return Check("DrawPrimitive", g_draw(dev, t, a, b)); }
 HRESULT STDMETHODCALLTYPE HookDrawIdx(DEV, D3DPRIMITIVETYPE t, INT a, UINT b, UINT c, UINT d, UINT e) {
+  if (g_cap) CapLog("  drawidx t%d verts %u n%u\n", t, c, e);
+  CapDrawTex(dev);
+  CrispDraw crisp(dev);
   return Check("DrawIndexedPrimitive", g_draw_idx(dev, t, a, b, c, d, e));
 }
 HRESULT STDMETHODCALLTYPE HookDrawUP(DEV, D3DPRIMITIVETYPE t, UINT n, const void* v, UINT stride) {
+  if (g_cap) {
+    const float* f = static_cast<const float*>(v);
+    const float* g2 = reinterpret_cast<const float*>(static_cast<const BYTE*>(v) + stride * 2);
+    CapLog("  drawUP t%d n%u stride %u v0 %.1f %.1f %.2f v2 %.1f %.1f %.2f\n", t, n, stride, f[0], f[1], f[2], g2[0], g2[1],
+           g2[2]);
+  }
+  CapDrawTex(dev);
+  CrispDraw crisp(dev);
   return Check("DrawPrimitiveUP", g_draw_up(dev, t, n, v, stride));
 }
 HRESULT STDMETHODCALLTYPE HookDrawIdxUP(DEV, D3DPRIMITIVETYPE t, UINT a, UINT b, UINT c, const void* i, D3DFORMAT f,
                                         const void* v, UINT stride) {
+  CrispDraw crisp(dev);
   return Check("DrawIndexedPrimitiveUP", g_draw_idx_up(dev, t, a, b, c, i, f, v, stride));
 }
 HRESULT STDMETHODCALLTYPE HookCreateVS(DEV, const DWORD* code, IDirect3DVertexShader9** out) {
@@ -639,7 +876,69 @@ void Cap() {
   next.QuadPart += period;
 }
 
+// (capture: the frame as drawn, saved as grrev_shot_<n>_crisp<0|1>.bmp - 24-bit)
+void SaveBackBuffer(IDirect3DDevice9* dev) {
+  IDirect3DSurface9* bb = nullptr;
+  if (FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb) return;
+  D3DSURFACE_DESC d{};
+  bb->GetDesc(&d);
+  IDirect3DSurface9* sys = nullptr;
+  if (SUCCEEDED(dev->CreateOffscreenPlainSurface(d.Width, d.Height, d.Format, D3DPOOL_SYSTEMMEM, &sys, nullptr)) &&
+      SUCCEEDED(dev->GetRenderTargetData(bb, sys))) {
+    D3DLOCKED_RECT lr{};
+    if (SUCCEEDED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+      static int n = 0;
+      wchar_t name[64];
+      std::swprintf(name, 64, L"grrev_shot_%d_crisp%d.bmp", n++, g_crisp_sprites);
+      if (FILE* f = _wfopen((ExeDir() + name).c_str(), L"wb")) {
+        const DWORD row = d.Width * 4, size = row * d.Height;
+        BITMAPFILEHEADER fh{};
+        BITMAPINFOHEADER ih{};
+        fh.bfType = 0x4d42;
+        fh.bfOffBits = sizeof fh + sizeof ih;
+        fh.bfSize = fh.bfOffBits + size;
+        ih.biSize = sizeof ih;
+        ih.biWidth = static_cast<LONG>(d.Width);
+        ih.biHeight = -static_cast<LONG>(d.Height);
+        ih.biPlanes = 1;
+        ih.biBitCount = 32;
+        std::fwrite(&fh, sizeof fh, 1, f);
+        std::fwrite(&ih, sizeof ih, 1, f);
+        for (UINT y = 0; y < d.Height; ++y) std::fwrite(static_cast<BYTE*>(lr.pBits) + y * lr.Pitch, row, 1, f);
+        std::fclose(f);
+        Log("cap: frame saved (%ux%u format %d)\n", d.Width, d.Height, d.Format);
+      }
+      sys->UnlockRect();
+    }
+  } else {
+    Log("cap: frame not saved\n");
+  }
+  if (sys) sys->Release();
+  bb->Release();
+}
+
 HRESULT STDMETHODCALLTYPE HookPresent(IDirect3DDevice9* dev, const RECT* src, const RECT* dst, HWND w, const RGNDATA* rgn) {
+  {
+    static bool f10 = false;
+    const bool down = g_dump_image == 5 && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+    static bool f11 = false;   // (dump_image = 5 only: F10 logs a frame + saves it, F11 switches crisp_sprites)
+    const bool down11 = g_dump_image == 5 && (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
+    if (down11 && !f11) {
+      g_crisp_sprites = !g_crisp_sprites;
+      Log("F11: crisp_sprites %d\n", g_crisp_sprites);
+    }
+    f11 = down11;
+    if (g_cap) {
+      g_cap = false;
+      Log("cap end of frame (%d lines)\n", g_cap_lines);
+      SaveBackBuffer(dev);
+    } else if (down && !f10) {
+      g_cap = true;
+      g_cap_lines = 0;
+      Log("cap frame start\n");
+    }
+    f10 = down;
+  }
   static LARGE_INTEGER freq, t0, last_end;
   static int frames = 0;
   static double work = 0, work_max = 0;   // the frames' own time (from the last present's return to this call), ms
@@ -681,6 +980,10 @@ HRESULT STDMETHODCALLTYPE HookCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEV
     PatchVtbl(*out, 16, reinterpret_cast<void*>(&HookReset), reinterpret_cast<void**>(&g_reset));
     PatchVtbl(*out, 17, reinterpret_cast<void*>(&HookPresent), reinterpret_cast<void**>(&g_present));
     PatchVtbl(*out, 23, reinterpret_cast<void*>(&HookCreateTexture), reinterpret_cast<void**>(&g_create_texture));
+    PatchVtbl(*out, 65, reinterpret_cast<void*>(&HookSetTexture), reinterpret_cast<void**>(&g_set_texture));
+    PatchVtbl(*out, 30, reinterpret_cast<void*>(&HookUpdSurf), reinterpret_cast<void**>(&g_upd_surf));
+    PatchVtbl(*out, 31, reinterpret_cast<void*>(&HookUpdTex), reinterpret_cast<void**>(&g_upd_tex));
+    PatchVtbl(*out, 69, reinterpret_cast<void*>(&HookSetSampler), reinterpret_cast<void**>(&g_set_sampler));
     PatchVtbl(*out, 37, reinterpret_cast<void*>(&HookSetRenderTarget), reinterpret_cast<void**>(&g_set_rt));
     PatchVtbl(*out, 3, reinterpret_cast<void*>(&HookTestCoop), reinterpret_cast<void**>(&g_test_coop));
     PatchVtbl(*out, 26, reinterpret_cast<void*>(&HookCreateVB), reinterpret_cast<void**>(&g_create_vb));
@@ -1133,7 +1436,7 @@ void LogCaller(const char* what, void* ret) {
 
 HRESULT STDMETHODCALLTYPE HookSetProp(void* dev, REFGUID prop, const void* hdr) {
   const HRESULT hr = g_di_setprop(dev, prop, hdr);
-  if (g_dump_image && JoySlot(dev) >= 0) {
+  if (g_dump_image >= 1 && g_dump_image <= 3 && JoySlot(dev) >= 0) {
     const auto* h = static_cast<const DWORD*>(hdr);   // DIPROPHEADER: size, header size, obj, how; then data
     const ULONG_PTR id = reinterpret_cast<ULONG_PTR>(&prop);   // DIPROP_* are MAKEDIPROP(n): small numbers
     Log("pad SetProperty %lu obj %lu how %lu data %ld %ld -> %08lx\n", static_cast<unsigned long>(id < 0x10000 ? id : 0),
@@ -1144,7 +1447,7 @@ HRESULT STDMETHODCALLTYPE HookSetProp(void* dev, REFGUID prop, const void* hdr) 
 }
 
 HRESULT STDMETHODCALLTYPE HookGetData(void* dev, DWORD size, void* data, DWORD* count, DWORD flags) {
-  if (g_dump_image && JoySlot(dev) >= 0) LogCaller("pad GetDeviceData", _ReturnAddress());
+  if (g_dump_image >= 1 && g_dump_image <= 3 && JoySlot(dev) >= 0) LogCaller("pad GetDeviceData", _ReturnAddress());
   return g_di_getdata(dev, size, data, count, flags);
 }
 
@@ -1269,7 +1572,7 @@ HRESULT STDMETHODCALLTYPE HookGetState(void* dev, DWORD size, void* data) {
       InstallAnalogRotate();   // (always: rotate_analog = 0 runs the game's own through it, and can change live)
     }
   }
-  if (g_dump_image) {
+  if (g_dump_image >= 1 && g_dump_image <= 3) {   // (4: the texture dump, at the device)
     static bool dumped = false;
     if (!dumped) {
       dumped = true;

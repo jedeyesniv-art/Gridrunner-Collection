@@ -255,15 +255,17 @@ void WriteGrrevSettings() {
   char ours[512];
   std::snprintf(ours, sizeof ours,
                 "pad_blocks_mouse = %d\nrotate_analog = %d\nrotate_mode = %s\nrotate_aim_speed = %d\n"
-                "rotate_aim_threshold = %d\nrotate_deadzone = %d\nrotate_curve = %.1f\nrotate_speed = %d\nscore_name = %s\n",
+                "rotate_aim_threshold = %d\nrotate_deadzone = %d\nrotate_curve = %.1f\nrotate_speed = %d\nscore_name = %s\n"
+                "crisp_sprites = %d\n",
                 controls == "mouse" ? 0 : 1, rotate == "game" ? 0 : 1, rotate == "speed" ? "speed" : "aim",
                 int(std::lround(settings::Num("grrev_aim_speed", 198))),
                 int(std::lround(settings::Num("grrev_aim_threshold", 50))),
                 int(std::lround(settings::Num("grrev_deadzone", 10))), settings::Num("grrev_curve", 2.0),
-                int(std::lround(settings::Num("grrev_speed", 110))), settings::Str("grrev_name", "").c_str());
+                int(std::lround(settings::Num("grrev_speed", 110))), settings::Str("grrev_name", "").c_str(),
+                settings::Str("grrev_sprites", "smooth") == "crisp" ? 1 : 0);
   static const char* kOurs[] = {"pad_blocks_mouse", "rotate_analog", "rotate_mode", "rotate_aim_speed",
                                 "rotate_aim_threshold",
-                                "rotate_deadzone", "rotate_curve", "rotate_speed", "score_name"};
+                                "rotate_deadzone", "rotate_curve", "rotate_speed", "score_name", "crisp_sprites"};
   const fs::path file = dir / "grrev_helper.txt";
   std::string old, kept;
   if (FILE* f = _wfopen(file.c_str(), L"rb")) {
@@ -293,6 +295,7 @@ void WriteGrrevSettings() {
 void AddGrrevSettings(menu::Page& p) {
   p.Header("GRIDRUNNER REVOLUTION");
   p.Choice("Controls", "grrev_controls", {"pad", "mouse"}, {"Pad", "Mouse & keys"});
+  p.Choice("Sprites", "grrev_sprites", {"smooth", "crisp"}, {"Smooth (the game's)", "Crisp"});
   p.Choice("Right stick", "grrev_rotate", {"aim", "speed", "game"},
            {"Aim", "Turn speed", "Game's own"});
   p.Number("Aim turn speed (0 = instant)", "grrev_aim_speed", 0, 400, 10, "%.0f%%", 198)->when = [] {

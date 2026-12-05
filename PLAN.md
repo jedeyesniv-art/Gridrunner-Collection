@@ -52,6 +52,8 @@
   select), flicks no longer spin the ship, PlayStation pads (DualSense etc.) work without Steam Input, the high-score
   name fills itself in, and a GRIDRUNNER REVOLUTION section in the launcher's settings / our Back menu over the game
   (applied live). Owner-tested; committed, play folder refreshed. Not yet: the Deck run of all this.
+- 2026-12-05: "Sprites: Crisp" (nearest-pixel for its own textures, glow kept smooth); the ship and sheep are
+  clusters of a soft dot, so they stay soft (owner: keep it so). Committed, play folder refreshed.
 
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only

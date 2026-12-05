@@ -611,6 +611,18 @@ sections in the order the work was done.
   vendor 054C (GetDeviceInfo's product GUID) -> SonyAsXbox on each read, first thing: A Cross, B Circle, X Square,
   Y Triangle, LB / RB L1 / R1, Back Create, Start Options, LS / RS L3 / R3; lRx / lRy the right stick, lZ the
   triggers (L - R), lRz 0. sony_layout. Owner: "really good".
+- Crisp sprites (2026-12-05, owner: "a kind of ugly filter on sprites ... have them in their crispy glory as an
+  option"): crisp_sprites; launcher "Sprites: Smooth (the game's) / Crisp" (default Smooth). The game binds its
+  textures mostly without SetTexture (state blocks: a logged frame had ~875 draws and no SetTexture /
+  SetSamplerState), so a first try at SetTexture only made the text crisp. Now at each draw: the texture really bound
+  on stages 0 / 1 (GetTexture); one of its own (not D3DUSAGE_RENDERTARGET) is drawn with POINT MIN / MAG, the game's
+  values put back after. Its render targets (all 512x512: glow, trails, the screen effects) keep their filtering.
+  Owner: text, numbers, arrows and effects crisp. The ship and sheep stay soft: they are not sprites but clusters of
+  one soft dot (a 64x64 radial gradient the game makes at run time, D3DUSAGE_DYNAMIC, drawn ~450 times a frame
+  through its own pixel shader) - seen on screenshots with crisp on / off (dump_image = 5). A sharper dot was offered
+  (an art change); owner: keep Crisp as it is.
+  Its picture assets: the sprite sheet 256x128 (sheep, pickups, bullets, splats), the font, the Llamasoft beasts -
+  filled through UpdateTexture from system-memory copies (dump_image = 4 saves them); chunk.chunk holds them.
   From our launcher it then failed ("not recognising the dualsense at all"): SDL3's HIDAPI driver switches a
   Bluetooth PlayStation pad to "enhanced reports", which breaks DirectInput for other programs until the pad is
   switched off. SDL_HINT_JOYSTICK_ENHANCED_REPORTS = "auto" in the launcher and retro8 (no rumble there), "0" in

@@ -37,6 +37,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -81,6 +83,7 @@ struct Game {
   std::string status;                   // why it can't start (empty = ready)
   std::vector<std::string> help;
   bool store = false;                   // Steam, not installed: A opens the store page
+  fs::path exe;                         // Steam game from elsewhere (OwnCopy): the launcher runs this program itself
   std::vector<const games8::Version*> versions;   // Versions: the 8-bit versions (games8.cpp)
   struct Edition {
     const char* id;     // the ver_<game> setting's value
@@ -209,17 +212,22 @@ struct SteamHelper {
   std::vector<const char*> dlls;
   const char* override;             // the launch option they need under Proton
   const char* needle;               // what that option must contain
+  const wchar_t* exe;               // the game's program (a copy from elsewhere: looked for by this name)
+  const wchar_t* wine_dlls;         // a copy from elsewhere under Proton: WINEDLLOVERRIDES for the program we start
+  const char* own_key;              // the launcher setting naming a copy from elsewhere ("" = none chosen)
 };
 const SteamHelper kSteamHelpers[] = {
     // Minotaur Arcade Volume 1 (Gridrunner 2018): the owner's fixes (src/ma) - d3d11.dll for the DirectX 11 version
     // (every display mode listed: 4K; the launcher skipped; fullscreen), opengl32.dll for the OpenGL beta (its
     // shaders fixed; 60 fps at 120 Hz). Each does nothing in the other version: both go in.
     {"906110", "Minotaur Arcade Volume 1", "ma", {"d3d11.dll", "opengl32.dll"},
-     "WINEDLLOVERRIDES=\"d3d11,opengl32=n,b\" %command%", "d3d11"},
+     "WINEDLLOVERRIDES=\"d3d11,opengl32=n,b\" %command%", "d3d11", L"MinotaurArcade.exe", L"d3d11,opengl32=n,b",
+     "gr2018_exe"},
     // Gridrunner Revolution: src/grrev (the Tempest Collection's Space Giraffe helper for it) - a borderless window at
     // the desktop's mode instead of its exclusive fullscreen (no TV re-sync around our menu; frames at the display's
     // rate, not 60).
-    {"27810", "Gridrunner Revolution", "grrev", {"d3d9.dll"}, "WINEDLLOVERRIDES=\"d3d9=n,b\" %command%", "d3d9"},
+    {"27810", "Gridrunner Revolution", "grrev", {"d3d9.dll"}, "WINEDLLOVERRIDES=\"d3d9=n,b\" %command%", "d3d9",
+     L"GridRunnerRev_PC.exe", L"d3d9=n,b", "grrev_exe"},
 };
 const SteamHelper* HelperFor(const char* app) {
   for (const SteamHelper& h : kSteamHelpers)
@@ -232,9 +240,85 @@ bool HaveHelpers(const SteamHelper& h, const fs::path& base) {
     if (!fs::exists(base / h.folder / dll, ec)) return false;
   return true;
 }
+// ---- copies from outside Steam (owner 2026-12-05, as the Tempest Collection: "if they got them from a different
+// store") ----
+fs::path Utf8Path(const std::string& s) { return fs::path(reinterpret_cast<const char8_t*>(s.c_str())); }
+std::string PathUtf8(const fs::path& p) {
+  const std::u8string u = p.u8string();
+  return std::string(u.begin(), u.end());
+}
+
+// A copy found in the usual places of other stores (each fixed drive's Amazon Games\Library, GOG Games, GOG Galaxy's
+// Games, 3 folders deep), looked up once a session; empty if none. LAUNCHER_NO_DETECT=1 skips it (tests).
+fs::path DetectOwnCopy(const char* app) {
+  static std::map<std::string, fs::path> cache;
+  if (auto it = cache.find(app); it != cache.end()) return it->second;
+  const SteamHelper* h = HelperFor(app);
+  fs::path pick;
+  if (h && !std::getenv("LAUNCHER_NO_DETECT")) {
+    const DWORD drives = GetLogicalDrives();
+    for (int d = 2; d < 26 && pick.empty(); ++d) {   // C: .. Z: (not A: / B:)
+      if (!(drives & (1u << d))) continue;
+      const fs::path drive = std::wstring(1, wchar_t(L'A' + d)) + L":\\";
+      if (GetDriveTypeW(drive.c_str()) != DRIVE_FIXED) continue;   // (no network / card / disc waits)
+      for (const wchar_t* sub : {L"Amazon Games\\Library", L"GOG Games", L"Program Files (x86)\\GOG Galaxy\\Games",
+                                 L"Program Files\\GOG Galaxy\\Games"}) {
+        std::error_code ec;
+        const fs::path root = drive / sub;
+        if (!fs::is_directory(root, ec)) continue;
+        for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
+             !ec && it != fs::recursive_directory_iterator() && pick.empty(); it.increment(ec)) {
+          if (it.depth() >= 3) it.disable_recursion_pending();
+          if (_wcsicmp(it->path().filename().c_str(), h->exe) == 0) pick = it->path();
+        }
+      }
+    }
+  }
+  return cache[app] = pick;
+}
+
+// The program a Steam game runs from when it comes from elsewhere: the one chosen in the settings menu (even if it
+// is gone: `missing` then says so), else - only when Steam doesn't have it - one found by DetectOwnCopy.
+fs::path OwnCopy(const char* app, bool steam_has_it, bool* missing) {
+  *missing = false;
+  const SteamHelper* h = HelperFor(app);
+  const std::string chosen = h ? settings::Str(h->own_key, "") : "";
+  if (!chosen.empty()) {
+    std::error_code ec;
+    *missing = !fs::is_regular_file(Utf8Path(chosen), ec);
+    return Utf8Path(chosen);
+  }
+  return steam_has_it ? fs::path{} : DetectOwnCopy(app);
+}
+
+// The game's folder: a copy from elsewhere's (when it is there), else Steam's install; empty if neither.
+fs::path GameFolder(const char* app) {
+  const fs::path steam = lwin::SteamGameDir(app);
+  bool gone = false;
+  const fs::path own = OwnCopy(app, !steam.empty(), &gone);
+  if (!own.empty()) return gone ? fs::path{} : own.parent_path();
+  return steam;
+}
+
+// The file dialog's answer (SDL calls back on its own thread): the chosen program, read by the main loop.
+struct ExePick {
+  std::mutex lock;
+  std::string app, path;   // app = whose program (Steam app ID); path = "" when cancelled
+  bool done = false;
+};
+ExePick g_pick;
+void SDLCALL OnExePicked(void*, const char* const* files, int) {
+  std::lock_guard<std::mutex> hold(g_pick.lock);
+  g_pick.path = files && files[0] ? files[0] : "";
+  g_pick.done = true;
+}
+
+// The launcher menu's own actions (menu::Update returns them).
+enum LauncherAction : int { kPickGrrev = menu::kGameAction + 10, kPickGr2018, kSteamGrrev, kSteamGr2018 };
+
 // The helpers next to the game's program: "" or what went wrong.
 std::string PrepareHelpers(const SteamHelper& h, const fs::path& base) {
-  const fs::path dir = lwin::SteamGameDir(h.app);
+  const fs::path dir = GameFolder(h.app);
   if (dir.empty()) return "";
   for (const char* dll : h.dlls)
     if (!lwin::CopyIfDifferent(base / h.folder / dll, dir / dll))
@@ -248,7 +332,7 @@ std::string PrepareHelpers(const SteamHelper& h, const fs::path& base) {
 // helper's investigation switches) are kept. Written before each start and when one of our menus closes; only when
 // it would change.
 void WriteGrrevSettings() {
-  const fs::path dir = lwin::SteamGameDir("27810");
+  const fs::path dir = GameFolder("27810");
   if (dir.empty()) return;
   const std::string controls = settings::Str("grrev_controls", "pad");
   const std::string rotate = settings::Str("grrev_rotate", "aim");
@@ -316,7 +400,7 @@ std::string Gr2018Mode() {
   return m == "display" ? DisplayMode() : m;
 }
 void WriteGr2018Settings() {
-  const fs::path dir = lwin::SteamGameDir("906110");
+  const fs::path dir = GameFolder("906110");
   if (dir.empty()) return;
   const std::string text =
       "# Gridrunner 2018's start - written by the Gridrunner Collection launcher (its Gridrunner 2018 settings),\n"
@@ -461,12 +545,28 @@ std::vector<Game> MakeGames(const fs::path& base) {
     } else if (x.kind == Kind::Steam) {
       x.host_menu = std::strcmp(x.id, "gr2018") == 0 || std::strcmp(x.id, "grrev") == 0;   // (our menu over them)
       const SteamHelper* h = HelperFor(x.target);
-      if (lwin::SteamGameDir(x.target).empty()) {
+      const bool steam = !lwin::SteamGameDir(x.target).empty();
+      bool gone = false;
+      const fs::path own = OwnCopy(x.target, steam, &gone);
+      if (gone) {
+        x.status = "program not found";
+        x.help = {"The program chosen for it is gone:", "    " + PathUtf8(own),
+                  "Choose it again (or use Steam again) in the settings: Back."};
+      } else if (!own.empty()) {   // from elsewhere: the launcher runs it itself
+        x.exe = own;
+        x.detail = std::strcmp(x.id, "grrev") == 0 ? "2010 - PC" : "2018 - PC - MINOTAUR ARCADE VOLUME 1";
+        if (h && !HaveHelpers(*h, base)) {
+          x.status = "helper missing";
+          x.help = {std::string("Its fixes are missing from the launcher's folder (") + h->folder + "\\)",
+                    "(A starts it anyway, as it is)"};
+        }
+      } else if (!steam) {
         x.status = "not installed";
         x.store = true;
         x.help = {std::string("Buy and install it in Steam (A opens its store page)."),
                   h ? "Then come back here: the launcher sets it up each time it starts it."
-                    : "Then come back here: the launcher starts it through Steam."};
+                    : "Then come back here: the launcher starts it through Steam.",
+                  "Have it from elsewhere? Back > settings > choose its program."};
       } else if (h && !HaveHelpers(*h, base)) {
         x.status = "helper missing";
         std::string files;
@@ -763,6 +863,47 @@ int main(int argc, char** argv) {
       else message = SDL_OpenURL(url.c_str()) ? "opening the Steam store page..." : "could not open Steam";
       return;
     }
+    if (!g.exe.empty()) {   // from elsewhere: its fixes next to it, then run it ourselves (watched as our own games)
+      const SteamHelper* h = HelperFor(g.target);
+      if (h && HaveHelpers(*h, base)) {
+        const std::string err = PrepareHelpers(*h, base);
+        if (!err.empty()) {
+          message = err;
+          return;
+        }
+        if (std::strcmp(g.target, "27810") == 0) WriteGrrevSettings();
+        if (std::strcmp(g.target, "906110") == 0) WriteGr2018Settings();
+      }
+      if (std::getenv("LAUNCHER_DRY_URL")) {   // tests: don't really start it
+        Note("would run %s\n", PathUtf8(g.exe).c_str());
+        return;
+      }
+      // Under Proton a helper DLL next to the program is used only with a native-first override: ours, in front of
+      // Proton's own (put back after: only this program inherits it).
+      std::wstring old_env;
+      bool had_env = false;
+      if (h && lwin::UnderWine()) {
+        std::vector<wchar_t> buf(32768);
+        had_env = GetEnvironmentVariableW(L"WINEDLLOVERRIDES", buf.data(), DWORD(buf.size())) > 0;
+        if (had_env) old_env = buf.data();
+        SetEnvironmentVariableW(L"WINEDLLOVERRIDES",
+                                (had_env && !old_env.empty() ? std::wstring(h->wine_dlls) + L";" + old_env
+                                                             : std::wstring(h->wine_dlls)).c_str());
+      }
+      starting = std::string("STARTING ") + g.title + "...";
+      draw_starting();
+      child = StartProgram(g.exe, L"", false);
+      if (h && lwin::UnderWine()) SetEnvironmentVariableW(L"WINEDLLOVERRIDES", had_env ? old_env.c_str() : nullptr);
+      Note("started %s (not Steam): %s\n", PathUtf8(g.exe).c_str(), child ? "ok" : "failed");
+      if (!child) {
+        starting.clear();
+        message = "could not start " + PathUtf8(g.exe.filename());
+        return;
+      }
+      child_started = SDL_GetTicksNS();
+      child_pushed = 0;
+      return;
+    }
     if (const SteamHelper* h = HelperFor(g.target); h && HaveHelpers(*h, base)) {   // its fixes next to it first
       const std::string err = PrepareHelpers(*h, base);
       if (!err.empty()) {
@@ -970,6 +1111,15 @@ int main(int argc, char** argv) {
     p.Choice("Hide games that can't start here", "hide_missing", {"0", "1"}, {"Off", "On"});
     AddGr2018Settings(p);   // (owner 2026-12-05: both on every panel)
     AddGrrevSettings(p);
+    p.Header("GAMES FROM OUTSIDE STEAM");   // (another store, a backup: the launcher runs the program itself)
+    p.Button("Choose Gridrunner Revolution's .exe", kPickGrrev, true);
+    p.Button("  Use Steam's Revolution again", kSteamGrrev)->when = [] {
+      return !settings::Str("grrev_exe", "").empty();
+    };
+    p.Button("Choose Gridrunner 2018's .exe", kPickGr2018, true);
+    p.Button("  Use Steam's Gridrunner 2018 again", kSteamGr2018)->when = [] {
+      return !settings::Str("gr2018_exe", "").empty();
+    };
     p.Header("");
     p.Button("Quit the collection", menu::kQuit, true);
     menu::SetPage("GRIDRUNNER COLLECTION - SETTINGS", std::move(p));
@@ -1418,9 +1568,36 @@ int main(int argc, char** argv) {
     if (menu::IsOpen()) {
       const menu::Nav nav = pad_ours ? menu::ReadNav(FirstPad(), focused ? SDL_GetKeyboardState(nullptr) : nullptr)
                                      : menu::Nav{};
-      switch (menu::Update(nav, SDL_GetTicksNS())) {
+      switch (const int action = menu::Update(nav, SDL_GetTicksNS())) {
         case menu::kQuit: running = false; break;
         case menu::kToggleFullscreen: toggle_fullscreen(); break;
+        case kPickGrrev:
+        case kPickGr2018: {
+          const char* app = action == kPickGrrev ? "27810" : "906110";
+          {
+            std::lock_guard<std::mutex> hold(g_pick.lock);
+            g_pick.app = app;
+            g_pick.done = false;
+          }
+          static const SDL_DialogFileFilter filter[] = {{"Programs (*.exe)", "exe"}};
+          // start where it was, or in a usual place for it
+          bool gone = false;
+          fs::path at = OwnCopy(app, true, &gone);
+          std::error_code ec;
+          if (at.empty())
+            for (const char* d : {"C:\\Amazon Games\\Library", "C:\\GOG Games", "C:\\Program Files (x86)\\GOG Galaxy\\Games"})
+              if (fs::is_directory(d, ec)) { at = fs::path(d) / ""; break; }
+          const std::string from = at.empty() ? "" : PathUtf8(at);
+          SDL_ShowOpenFileDialog(OnExePicked, nullptr, win, filter, 1, from.empty() ? nullptr : from.c_str(), false);
+          break;
+        }
+        case kSteamGrrev:
+        case kSteamGr2018:
+          settings::Save(action == kSteamGrrev ? "grrev_exe" : "gr2018_exe", "");
+          reload_games();
+          menu::Toast(std::string(action == kSteamGrrev ? "Gridrunner Revolution" : "Gridrunner 2018") +
+                          " starts in Steam again", SDL_GetTicksNS());
+          break;
         default: break;
       }
       if (!menu::IsOpen()) {
@@ -1430,6 +1607,26 @@ int main(int argc, char** argv) {
       }
     }
     apply_settings();
+    {   // a program chosen in the file dialog
+      std::string app, path;
+      {
+        std::lock_guard<std::mutex> hold(g_pick.lock);
+        if (g_pick.done) {
+          g_pick.done = false;
+          app = g_pick.app;
+          path = g_pick.path;
+        }
+      }
+      if (const SteamHelper* h = path.empty() ? nullptr : HelperFor(app.c_str())) {
+        settings::Save(h->own_key, path);
+        reload_games();
+        message = std::string(app == "27810" ? "GRIDRUNNER REVOLUTION" : "GRIDRUNNER 2018") + " starts " +
+                  PathUtf8(Utf8Path(path).filename()) + " (not Steam)";
+        if (_wcsicmp(Utf8Path(path).filename().c_str(), h->exe) != 0)
+          message += " - its usual program is " + PathUtf8(fs::path(h->exe));
+        Note("own copy chosen for %s: %s\n", app.c_str(), path.c_str());
+      }
+    }
     if (pending >= 0 && !lview::Warping()) {   // the start warp has played: start the game
       const int i = pending;
       pending = -1;

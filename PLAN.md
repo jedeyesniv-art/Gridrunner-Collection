@@ -64,6 +64,9 @@
     joystick the game ignored. src/ma/dualsense_glfw.h (both DLLs, DllMain, before glfwInit): two "Mac OS X" PS4
     entries rewritten in place as Windows ones for the DualSense (054C:0CE6) and Edge (0DF2), PS4 layout. Stand-in
     test: rewritten, the second DLL finds it done. dualsense_xinput.h removed.
+- 2026-12-05 (committed): games from outside Steam (Revolution, GR2018) as the Tempest Collection - choose the
+  program in the launcher's settings ("GAMES FROM OUTSIDE STEAM") or found in Amazon / GOG folders; the launcher runs
+  it with our fixes. Dry-run tested with a fake copy; owner to try the file dialog.
 
 ## Next (owner to pick)
 0. Native Matrix C16 (started 2026-12-02, owner: Jeff rated it the best version): plays; the game's own steps (only

@@ -515,6 +515,17 @@ sections in the order the work was done.
   in .rdata, read by glfwInit) has its GUID "030000004c050000<pid LE>000000000000". It has the DualShock 4, not the
   DualSense. src/ma/dualsense_glfw.h rewrites, in DllMain, two "platform:Mac OS X" PS4 entries in place as Windows
   ones for 0CE6 (DualSense) and 0DF2 (Edge), PS4 layout (= the DualSense's DirectInput one). Owner-tested: works.
+- Games from outside Steam (2026-12-05, owner: as the Tempest Collection, "if they got them from a different store"):
+  Revolution and Gridrunner 2018. Launcher settings grrev_exe / gr2018_exe = the program of a copy from elsewhere;
+  menu "GAMES FROM OUTSIDE STEAM": choose its .exe (SDL_ShowOpenFileDialog, answer via g_pick on the main loop) / use
+  Steam's again. Order: a chosen program (missing -> "program not found") > Steam's install > DetectOwnCopy (fixed
+  drives' Amazon Games\Library, GOG Games, GOG Galaxy\Games, depth 3, once a session; LAUNCHER_NO_DETECT=1 skips).
+  GameFolder(app) is where the helpers, grrev_helper.txt and gr2018_launch.txt go. Started by the launcher itself
+  (StartProgram, its folder) and watched as our own games (child: our Back menu as before); under Wine
+  WINEDLLOVERRIDES (SteamHelper::wine_dlls) is put in front of Proton's for the child. Detail line drops "STEAM".
+  Tested with a fake copy (LAUNCHER_DRY_URL=1: helpers + gr2018_launch.txt copied, "would run"; the panel; a deleted
+  program's status). NOT tested: a real copy from another store (its build may differ from Steam's: Revolution's
+  helper patches memory, the GR2018 mods check the code they patch), the file dialog by hand, the Deck.
 ## Gridrunner Revolution (2026-12-01): our menu over it
 - steam_exe GridRunnerRev_PC.exe (the launcher now waits for and watches it), host_menu as Gridrunner 2018: Back ->
   Resume / Return to launcher (its accent). A hosted Steam game whose window fills its monitor (lwin::CoversMonitor)

@@ -7,6 +7,9 @@
   every game but the two Steam ones). README header / YouTube thumbnail: art/github/header_1280x720.png
   (tools/github_art.py: the Steam wide capsule laid out again at 1280x720). Next releases: v1.1 ... as the other
   collections (release notes: what changed, then "Updating: unzip over your old folder").
+- 2026-12-06: v1.1 "Gridrunner Collection 1.1" = GridrunnerCollection-v1.1.zip - a player's report ("retro8.exe not
+  found" on the first games): a folder with an accent in its path broke every program; fixed with res\utf8.manifest
+  (NOTES.md "Play folder"). The Tempest and Atari collections have the same bug (not fixed there yet).
 - Neon (Revolution's light-synth engine alone) was tried here on 2026-12-05 and handed over to the Lightsynth
   Collection (C:\Lightsynth\neonrev); nothing of it is in this repo (NOTES.md "Gridrunner Revolution" has the pointer).
 - The sections below are the history, oldest first; "Next" further down is the open list.

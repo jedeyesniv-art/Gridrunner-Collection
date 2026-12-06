@@ -649,6 +649,16 @@ sections in the order the work was done.
 - Neon (Revolution's light-synth engine) shown alone, 2026-12-05: started here, handed over to the Lightsynth
   Collection as Neon Rev - C:\Lightsynth\neonrev (its own DLL, notes and tools). Nothing of it is in this repo.
 ## Play folder (2026-12-01)
+- PATHS WITH ACCENTS / NON-LATIN LETTERS (2026-12-06, a player's report on 1.0: "retro8.exe not found" on the 8-bit
+  panels): SDL gives paths in UTF-8 (SDL_GetBasePath / GetPrefPath), but a char path on Windows (fs::path(const
+  char*), fopen, ifstream, LoadLibraryA - ours, Frogacuda's and the cores') is read in the system code page, so
+  "Téléchargements" became "TÃ©lÃ©chargements" - nothing found, no art, a stray userdata folder made beside it; GR++
+  quit ("Cannot read TGA"). Fix: res\utf8.manifest (activeCodePage UTF-8, Windows 10 1903+) in retro8 / gridrunner /
+  sgr (CMake sources: the linker merges it) and merged into grpp_enhanced.exe by tools\build_grpp.bat (mt.exe) -
+  process-wide, so the libretro cores' fopen too. Tested: the release unzipped in "Téléchargements\Игры ゲーム": every
+  panel, every 8-bit version (native + VICE x64sc / xvic / xplus4 + Atari800), SGR, GR++, the launcher starting
+  retro8. Grrev / GR2018 helpers are wide-char already; Gridrunner iOS (touchHLE, Rust) isn't ours. The Tempest and
+  Atari collections have the same SDL_GetBasePath pattern.
 - OWNER'S PLAY FOLDER: C:\JohnGames\GridrunnerCollection (the owner copies it to the Steam Deck). Made / refreshed by
   powershell -ExecutionPolicy Bypass -File tools\package_collection.ps1 [-SkipBuild] [-Dest <folder>]: build.bat, then
   GridrunnerCollection.exe (= gridrunner.exe), retro8 / sgr, cores\, system\, roms\, grpp\, grios\ (exe only), ma\ +

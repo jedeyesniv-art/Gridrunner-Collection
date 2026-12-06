@@ -15,6 +15,9 @@ set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_SOURCE_DIR}/third_party/SDL" "${CMAKE_BINARY_DIR}/sdl" EXCLUDE_FROM_ALL)
 
+# res/utf8.manifest (in each program's sources, merged into its manifest by the linker): the programs' narrow code
+# page is UTF-8 - paths with accents or non-Latin letters in them work (see the file).
+
 # The shared pieces every game program uses (from the Tempest Collection).
 add_library(common STATIC src/menu.cpp src/pixfont.cpp src/controls.cpp src/pads.cpp src/settings.cpp src/volume.cpp
             src/runlog.cpp src/crt.cpp src/crt_menu.cpp)
@@ -44,7 +47,7 @@ target_compile_options(zlib_inflate PRIVATE -w)
 add_executable(retro8 WIN32 src/retro8_main.cpp src/games8.cpp src/stick.cpp src/lr_host.cpp src/unzip.cpp src/native/c64lite.cpp
   src/native/gr64_view.cpp src/native/vic20lite.cpp src/native/vicsound.cpp src/native/gr20_view.cpp
   src/native/mx_view.cpp src/native/vr64_view.cpp src/native/c16lite.cpp src/native/vr16_view.cpp
-  src/native/atarilite.cpp src/native/gra8_view.cpp)
+  src/native/atarilite.cpp src/native/gra8_view.cpp res/utf8.manifest)
 # atarilite's OS ROM: AltirraOS XL (Avery Lee, permissive licence) as atari800 carries it, compiled in.
 add_library(altirraos STATIC third_party/atari800/atari800/src/roms/altirraos_xl.c)
 target_include_directories(altirraos PRIVATE src/native/a8os)
@@ -69,7 +72,7 @@ target_link_libraries(retro8 PRIVATE common zlib_inflate m6502 resid altirraos o
 # gridrunner.exe (GridrunnerCollection.exe in the play folder): the launcher - picks a game and starts its program
 # (retro8.exe --game=<version>) or Steam.
 add_executable(gridrunner WIN32 src/launcher.cpp src/launcher_view.cpp src/launcher_sound.cpp src/launcher_win.cpp
-               src/games8.cpp src/steam_shortcut.cpp res/gridrunner.rc)
+               src/games8.cpp src/steam_shortcut.cpp res/gridrunner.rc res/utf8.manifest)
 target_link_libraries(gridrunner PRIVATE common winmm advapi32)
 # sgr.exe: Super Gridrunner (Atari ST) - the 68000 program on Musashi (third_party/musashi, MIT-style; fetched by
 # tools/get_third_party.sh) in Llamasoft on the Atari's ST machine (src/sgr, from C:\LlamatronRecomp: its Super
@@ -98,7 +101,7 @@ target_compile_options(musashi PRIVATE -w)
 add_executable(sgr WIN32 src/sgr/sgr_main.cpp src/sgr/machine.cpp src/sgr/cpu_musashi.cpp src/sgr/ym2149.cpp
                src/sgr/disk.cpp src/sgr/savestate.cpp src/sgr/log.cpp src/sgr/crash.cpp src/sgr/gridrunner.cpp
                src/sgr/remaster.cpp src/sgr/remaster_grid.cpp src/sgr/rumble.cpp src/sgr/sgr_pad.cpp
-               src/sgr/amiga.cpp src/unzip.cpp)
+               src/sgr/amiga.cpp src/unzip.cpp res/utf8.manifest)
 target_include_directories(sgr PRIVATE src/sgr)
 target_link_libraries(sgr PRIVATE common musashi zlib_inflate dbghelp winmm)
 # The Amiga machine (src/sgr/amiga.*), headless test driver.

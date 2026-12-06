@@ -15,5 +15,8 @@ rem grpp\grpp_enhanced.exe next to it).
 set "OUT=%ROOT%/build/grpp"
 cmake -E make_directory "%OUT%" || exit /b 1
 cmake -E copy_if_different "%ROOT%/build/grpp_build/grpp_enhanced.exe" "%ROOT%/build/grpp_build/SDL3.dll" "%ROOT%/third_party/grpp/LICENSE.txt" "%ROOT%/third_party/grpp/THIRD-PARTY-NOTICES.txt" "%OUT%" || exit /b 1
+rem Our res\utf8.manifest merged into its manifest (UTF-8 code page: paths with accents in them - the game folder,
+rem the user name in its saves' %APPDATA% folder - work; see the file).
+mt.exe -nologo -inputresource:"%OUT%/grpp_enhanced.exe";#1 -manifest "%ROOT%/res/utf8.manifest" -outputresource:"%OUT%/grpp_enhanced.exe";#1 || exit /b 1
 cmake -E copy_directory "%ROOT%/third_party/grpp/assets" "%OUT%/assets" || exit /b 1
 cmake -E copy_directory "%ROOT%/third_party/grpp/LICENSES" "%OUT%/LICENSES" || exit /b 1

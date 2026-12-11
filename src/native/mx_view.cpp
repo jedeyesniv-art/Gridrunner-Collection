@@ -453,7 +453,10 @@ void Render(lr::Frame& out, double clock) {
   Draw draws[kObjects];
   int nd = 0;
   std::fill(std::begin(g_swap), std::end(g_swap), false);
-  for (int i = 0; i < kObjects; ++i) {
+  // The ship from a shallower run-ahead only while it's near this (deeper) one: a new grid or life places the ship at
+  // once, and for the frames between the two the shallower one still had the old place - the ship jumped back there
+  // (GitHub issue 3). Then: this one's.
+  const bool ship_from = g_ship_from_on && glide::Near(g_ship_from, g_tracks[kKShip], 3);  for (int i = 0; i < kObjects; ++i) {
     const glide::Track& t = g_tracks[i];
     const Kind k = KindOf(i);
     if (!t.live) continue;
@@ -465,7 +468,7 @@ void Render(lr::Frame& out, double clock) {
         if (!Shows(cx, cy, k) && !Shows(cx - 1, cy, k) && !Shows(cx + 1, cy, k)) break;   // (exploding ...)
         // the ship from a shallower run-ahead: every ship character in the grid on this (deeper) screen hidden (only
         // there: the C16's status line shows the lives with the ship's character)
-        if (g_ship_from_on && g_ship_from.live) {
+        if (ship_from) {
           for (int c = 0; c < g_c->Cells(); ++c)
             if (InGrid(c % g_c->cols, c / g_c->cols) && Shows(c % g_c->cols, c / g_c->cols, k)) g_swap[c] = true;
         } else {
@@ -512,7 +515,7 @@ void Render(lr::Frame& out, double clock) {
   for (int n = nd - 1; n >= 0; --n) {
     const Draw& d = draws[n];
     float x = 0, y = 0;
-    if (d.i == kKShip && g_ship_from_on && g_ship_from.live) {   // a shallower run-ahead's ship (no easing)
+    if (d.i == kKShip && ship_from) {   // a shallower run-ahead's ship (no easing)
       if (g_ship_steps) ShipStepAt(g_ship_from, clock - g_ship_back, &x, &y);
       else glide::PosAt(g_ship_from, clock - g_ship_back, &x, &y);
     } else if (d.i == kKShip && g_ship_steps) {

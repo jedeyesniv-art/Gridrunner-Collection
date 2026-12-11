@@ -177,15 +177,25 @@ void Render(lr::Frame& out, double clock) {
   std::fill(std::begin(g_swap), std::end(g_swap), false);
   // The ship from a shallower run-ahead: every ship character on this (deeper) screen hidden, the one ship drawn from
   // that run-ahead's track (as gr64_view).
-  const bool ship_from = g_ship_from_on && g_ship_from.live;
+  // Only while both agree with this screen: the tracks are read at the main loop's top, which doesn't run through a
+  // death or a new grid's start - they keep the old place while the game draws the new ship (GitHub issue 2), which
+  // was hidden and the ship drawn at the old place. Then: the screen as the game drew it.
+  const glide::Track& st = g_tracks[kShip];
+  bool ship_from = g_ship_from_on && glide::Near(g_ship_from, st, 3);
   if (ship_from) {
+    bool any = false, near = false;
     for (int cell = 40; cell < 22 * 40; ++cell)
       if (m[kScreen + cell] == kShipChar) {
-        if (nd == 0) draws[nd++] = {kShip, kShipChar};
-        g_swap[cell] = true;
+        any = true;
+        near |= std::abs(cell % 40 - st.cx) <= 1 && std::abs(cell / 40 - st.cy) <= 1;
       }
-    const glide::Track& t = g_tracks[kShip];   // (no ship character: a shot over it - still the ship)
-    if (nd == 0 && t.live && ShotOverShip(m[kScreen + t.cy * 40 + t.cx], clock)) draws[nd++] = {kShip, kShipChar};
+    // (no ship character: a shot over it - still the ship)
+    ship_from = near || (!any && ShotOverShip(m[kScreen + st.cy * 40 + st.cx], clock));
+  }
+  if (ship_from) {
+    for (int cell = 40; cell < 22 * 40; ++cell)
+      if (m[kScreen + cell] == kShipChar) g_swap[cell] = true;
+    draws[nd++] = {kShip, kShipChar};
   }
   for (int i = 0; i < kObjects; ++i) {
     const glide::Track& t = g_tracks[i];
@@ -207,7 +217,7 @@ void Render(lr::Frame& out, double clock) {
   for (int k = nd - 1; k >= 0; --k) {   // pods and droids first, the ship last (on top)
     const Draw& d = draws[k];
     float x = 0, y = 0;
-    if (d.i == kShip && g_ship_from_on) {
+    if (d.i == kShip && ship_from) {
       if (g_ship_steps) glide::CellAt(g_ship_from, clock - g_ship_back, &x, &y);
       else glide::PosAt(g_ship_from, clock - g_ship_back, &x, &y);
     } else if (d.i == kShip && g_ship_steps) {

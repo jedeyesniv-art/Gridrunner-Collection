@@ -174,13 +174,27 @@ void Render(lr::Frame& out, double clock) {
   std::fill(std::begin(g_swap), std::end(g_swap), false);
   // The ship from a shallower run-ahead: every ship character on this (deeper) screen hidden - the game may have drawn
   // it in its next cell before its position was next read - and the one ship drawn from that run-ahead's track.
-  const bool ship_from = g_ship_from_on && g_ship_from.live;
+  // Only where the ship can be (a ship character elsewhere - a lives counter - is the game's: GitHub issue 1, the
+  // C64's), and only while both tracks agree with this screen: they're read in the main loop, which doesn't run
+  // through a death or a new grid's start - they keep the old place while the game draws the new ship (issue 2, the
+  // Atari's). Then: the screen as the game drew it.
+  auto in_play = [](int cell) {
+    return cell % kCols >= 1 && cell / kCols >= 2 && cell / kCols < kZapperRow;
+  };
+  const glide::Track& st = g_tracks[kShip];
+  bool ship_from = g_ship_from_on && glide::Near(g_ship_from, st, 3);
+  int ship_cell = -1;
   if (ship_from) {
     for (int cell = 0; cell < kCells; ++cell)
-      if (vic20lite::ScreenChar(cell) == kShipChar) {
-        if (nd == 0) draws[nd++] = {kShip, kShipChar, vic20lite::ScreenColor(cell)};
-        g_swap[cell] = true;
-      }
+      if (in_play(cell) && vic20lite::ScreenChar(cell) == kShipChar && std::abs(cell % kCols - st.cx) <= 1 &&
+          std::abs(cell / kCols - st.cy) <= 1)
+        ship_cell = cell;
+    ship_from = ship_cell >= 0;
+  }
+  if (ship_from) {
+    for (int cell = 0; cell < kCells; ++cell)
+      if (in_play(cell) && vic20lite::ScreenChar(cell) == kShipChar) g_swap[cell] = true;
+    draws[nd++] = {kShip, kShipChar, vic20lite::ScreenColor(ship_cell)};
   }
   for (int i = 0; i < kObjects; ++i) {
     const glide::Track& t = g_tracks[i];
@@ -199,7 +213,7 @@ void Render(lr::Frame& out, double clock) {
   for (int k = nd - 1; k >= 0; --k) {
     const Draw& d = draws[k];
     float x = 0, y = 0;
-    if (d.i == kShip && g_ship_from_on) {   // a shallower run-ahead's ship (no easing)
+    if (d.i == kShip && ship_from) {   // a shallower run-ahead's ship (no easing)
       if (g_ship_steps) glide::CellAt(g_ship_from, clock - g_ship_back, &x, &y);
       else glide::PosAt(g_ship_from, clock - g_ship_back, &x, &y);
     } else if (d.i == kShip && g_ship_steps) {

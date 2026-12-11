@@ -66,6 +66,11 @@ inline void CellAt(const Track& t, double clock, float* x, float* y) {
   }
 }
 
+// Two tracks' latest places within `steps` of each other (Chebyshev, in their units; both live, same unit).
+inline bool Near(const Track& a, const Track& b, int steps) {
+  return a.live && b.live && a.unit == b.unit && std::abs(a.cx - b.cx) <= steps && std::abs(a.cy - b.cy) <= steps;
+}
+
 inline void AddSeg(Track& t, const Seg& s) {
   if (t.n == 4) {
     for (int k = 0; k < 3; ++k) t.seg[k] = t.seg[k + 1];

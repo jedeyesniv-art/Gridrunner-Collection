@@ -247,6 +247,19 @@ sections in the order the work was done.
   every ship character ($07) on the deeper screen hidden (the game draws the ship into its next cell mid-pass, before
   the main-loop read: the raw character showed the deeper prediction - found as a click-back at ship_ahead 0).
   Busy input (seed 7), steps: click-backs 5 (ship 3) -> 2 (ship 1) -> 0 (ship 0 = run-ahead off); one ship always.
+- Ship drawing outside the main loop (2026-12-11, GitHub issues 1-4, a player's reports, all with the smooth look):
+  the tracks are read at the main loop's top, which doesn't run through a death, a new grid / level's start or the
+  title - they keep the old place, still "live", while the game draws its explosion and the new ship. Fixed:
+  (1) Gridrunner C64: the HUD's lives counter is ship character $07 too - hidden (as grid: a "+") and taken as the
+  ship (drawn on the level screens); now only the ship's own area (columns 1..38, rows 3..21; VIC-20 the same).
+  (2) Gridrunner C64 / VIC-20 / Atari: the ship drawn from the shallower track whenever ship run-ahead was on, even
+  stale - the new ship hidden, the old place drawn (Atari: ~50 frames at the death spot). Now only while the drawn
+  track is within 3 cells of it (glide::Near) and a ship character is within a cell of the drawn track; else the
+  screen as the game drew it. (3) Matrix: the same Near check (a new grid: 2 frames back at the old place).
+  (4) Voidrunner C64 / C16: every ship drawn while its track was live - over the explosion, the formation's arrival
+  and the title; now each only with a ship character within a cell of its track (only those hidden), and the
+  shallower ship only while Near. Checked with busy input + per-picture logs: the fallbacks happen only in those
+  windows (and where the original blanks the ships itself); in play the ship is drawn as before.
 - Pass clock (2026-11-29, owner: "tiny timing glitches in movement and the enemy positions"; rewrite vs polish ->
   polish first). GR VIC-20 has no clock: everything steps by main-loop passes, and a pass costs what its work costs:
   measured over 5000 busy frames (laser free) 216 cycles median, 228 mean, 1% > 900, some 3,600 - 14,000; 74 passes

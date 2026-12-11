@@ -474,13 +474,24 @@ void Render(lr::Frame& out, double clock) {
   for (int i = 0; i < kObjects; ++i)
     if (g_tracks[i].live) tracked[g_tracks[i].cy * kCols + g_tracks[i].cx] = true;
   // The ships: drawn as the game draws them (character $E0 + state, colour $382E + k: the lead green, the rest red) - the
-  // formation's cells are side by side, and mid-move a slot's last cell shows the next ship along - and every ship
-  // character on screen hidden.
-  for (int c = 0; c < kCells; ++c)
-    if ((ScreenChar(c) & 0xF8) == 0xE0) g_swap[c] = true;
-  for (int i = 0; i < kShips; ++i)
-    if (g_tracks[i].live && !(c16lite::RamW()[0x3560 + i] & 0x80))
-      draws[nd++] = {i, uint8_t(0xE0 + c16lite::RamW()[0x3560 + i]), c16lite::RamW()[0x382E + i]};
+  // formation's cells are side by side, and mid-move a slot's last cell shows the next ship along - and the ship
+  // characters around them hidden. Each only while the screen shows a ship character within a cell of its track (as
+  // vr64view: through a death or a level's start the tracks kept the ships - GitHub issue 4).
+  auto ship_char = [](int x, int y) {
+    return x >= 0 && x < kCols && y >= 0 && y < kRows && (ScreenChar(y * kCols + x) & 0xF8) == 0xE0;
+  };
+  for (int i = 0; i < kShips; ++i) {
+    const glide::Track& t = g_tracks[i];
+    if (!t.live || (c16lite::RamW()[0x3560 + i] & 0x80)) continue;
+    bool seen = false;
+    for (int dy = -1; dy <= 1; ++dy)
+      for (int dx = -1; dx <= 1; ++dx) seen |= ship_char(t.cx + dx, t.cy + dy);
+    if (!seen) continue;
+    for (int dy = -1; dy <= 1; ++dy)
+      for (int dx = -1; dx <= 1; ++dx)
+        if (ship_char(t.cx + dx, t.cy + dy)) g_swap[(t.cy + dy) * kCols + t.cx + dx] = true;
+    draws[nd++] = {i, uint8_t(0xE0 + c16lite::RamW()[0x3560 + i]), c16lite::RamW()[0x382E + i]};
+  }
   for (int i = kFirstShot; i < kObjects; ++i) {
     const glide::Track& t = g_tracks[i];
     if (!t.live) {
@@ -541,7 +552,7 @@ void Render(lr::Frame& out, double clock) {
       if (mode & 0xF0) std::swap(ox, oy);
       x = (float(m[0x3558 + d.i]) + ox) * 8;
       y = (float(m[0x355C + d.i]) + oy) * 8;
-    } else if (KindOf(d.i) == kShip && g_ship_from_on && g_ship_from[d.i].live) {
+    } else if (KindOf(d.i) == kShip && g_ship_from_on && glide::Near(g_ship_from[d.i], g_tracks[d.i], 3)) {
       glide::PosAt(g_ship_from[d.i], clock - g_ship_back, &x, &y);
     } else {
       const int k = d.i - kFirstEnemy;

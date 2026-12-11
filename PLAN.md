@@ -11,7 +11,8 @@
   found" on the first games): a folder with an accent in its path broke every program; fixed with res\utf8.manifest
   (NOTES.md "Play folder"). The Tempest and Atari collections have the same bug (not fixed there yet).
 - 2026-12-11: GitHub issues 1-4 (Shockwave508: smooth-look ship glitches on Gridrunner C64 / Atari, Matrix,
-  Voidrunner) fixed (NOTES.md "Ship drawing outside the main loop"); not committed yet - owner to try, then v1.2.
+  Voidrunner) fixed (NOTES.md "Ship drawing outside the main loop"); owner tested: all fixed. Released the same day:
+  v1.2 "Gridrunner Collection 1.2" = GridrunnerCollection-v1.2.zip. Matrix C16 stays steppy (owner: fine as it is).
 - Neon (Revolution's light-synth engine alone) was tried here on 2026-12-05 and handed over to the Lightsynth
   Collection (C:\Lightsynth\neonrev); nothing of it is in this repo (NOTES.md "Gridrunner Revolution" has the pointer).
 - The sections below are the history, oldest first; "Next" further down is the open list.
